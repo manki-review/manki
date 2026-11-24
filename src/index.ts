@@ -2510,6 +2510,7 @@ async function runFullReview(
       rawDiff,
       repoContext: repoContext.text,
       instructionFiles: repoContext.files,
+      fixRates,
       fileContents,
       leftOutFiles,
       prContext: prContext && staticSignals.length > 0 ? { ...prContext, staticSignals } : prContext,
@@ -2580,7 +2581,7 @@ async function runFullReview(
     await carryBodyWarnings(result, recap.priorRounds, openRepoFiles(githubRepoFiles(octokit, owner, repo, commitSha), config.closed_paths ?? [], true), await warningDismissals(target, recap.priorRounds));
     const context = buildContext();
     if (context.meta.calibrationLowered !== undefined) {
-      core.info(`Fix-rate calibration: ${context.meta.calibrationLowered} of ${context.findings.entries.filter(e => e.calibration).length} calibrated findings would be lowered, nothing changed`);
+      core.info(`Fix-rate calibration: lowered ${context.meta.calibrationLowered} of ${context.findings.entries.filter(e => e.calibration).length} calibrated findings to notes`);
     }
     const pauseAfter = pauseState({ ...recap, priorRounds: [...recap.priorRounds, context] }, config);
     let posted: Awaited<ReturnType<typeof postRound>>;

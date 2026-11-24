@@ -93,7 +93,7 @@ export const MODEL_KEYS: ReadonlySet<string> = new Set(['planner', 'judge', 'sec
 export const DEFAULT_NOTES = 3;
 export const DEFAULT_MIN_WARNING_TRIGGER = 4;
 
-export const REVIEW_KEYS: ReadonlySet<string> = new Set(['groups', 'classes', 'routing', 'critical_paths', 'outside_input', 'examples', 'sweep', 'notes', 'rules', 'min_warning_trigger', 'scope_blocks']);
+export const REVIEW_KEYS: ReadonlySet<string> = new Set(['groups', 'classes', 'routing', 'critical_paths', 'outside_input', 'examples', 'sweep', 'notes', 'rules', 'min_warning_trigger', 'scope_blocks', 'calibrate']);
 export const GROUP_REVIEWER_KEYS: ReadonlySet<string> = new Set(['model', 'effort', 'focus']);
 /** The keys of a reader of the `trivial` group. The quick check has one fixed prompt, so it takes no `focus`. */
 const QUICK_CHECK_KEYS: ReadonlySet<string> = new Set(['model', 'effort']);
@@ -471,6 +471,7 @@ function validateReviewBlock(review: unknown, errors: string[], warnings: string
     errors.push(`\`review.min_warning_trigger\` must be a whole number from 1 to 10. The default is ${DEFAULT_MIN_WARNING_TRIGGER}, 1 turns the filter off, and a higher number filters more`);
   }
   if ('scope_blocks' in review && typeof review.scope_blocks !== 'boolean') errors.push('`review.scope_blocks` must be `true` or `false`');
+  if ('calibrate' in review && typeof review.calibrate !== 'boolean') errors.push('`review.calibrate` must be `true` or `false`');
   if ('examples' in review) {
     const examples = review.examples;
     if (!isObject(examples) || Object.keys(examples).length === 0) {
