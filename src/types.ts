@@ -246,15 +246,15 @@ export function isSecurityFinding(tags: string[] | undefined, priorReviewers: Re
 
 /**
  * Whether a step that leaves out notes may leave the finding out of the review: only a note, and never a security
- * finding, a tool alert or a note the other finder's vote lowered from a warning (`votedDown`).
+ * finding, a tool alert or a note a step lowered from a warning (`loweredFromWarning`).
  */
 export function canLeaveOut(f: Finding): boolean {
-  return isNote(f.severity) && !f.toolSource && !isSecurityFinding(f.tags, f.reviewers) && !votedDown(f);
+  return isNote(f.severity) && !f.toolSource && !isSecurityFinding(f.tags, f.reviewers) && !loweredFromWarning(f);
 }
 
-/** Whether the other finder's vote lowered `f` to a note, which stays in the review so one vote never removes a warning. */
-export function votedDown(f: Pick<Finding, 'gradePath'> & { severity?: FindingSeverity | 'unknown' }): boolean {
-  return f.severity === 'note' && !!f.gradePath?.some(step => step.by === 'other_finder' && step.to === 'note');
+/** Whether a step lowered `f` from a warning to a note, which stays in the review so the step never removes a warning. */
+export function loweredFromWarning(f: Pick<Finding, 'gradePath'> & { severity?: FindingSeverity | 'unknown' }): boolean {
+  return f.severity === 'note' && !!f.gradePath?.some(step => LOWERS_WARNING.includes(step.by) && step.to === 'note');
 }
 
 /**
@@ -1038,6 +1038,9 @@ export type GradeChange =
   | 'judge' | 'rule' | 'unproven' | 'build_claim' | 'refutation' | 'in_pr_suppression' | 'own_proposal' | 'ratchet'
   | 'resolved_thread' | 'pre_existing' | 'own_fix' | 'other_finder' | 'unconfirmed_raise';
 
+/** The steps that may lower a warning to a note that the review then keeps. */
+const LOWERS_WARNING: readonly GradeChange[] = ['other_finder'];
+
 /** One change of a finding's severity. */
 export interface GradeStep {
   from: FindingSeverity;
@@ -1067,11 +1070,11 @@ export function finderGrade(finding: Pick<Finding, 'reviewerSeverity' | 'lowestR
 
 /**
  * Returns the grade a check gives `f` when it confirms every premise in its `doubts`. A finding that `isRareClaim` has
- * none: its `gradeIfConfirmed` is the grade of the `normal` column, and no answer moves it there. Nor does a note the
- * other finder's vote lowered (`votedDown`): the vote settled its grade, and its `gradeIfConfirmed` only records the doubt.
+ * none: its `gradeIfConfirmed` is the grade of the `normal` column, and no answer moves it there. Nor does a note a step
+ * lowered from a warning (`loweredFromWarning`): the step settled its grade, and its `gradeIfConfirmed` only records the doubt.
  */
 export function pendingGrade(f: Pick<Finding, 'gradeIfConfirmed' | 'cell' | 'gradePath'> & { severity?: FindingSeverity | 'unknown' }): FindingSeverity | undefined {
-  return isRareClaim(f.cell) || votedDown(f) ? undefined : f.gradeIfConfirmed;
+  return isRareClaim(f.cell) || loweredFromWarning(f) ? undefined : f.gradeIfConfirmed;
 }
 
 /**
