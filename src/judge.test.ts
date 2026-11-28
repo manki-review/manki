@@ -207,6 +207,10 @@ describe('buildJudgeSystemPrompt', () => {
     expect(rules).toContain('**A divergence from a reference** is graded by the blocker tests');
     expect(rules).toContain('**A change that breaks a consumer** is the `degraded` row in the `normal` column, a `warning` that lists the consumer\'s call sites');
     expect(rules).toContain('It is the `severe` row, a `blocker`, only when the PR description says the change does not break anything.');
+    // A declared break is dropped, unless the finding shows a wider break than the one declared.
+    expect(rules).toContain('When the PR declares the break, mark the finding `ignore` and name the declaration in `reasoning`. The PR declares it when the Pull Request section says the PR declares a breaking change, or when the PR description says the change breaks the public API.');
+    expect(rules).toContain('A finding that shows a wider break than the one the PR declares keeps the `degraded` row');
+    expect(rules).not.toContain('noteOrder');
     expect(buildJudgeSystemPrompt(makeConfig(), 5, false, 0, [related_repos[2]])).toContain('References, which this repository implements or ports: none.');
     const rulesFor = (repos: NonNullable<ReviewConfig['related_repos']>): string => {
       const built = buildJudgeSystemPrompt(makeConfig({ instructions: 'Use strict TypeScript.' }), 5, false, 0, repos);
@@ -391,7 +395,7 @@ describe('buildJudgeSystemPrompt', () => {
       '**Behaviour that is intended but surprising is the `improvement` row.**',
       'This never applies to a security defect, to resource exhaustion, or to a removed guard, check or limit',
       'The outside input and examples under Repository Rules outrank it.',
-      'The author\'s word counts here although the code cannot check it, but only for behaviour the code shows works as described. The other claims the code cannot check that still count are a declared placeholder or a TODO with a tracking issue under test 5, and the PR description under A change that breaks a consumer.',
+      'The author\'s word counts here although the code cannot check it, but only for behaviour the code shows works as described. The other claims the code cannot check that still count are a declared placeholder or a TODO with a tracking issue under test 5, and the PR title or description under A change that breaks a consumer.',
       'A defect the author admits is no such choice: a gap that the PR description, a comment or a TODO calls deferred, out of scope, left open or not handled yet keeps the cell its damage earns.',
       '`reasoning` may note that the author lists it, but the note never changes the cell. A declared placeholder or a TODO with a tracking issue still follows test 5.',
       'A statement that the behaviour is safe, or that other code handles what it leaves out, is no choice either: it is a fact about code, under The author\'s word never clears a finding.',
@@ -723,6 +727,26 @@ describe('buildJudgeUserMessage', () => {
     expect(msg).toContain('## Pull Request');
     expect(msg).toContain('```\nTitle: Add auth middleware\n\nMatches the reference bounds.\n```');
     expect(msg).toContain('**Base branch**: main');
+    expect(msg).not.toContain('declares a breaking change');
+
+    // Only a Conventional Commits `!` before the title's colon or a footer line declares a breaking change.
+    const declared = (title: string, body = ''): string | undefined =>
+      buildJudgeUserMessage(findings, new Map(), '', { title, body, baseBranch: 'main' }).match(/This PR declares a breaking change: (.*)\./)?.[1];
+    const titleMark = 'its title has `!` before the colon';
+    const footerMark = 'its description has a `BREAKING CHANGE:` footer';
+    expect(declared('feat(x)!: drop the legacy field')).toBe(titleMark);
+    expect(declared('fix!: reject empty input')).toBe(titleMark);
+    expect(declared('fix(rpc-json)!: change `getblock` result')).toBe(titleMark);
+    expect(declared('feat(x): drop the legacy field')).toBeUndefined();
+    expect(declared('fix: handle the ! operator')).toBeUndefined();
+    expect(declared('fix: parse `a!: b` in the grammar')).toBeUndefined();
+    expect(declared('Breaking change! Remove the API')).toBeUndefined();
+    expect(declared('feat(x) !: spaced mark')).toBeUndefined();
+    expect(declared('feat(x): drop it', 'Some text.\n\nBREAKING CHANGE: `Config.legacy` is gone.')).toBe(footerMark);
+    expect(declared('feat(x): drop it', 'BREAKING-CHANGE: `Config.legacy` is gone.')).toBe(footerMark);
+    expect(declared('feat(x)!: drop it', 'Some text.\r\nBREAKING CHANGE: gone')).toBe(`${titleMark} and ${footerMark}`);
+    expect(declared('feat(x): drop it', 'This is not a BREAKING CHANGE: just a refactor.')).toBeUndefined();
+    expect(declared('feat(x): drop it', 'breaking change: lowercase is no footer')).toBeUndefined();
 
     const long = buildJudgeUserMessage(findings, new Map(), '', { ...prContext, body: `${'x'.repeat(20_000)}tail marker` });
     expect(long).toContain('... (truncated)');
