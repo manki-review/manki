@@ -23,6 +23,8 @@ const ORIGIN_TIMEOUT_MS = 300_000;
 const MAX_REASON_CHARS = 500;
 // Room for about 1,000 typical paths in about 12k tokens, so only a very large PR leaves changed files unnamed.
 const MAX_CHANGED_PATHS_CHARS = 50_000;
+// Finders often flag a line next to the failure, such as a closing brace or the signature above it.
+const NEAR_FLAGGED_LINES = 5;
 const VERDICTS: readonly OriginVerdict[] = ['introduced', 'worsened', 'pre_existing', 'unsure'];
 
 const ORIGIN_SYSTEM_PROMPT = `You decide whether a defect a code review found on a pull request is this PR's own, using read-only tools on the PR's head commit. \`read_file\` with \`ref\` set to \`base\` reads a file as it is at the PR's base, the merge base with the branch the PR targets.
@@ -81,10 +83,10 @@ function flaggedLineAtBase(finding: Finding, diff: ParsedDiff | undefined, exclu
 
 /**
  * Returns the locations of `proof` whose lines their file holds at the PR's base in `workspace`, each with the path in
- * git's form and the text of its lines there. A file that cannot be read there, such as one the PR added or one
+ * git's form and every line of its file there. A file that cannot be read there, such as one the PR added or one
  * `exclude_paths` matches, holds no line.
  */
-async function linesAtBase(workspace: string, proof: readonly string[], excludePaths: readonly string[]): Promise<Array<{ location: string; lines: string[] }>> {
+async function linesAtBase(workspace: string, proof: readonly string[], excludePaths: readonly string[]): Promise<Array<{ location: string; fileLines: string[] }>> {
   const files = [...new Set(proof.map(locationFile))];
   const read = await Promise.all(files.map(file => readBaseText(workspace, file, excludePaths).then(
     ({ file: path, text }) => ({ path, lines: text.replace(/\n$/, '').split('\n') }),
@@ -95,7 +97,7 @@ async function linesAtBase(workspace: string, proof: readonly string[], excludeP
     const at = held.get(locationFile(location));
     const [start, end] = locationLines(location);
     if (!at || !holdsLines(at.lines.length, start, end)) return [];
-    return [{ location: `${at.path}${location.slice(locationFile(location).length)}`, lines: at.lines.slice(start - 1, end) }];
+    return [{ location: `${at.path}${location.slice(locationFile(location).length)}`, fileLines: at.lines }];
   });
 }
 
@@ -149,8 +151,9 @@ function parseOrigin(text: string): Omit<RawOrigin, 'model'> {
 /**
  * Returns the answer `raw` with its lines checked by the code. Only `head` lines the head holds and `base` lines the
  * base `commit` holds are kept. A `pre_existing` answer stands only when it cites a line of the finding's own file at the
- * head, and every `base` line it cites is at the base. On a flagged line the PR left unchanged, one of those must be that
- * line at its place in the base, with the same text. On any other line, one must be a line of the finding's own file at
+ * head, and every `base` line it cites is at the base. On a flagged line the PR left unchanged, one of those must lie in
+ * the flagged line's base file, within `NEAR_FLAGGED_LINES` lines of its place there, and that place must hold the same
+ * text. On any other line, one must be a line of the finding's own file at
  * the base, so a finding in a file the PR added never stands. Any doubt makes it `unsure`, as does a workspace without a
  * base and a message whose list of other changed files is cut, since a change it leaves out looks the same at the base.
  * A `pre_existing` answer keeps its `fixedElsewhere` line only when the head holds it, the PR added or changed it
@@ -175,7 +178,7 @@ async function checkLines(raw: RawOrigin, finding: Finding, workspace: string, d
     const flagged = file && file !== 'too large' ? file.lines[finding.line - 1] : undefined;
     return flagged !== undefined && held.some(h => {
       const [start, end] = locationLines(h.location);
-      return locationFile(h.location) === at.file && start <= at.line && at.line <= end && h.lines[at.line - start] === flagged;
+      return locationFile(h.location) === at.file && start - NEAR_FLAGGED_LINES <= at.line && at.line <= end + NEAR_FLAGGED_LINES && h.fileLines[at.line - 1] === flagged;
     });
   };
   const cut = namedChangedPaths(finding, diff, excludedPaths).unnamed > 0;
