@@ -400,6 +400,8 @@ describe('settleTickedBox', () => {
     expect(tickedMessageBoxes(body)).toEqual([{ box: 'again' }, { box: 'check' }, { box: 'dismiss' }]);
     // A box counts only right under its anchor, so a ticked line someone pasted elsewhere is no box.
     expect(tickedMessageBoxes('- [x] Review again <!-- manki-box:again -->')).toEqual([]);
+    // A Forget this learning box an older message carries, with the id of its learning, still counts.
+    expect(tickedMessageBoxes('<!-- manki-issue-box -->\n- [x] Forget this learning <!-- manki-box:forget:learn-1 -->')).toEqual([{ box: 'forget' }]);
     // Each box a message names is added once, and a step it does not name adds nothing.
     expect(withMessageBoxes('Text.', ['again', false, undefined, 'again', 'check'])).toBe(`Text.\n\n${messageBox('again')}\n\n${messageBox('check')}`);
     expect(withMessageBoxes('Text.', [false])).toBe('Text.');

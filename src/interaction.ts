@@ -1421,6 +1421,9 @@ export async function handleBoxCommand(
       }
       return !!thread?.changed;
     }
+    case 'forget':
+      await octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber, body: withMarkers(FORGET_REBUILT, BOT_MARKER) });
+      return true;
   }
 }
 

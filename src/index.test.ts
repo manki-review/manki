@@ -9011,9 +9011,10 @@ describe('settings box tick', () => {
 
   it.each([
     ['Check approval in a review', 'pull_request_review', 'check', 'review'],
+    ['Forget this learning of an older reply', 'pull_request_review_comment', 'forget', 'review_comment'],
     ['Dismiss this finding in a thread', 'pull_request_review_comment', 'dismiss', 'review_comment'],
   ] as const)('runs the command of %s for a writer\'s tick only, then settles the box', async (_case, eventName, box, kind) => {
-    const object = { id: 77, body: `Text.\n\n<!-- manki-issue-box -->\n- [x] Label <!-- manki-box:${box} -->\n\n<!-- manki -->`, user: { login: ghUtils.BOT_LOGIN, type: 'Bot' } };
+    const object = { id: 77, body: `Text.\n\n<!-- manki-issue-box -->\n- [x] Label <!-- manki-box:${box}${box === 'forget' ? ':learn-1700000000000' : ''} -->\n\n<!-- manki -->`, user: { login: ghUtils.BOT_LOGIN, type: 'Bot' } };
     const pullRequest = { number: 5, base: { ref: 'main' } };
     const tick = async (sender: string, outcome: 'acted' | 'nothing' | 'fails' | 'setup fails' = 'acted') => {
       jest.clearAllMocks();

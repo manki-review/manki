@@ -2880,6 +2880,11 @@ describe('handleBoxCommand', () => {
     jest.mocked(state.resolveReviewThread).mockClear();
     expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', { config, configHeld: false, commentId: 99 })).toBe(false);
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
+
+    // Forget this learning on an older message answers as `/manki forget` does, since memory holds no learning to remove.
+    const forgot = createMockOctokit();
+    expect(await handleBoxCommand(forgot, TEST_BOT, 'test-owner', 'test-repo', 1, 'forget', { config, configHeld: false, commentId: 99 })).toBe(true);
+    expect(comments(forgot)).toEqual(['Nothing was removed, since Manki\'s review memory is being rebuilt and holds no entries.\n\n<!-- manki -->']);
   });
 });
 

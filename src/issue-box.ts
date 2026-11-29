@@ -81,7 +81,7 @@ export function replaceIssueBox(body: string, id: string, text: string): string 
   return lines.join('\n');
 }
 
-const MESSAGE_BOXES: readonly string[] = ['again', 'check', 'dismiss'] satisfies MessageBox[];
+const MESSAGE_BOXES: readonly string[] = ['again', 'check', 'forget', 'dismiss'] satisfies MessageBox[];
 
 /** Returns the unticked line of `box`. */
 export function messageBoxLine(box: MessageBox, label = boxLabel(box)): string {
