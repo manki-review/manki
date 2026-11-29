@@ -122,19 +122,23 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
       throw error;
     }
   };
+  /**
+   * Replaces `file` with what `change` makes of its text, `null` for a missing file. Each attempt reads the file again,
+   * so a retry after a write conflict changes the latest version.
+   */
+  const update = async (file: string, change: (text: string | null) => string, message: string): Promise<void> => {
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+      const { sha, text } = await read(file);
+      if (sha && text === null) throw new Error(`Cannot read ${file} to update it`);
+      if (await write(file, change(text), sha, message)) return;
+      if (attempt < MAX_WRITE_ATTEMPTS) core.info(`Write conflict on ${file} in ${memoryRepo}, retrying (attempt ${attempt + 1}/${MAX_WRITE_ATTEMPTS})`);
+    }
+    throw new Error(`${file} in ${memoryRepo} changed during each of ${MAX_WRITE_ATTEMPTS} attempts, so the change was not saved`);
+  };
   return {
     name: memoryRepo,
     read,
-    // Each attempt reads the file again, so a retry after a write conflict appends to the latest version.
-    async append(file, lines, message) {
-      for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
-        const { sha, text } = await read(file);
-        if (sha && text === null) throw new Error(`Cannot read ${file} to update it`);
-        if (await write(file, `${text ?? ''}${lines.map(line => `${line}\n`).join('')}`, sha, message)) return;
-        if (attempt < MAX_WRITE_ATTEMPTS) core.info(`Write conflict on ${file} in ${memoryRepo}, retrying (attempt ${attempt + 1}/${MAX_WRITE_ATTEMPTS})`);
-      }
-      throw new Error(`${file} in ${memoryRepo} changed during each of ${MAX_WRITE_ATTEMPTS} attempts, so the change was not saved`);
-    },
+    append: (file, lines, message) => update(file, text => `${text ?? ''}${lines.map(line => `${line}\n`).join('')}`, message),
   };
 }
 
