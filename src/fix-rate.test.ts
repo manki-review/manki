@@ -47,7 +47,7 @@ function mockOctokit() {
 }
 
 function mockMemoryStore() {
-  return { name: 'owner/review-memory', read: jest.fn(), append: jest.fn().mockResolvedValue(undefined) } satisfies MemoryStore;
+  return { name: 'owner/review-memory', read: jest.fn(), append: jest.fn().mockResolvedValue(undefined), readEntries: jest.fn(), writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn() } satisfies MemoryStore;
 }
 
 const PR = { number: 42, headSha: 'head', mergedSha: 'merged', authorLogin: 'author', clearRole: 'maintain' as const };
