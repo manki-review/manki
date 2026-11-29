@@ -801,14 +801,21 @@ Return one entry per finding, in the same order as the input. Set \`id\` to the 
 
 /** Matches a Conventional Commits title that marks a breaking change with `!` before its colon, as `feat!:` or `feat(api)!:`. */
 const BREAKING_TITLE = /^[A-Za-z][\w-]*(\([^()\r\n]*\))?!:/;
-/** Matches a Conventional Commits `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer line. */
-const BREAKING_FOOTER = /^BREAKING[ -]CHANGE: /m;
+/** Matches a Conventional Commits `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer line and captures its value. */
+const BREAKING_FOOTER = /^BREAKING[ -]CHANGE: (.*)$/gm;
+/** Matches a footer value that states no break, as a template's `none` or `n/a`. It also matches a value whose first word is `no`, as `no longer`, so a doubtful footer keeps the warning. */
+const NO_BREAK = /^\W*(?:none|no|n\/?a|nothing|false)\b/i;
+
+/** Whether the description has a breaking change footer whose value states a break. */
+function hasBreakingFooter(body: string): boolean {
+  return [...body.matchAll(BREAKING_FOOTER)].some(([, value]) => /\w/.test(value) && !NO_BREAK.test(value));
+}
 
 /** Returns the Conventional Commits marks by which the PR title and description declare a breaking change, for the judge prompt. */
 function breakingChangeMarks({ title, body }: PrContext): string[] {
   return [
     BREAKING_TITLE.test(title.trimStart()) && 'its title has `!` before the colon',
-    BREAKING_FOOTER.test(body) && 'its description has a `BREAKING CHANGE:` footer',
+    hasBreakingFooter(body) && 'its description has a `BREAKING CHANGE:` footer',
   ].filter((mark): mark is string => !!mark);
 }
 
