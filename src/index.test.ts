@@ -4873,7 +4873,7 @@ describe('runFullReview orchestration', () => {
       });
       jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
       jest.mocked(fixRateModule.readFixRateHistory).mockResolvedValueOnce(fixRateModule.aggregateFixRates([
-        JSON.stringify({ pr: 1, counts: [{ severity: 'warning', specialist: 'GPT 6.2 Sol · high', posted: 40, fixed: 10 }] }),
+        JSON.stringify({ format: 2, pr: 1, counts: [{ severity: 'warning', specialist: 'GPT 6.2 Sol · high', posted: 40, fixed: 10 }] }),
       ]));
       const warning = { severity: 'warning' as const, title: 'Race', file: 'src/app.ts', line: 5, description: 'd', reviewers: ['GPT 6.2 Sol · high'] };
       jest.mocked(reviewModule.runReview).mockResolvedValue({

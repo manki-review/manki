@@ -735,11 +735,11 @@ function sweepLines({ sweeps, rounds, fixRate, costPerRound }: ReviewStats): str
   if (sweeps.rounds === 0) return ['No sweeps.'];
   const posted = [...sweeps.posted.values()].reduce((sum, n) => sum + n, 0);
   const bySeverity = [...SEVERITIES, ...[...sweeps.posted.keys()].filter(s => !SEVERITIES.includes(s))].flatMap(s => sweeps.posted.has(s) ? [`${sweeps.posted.get(s)} ${s}`] : []);
-  const fates = new Map<string, { posted: number; fixed: number; dismissed: number; untouched: number }>();
+  const fates = new Map<string, Record<string, number>>();
   for (const [specialist, totals] of fixRate.get('specialist') ?? []) {
     const row = isSweepName(specialist) ? 'a sweep' : 'any other source';
-    const sum = fates.get(row) ?? { posted: 0, fixed: 0, dismissed: 0, untouched: 0 };
-    for (const key of ['posted', 'fixed', 'dismissed', 'untouched'] as const) sum[key] += totals[key];
+    const sum = fates.get(row) ?? {};
+    for (const [key, n] of Object.entries(totals)) sum[key] = (sum[key] ?? 0) + n;
     fates.set(row, sum);
   }
   const cost = pricedCost(sweeps.calls);
@@ -861,7 +861,7 @@ export function renderStats(stats: ReviewStats, repo?: string): string {
     '',
     '## Fix rate',
     '',
-    'From `metrics/fix-rate.jsonl`, for the PRs above. A finding counts as fixed when the judge marked its thread addressed or a later commit touched its lines, whether or not that commit fixed it.',
+    'From `metrics/fix-rate.jsonl`, for the PRs above, counting only lines with `format`. A finding counts as fixed only when a round or an answer of Manki to a reply confirmed the fix, and as changed when a later commit touched its lines without that.',
     '',
     ...renderTable('severity', stats.fixRate.get('severity') ?? new Map()),
     '',

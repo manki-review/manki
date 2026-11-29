@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { LLMClient, NotStartedError } from './providers';
 import { BotIdentity, isAutoApproval, CHECKS_MARKER, FIX_LABEL, LISTED_EARLIER_NOTE_RE, MISSED_EARLIER_NOTE_RE, BASE_NOTE_RE, TRACKED_NOTE_RE, TRUST_NOTE_RE, WHAT_GOES_WRONG_LABEL, WHY_LABEL, fetchReviewThreadNodes, GraphqlConnection, hasWriteAccess, isBotLogin, authorClearRole, paginateGraphql, plainCitedFiles, titleToSlug } from './github';
-import { BOX_ANCHOR, filedIssueOf } from './issue-box';
+import { BOX_ANCHOR, filedIssueOf, tickedIssueBoxes } from './issue-box';
 import { currentFindingLine, findPriorThreadId, stringifyFindingFingerprint } from './finding-fingerprint';
 import { extractJSON } from './json';
 import { isLockfileAlert } from './lockfile';
@@ -504,6 +504,10 @@ interface PreviousFinding extends FindingMetadata {
    * allows. That resolve still holds, no reply of Manki's accepted or confirmed a fix, and no round's judge found it fixed.
    */
   decidedWithoutFix?: boolean;
+  /** For a thread `decidedWithoutFix`, what settled it: Manki's `Agreed` or `Withdrawn` answer, a dismiss it recorded, or its record of the PR author's clearing. */
+  waiver?: Waiver;
+  /** Manki's latest settling comment since its last reopen confirmed a fix: its `Fixed` answer, or a round's reply that found the fix. */
+  fixConfirmed?: true;
   /** Manki resolved the thread with `RAISED_MARKER`, since its finding continues in a thread of its own. It carries no later finding. */
   raised?: true;
   /**
@@ -550,6 +554,12 @@ interface PreviousFinding extends FindingMetadata {
   answer?: string;
   /** The issue Manki filed for the finding, from `filedIssue`. */
   filedIssue?: number;
+  /** The `Create an issue for this` box of Manki's comment is still ticked, so no issue was filed for it yet. */
+  issueBoxTicked?: true;
+  /** Who resolved the thread, when it is resolved. */
+  resolvedByLogin?: string;
+  /** Set when the thread's later comments could not be read, so its latest reply is unknown. */
+  commentsIncomplete?: true;
 }
 
 /**
@@ -804,9 +814,11 @@ async function fetchRecapState(
       ...(facts.addressed && status !== 'open' && status !== 'replied' && { fixed: true }),
       ...(decided && {
         decidedWithoutFix: true,
+        waiver: t.settlement!.latestWaiver,
         ...(t.settlement!.answerPlaces && { answerPlaces: t.settlement!.answerPlaces }),
         ...(t.settlement!.trackingIssues && { trackingIssues: t.settlement!.trackingIssues }),
       }),
+      ...(t.settlement?.latestFix && { fixConfirmed: true as const }),
       ...(t.raised && { raised: true as const }),
       threadId: t.threadId,
       threadUrl: t.threadUrl,
@@ -827,6 +839,9 @@ async function fetchRecapState(
       ...(securityOverride && { securityOverride }),
       ...(t.answer && { answer: t.answer }),
       ...(t.filedIssue && { filedIssue: t.filedIssue }),
+      ...(t.issueBoxTicked && { issueBoxTicked: true as const }),
+      ...(t.isResolved && t.resolvedByLogin && { resolvedByLogin: t.resolvedByLogin }),
+      ...(t.commentsIncomplete && { commentsIncomplete: true as const }),
       description: t.description,
       suggestedFix: t.suggestedFix,
       howToFix: t.howToFix,
@@ -895,7 +910,7 @@ function reopenReason(t: ReviewThread, bot: BotIdentity, prAuthorLogin: string |
 function waivedNow(t: ReviewThread, s: Settlement, override: ThreadSecurityOverride | undefined, bot: BotIdentity, prAuthorLogin: string | undefined): boolean {
   if (!t.isResolved) return false;
   const byManki = isBotLogin(bot, t.resolvedByLogin);
-  if (s.latestWaiver === 'answer' || s.latestWaiver === 'dismiss') return byManki;
+  if (s.latestWaiver === 'Agreed' || s.latestWaiver === 'Withdrawn' || s.latestWaiver === 'dismiss') return byManki;
   return s.latestWaiver === 'override' && !!override && (byManki || isLogin(t.resolvedByLogin, prAuthorLogin));
 }
 
@@ -913,19 +928,24 @@ interface ThreadFacts extends OverrideCandidate {
   raised?: true;
 }
 
+/** How Manki settled a thread without a fix. */
+type Waiver = 'Agreed' | 'Withdrawn' | 'dismiss' | 'override';
+
 /** How Manki's own comments in a thread settled it, which `decidedWithoutFix` of `PreviousFinding` is made of. */
 interface Settlement {
   /** A reply of Manki's accepted or confirmed a fix. */
   fixAnswered: boolean;
+  /** Manki's latest settling comment since it last reopened the thread accepted or confirmed a fix. */
+  latestFix?: true;
   /**
    * Manki's latest settling comment since it last reopened the thread, when that comment settled it without a fix:
-   * `answer`, its reply record says it accepted an answer that accepted no fix, `dismiss`, its record of a dismiss it
-   * accepted, or `override`, its record of the PR author's clearing with a role.
+   * `Agreed` or `Withdrawn`, its reply record says it accepted an answer with that outcome, `dismiss`, its record of a
+   * dismiss it accepted, or `override`, its record of the PR author's clearing with a role.
    */
-  latestWaiver?: 'answer' | 'dismiss' | 'override';
-  /** For an `answer` waiver, the lines of the PR that answer cited. */
+  latestWaiver?: Waiver;
+  /** For an `Agreed` or `Withdrawn` waiver, the lines of the PR that answer cited. */
   answerPlaces?: string[];
-  /** For an `answer` waiver that agreed, the issues that answer names as tracking the finding (`trackingIssuesNamed`), other than the PR itself. */
+  /** For an `Agreed` waiver, the issues that answer names as tracking the finding (`trackingIssuesNamed`), other than the PR itself. */
   trackingIssues?: number[];
 }
 
@@ -948,17 +968,19 @@ function trackingIssuesNamed(body: string): number[] {
 function settlement(bot: BotIdentity, comments: ThreadCommentNode[], prNumber: number): Settlement {
   const own = (c: ThreadCommentNode) => isBotLogin(bot, c.author?.login);
   const fix = (body: string) => settlingDecision(body)?.outcome === 'Fixed' || ownMarker(body, FIXED_MARKER_OPENER, COMMENT_MARKER) !== undefined;
-  const kind = (body: string): Array<'fix' | 'answer' | 'dismiss' | 'override'> => {
+  const kind = (body: string): Array<'fix' | Waiver> => {
     if (fix(body)) return ['fix'];
-    if (settlingDecision(body)) return ['answer'];
+    const answer = settlingDecision(body)?.outcome;
+    if (answer === 'Agreed' || answer === 'Withdrawn') return [answer];
     if (ownMarker(body, DISMISS_RECORD_OPENER, COMMENT_MARKER) !== undefined) return ['dismiss'];
     return ownMarker(body, SECURITY_OVERRIDE_OPENER, COMMENT_MARKER) !== undefined ? ['override'] : [];
   };
   const [latest, body] = sinceLastReopen(bot, comments).filter(own).map(c => c.body ?? '').flatMap(b => kind(b).map(k => [k, b] as const)).at(-1) ?? [];
-  const named = latest === 'answer' && settlingDecision(body!)?.outcome === 'Agreed' ? trackingIssuesNamed(body!).filter(n => n !== prNumber) : [];
+  const named = latest === 'Agreed' ? trackingIssuesNamed(body!).filter(n => n !== prNumber) : [];
   return {
-    fixAnswered: comments.slice(1).some(c => own(c) && fix(c.body ?? '')), ...(latest && latest !== 'fix' && { latestWaiver: latest }),
-    ...(latest === 'answer' && { answerPlaces: settlingPlaces(body!) }),
+    fixAnswered: comments.slice(1).some(c => own(c) && fix(c.body ?? '')),
+    ...(latest === 'fix' ? { latestFix: true as const } : latest && { latestWaiver: latest }),
+    ...((latest === 'Agreed' || latest === 'Withdrawn') && { answerPlaces: settlingPlaces(body!) }),
     ...(named.length > 0 && { trackingIssues: named }),
   };
 }
@@ -1231,6 +1253,7 @@ interface ReviewThread extends FindingMetadata {
   commentsIncomplete?: boolean;
   answer?: string;
   filedIssue?: number;
+  issueBoxTicked?: true;
   /** How Manki's replies and the dismiss commands settled the thread, by `settlement`. Unset when not every comment was read. */
   settlement?: Settlement;
   /** Manki settled the latest reply by a person, by `replyAgreed`. Unset when not every comment was read. */
@@ -1455,6 +1478,7 @@ async function fetchReviewThreads(
         ...(incomplete.has(thread.id) && { commentsIncomplete: true }),
         ...(answer && { answer }),
         ...(filed && { filedIssue: filed }),
+        ...(isBotThread && tickedIssueBoxes(body).length > 0 && { issueBoxTicked: true as const }),
         ...(settled && { settlement: settled }),
         ...(agreed && { replyAgreed: true }),
         ...(clearLogin && { clearLogin }),

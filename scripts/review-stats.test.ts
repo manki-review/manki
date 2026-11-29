@@ -182,8 +182,8 @@ describe('review stats', () => {
 
     const unreviewed = prRecords('o/r', 3, { reviews: [{ id: 200, body: 'A person\'s review.', user: person }], threadComments: [] });
     const fixRate = (pr: number, posted: number) => JSON.stringify({
-      pr, counts: [{ severity: 'warning', specialist: 'Sonnet', posted, fixed: 1, dismissed: 0, untouched: posted - 1 }, { severity: 'warning', specialist: 'Sweep 1', posted: 1, fixed: 0, dismissed: 1, untouched: 0 }],
-      calibration: [{ severity: 'warning', checkStatus: 'proven', posted, fixed: 1, dismissed: 0, untouched: posted - 1 }],
+      format: 2, pr, counts: [{ severity: 'warning', specialist: 'Sonnet', posted, fixed: 1, unanswered: posted - 1 }, { severity: 'warning', specialist: 'Sweep 1', posted: 1, dismissed: 1 }],
+      calibration: [{ severity: 'warning', checkStatus: 'proven', posted, fixed: 1, unanswered: posted - 1 }],
     });
     // A fix-rate line of a PR outside the report does not count.
     const stats = computeStats([one, two, unreviewed], [fixRate(1, 2), fixRate(9, 5)]);
@@ -237,7 +237,16 @@ describe('review stats', () => {
       '| note | 2 | 0.29 | 2 | 1.00 | 0% (0 of 1) |',
       '| all | 8 | 1.14 | 3 | 1.50 | 50% (1 of 2) |',
     ].join('\n'));
-    expect(report).toContain('whether or not that commit fixed it.\n\n| severity | posted | fixed | dismissed | untouched | fixed % | dismissed % |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n| warning | 3 | 1 | 1 | 1 | 33% | 33% |\n\n| checkStatus | posted | fixed | dismissed | untouched | fixed % | dismissed % |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n| proven | 2 | 1 | 0 | 1 | 50% | 0% |\n\n## Finders');
+    expect(report).toContain([
+      'touched its lines without that.', '',
+      '| severity | posted | fixed | changed | deferred | dismissed | unanswered | unknown | fixed % | dismissed % |',
+      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      '| warning | 3 | 1 | 0 | 0 | 1 | 1 | 0 | 33% | 33% |', '',
+      '| checkStatus | posted | fixed | changed | deferred | dismissed | unanswered | unknown | fixed % | dismissed % |',
+      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      '| proven | 2 | 1 | 0 | 0 | 0 | 1 | 0 | 50% | 0% |', '',
+      '## Finders',
+    ].join('\n'));
     expect(report).toContain('- Blocker threads: 4, fixed 2, withdrawn 1, other 1');
     // The split and the answer the first refuter left unsettled both changed the outcome. The lead's two answers agreed.
     expect(report).toContain([
@@ -255,10 +264,10 @@ describe('review stats', () => {
       '- Findings of a sweep: 1 posted (1 warning), 1 recorded without posting, 1 dropped by the judge. A place that restates another finding and one the judge left as an open lead count in none of the three.',
       '- Cost of the sweep calls and of the dedup, judge and refuter calls that ran only for what they reported: 0.36 USD, 21% of the cost of all rounds',
       '',
-      '| raised by | posted | fixed | dismissed | untouched | fixed % | dismissed % |',
-      '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
-      '| any other source | 2 | 1 | 0 | 1 | 50% | 0% |',
-      '| a sweep | 1 | 0 | 1 | 0 | 0% | 100% |',
+      '| raised by | posted | fixed | changed | deferred | dismissed | unanswered | unknown | fixed % | dismissed % |',
+      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      '| any other source | 2 | 1 | 0 | 0 | 0 | 1 | 0 | 50% | 0% |',
+      '| a sweep | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0% | 100% |',
     ].join('\n'));
     expect(report).toContain('| claude-sonnet | 1 | 3 | 3.00 | 1 | 1 | mean 3.0, median 3.0, max 4.0 | 0% (0 of 1) |');
     expect(report).toContain('| claude-opus | 1 | 1 | 1.00 | 0 | 1 | mean 3.0, median 1.0, max 10.0 | 100% (1 of 1) |');
@@ -593,7 +602,7 @@ describe('review stats', () => {
     expect(report).toContain('- Passed after one round: -');
     expect(report).toContain('- Approved rounds: -\n- PRs with rounds after their first approval: -, 0 such rounds');
     expect(report).toContain('| all | 0 | - | 0 | - | - |');
-    expect(report).toContain('| severity | posted | fixed | dismissed | untouched | fixed % | dismissed % |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n\nNo data.');
+    expect(report).toContain('| severity | posted | fixed | changed | deferred | dismissed | unanswered | unknown | fixed % | dismissed % |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n\nNo data.');
     expect(report).toContain('### Findings recorded without posting (per reason and severity)\n\nNone recorded.');
     expect(report).toContain('No refutations.');
     expect(report).toContain('No second refuter.');

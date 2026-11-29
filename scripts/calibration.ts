@@ -14,7 +14,7 @@ import { readFileSync, writeFileSync } from 'fs';
 import * as github from '@actions/github';
 
 import { parsePRDiff } from '../src/diff';
-import { postedFindings, touchesFinding } from '../src/fix-rate';
+import { OUTCOMES, postedFindings, touchesFinding } from '../src/fix-rate';
 import { fetchInterRoundDiff, fetchReviewThreadNodes } from '../src/github';
 import { findingFile, judgeAddressedThreadIds, ledOutcome, threadMarkerSlug } from '../src/recap';
 import { FindingFingerprintEntry, migrateStoredSeverities, ParsedDiff, RoundContext } from '../src/types';
@@ -209,9 +209,9 @@ export function renderReport(findings: LabelledFinding[], fixRateLines: string[]
     sections.push([
       '## Blockers in fix-rate.jsonl',
       '',
-      '| posted | fixed | dismissed | untouched | precision |',
-      '| ---: | ---: | ---: | ---: | ---: |',
-      `| ${fixRateBlockers.posted} | ${fixRateBlockers.fixed} | ${fixRateBlockers.dismissed} | ${fixRateBlockers.untouched} | ${percent(fixRateBlockers.fixed, fixRateBlockers.posted)} |`,
+      `| posted | ${OUTCOMES.join(' | ')} | precision |`,
+      `|${' ---: |'.repeat(OUTCOMES.length + 2)}`,
+      `| ${fixRateBlockers.posted} | ${OUTCOMES.map(o => fixRateBlockers[o]).join(' | ')} | ${percent(fixRateBlockers.fixed, fixRateBlockers.posted)} |`,
     ].join('\n'));
   }
 

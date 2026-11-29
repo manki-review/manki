@@ -132,7 +132,7 @@ describe('buildRoundContext', () => {
   });
 
   it('records the fix rate of each posted finding\'s class and the count it would lower, and changes nothing else', () => {
-    const fixRates = aggregateFixRates([JSON.stringify({ pr: 1, counts: [
+    const fixRates = aggregateFixRates([JSON.stringify({ format: 2, pr: 1, counts: [
       { severity: 'warning', specialist: 'GPT 6.2 Sol · high', category: 'correctness', posted: 25, fixed: 5 },
       { severity: 'note', specialist: 'Claude Opus 5.5 · high', posted: 30, fixed: 20 },
     ] })]);
