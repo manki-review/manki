@@ -3805,8 +3805,9 @@ describe('runReview', () => {
 
   it('records a blocker the judge calls pre-existing next to a re-indented line without posting it once two origin checks find the same failure before this PR', async () => {
     // The PR only adds a comment and re-indents the loop, so the loop that never ends was there before.
-    const before = 'export function drain(queue: number[]) {\n  while (queue.length > 0) {\n  queue.at(0);\n  }\n}\n';
-    const after = 'export function drain(queue: number[]) {\n  // Reads the queue until it is empty.\n  while (queue.length > 0) {\n    queue.at(0);\n  }\n}\n';
+    const rest = '// other code\n'.repeat(6);
+    const before = `export function drain(queue: number[]) {\n  while (queue.length > 0) {\n  queue.at(0);\n  }\n}\n${rest}`;
+    const after = `export function drain(queue: number[]) {\n  // Reads the queue until it is empty.\n  while (queue.length > 0) {\n    queue.at(0);\n  }\n}\n${rest}`;
     const title = 'Drain loop never ends';
     const found = (line: number) => [{
       severity: 'blocker', title, file: 'src/queue.ts', line, description: 'Nothing removes an entry, so the loop never ends.', evidence: ['src/queue.ts:4 only reads the entry'], proof: ['src/queue.ts:3', 'src/queue.ts:4'],
@@ -3880,15 +3881,19 @@ describe('runReview', () => {
     // The re-indented line 4 has no place at the base, so two answers that compare the failure are enough, and one is not.
     const reindented = await run('pre_existing', { line: 4, baseProof: ['src/queue.ts:3'] });
     expect([reindented.result.outcome, reindented.result.unpostedPreExisting?.map(f => [f.severity, f.originCheck?.lineChanged])]).toEqual(['READY', [['blocker', true]]]);
+    // A citation one line from the flagged line's base place counts, since finders often flag a line next to the failure.
+    const nextLine = await run('pre_existing', { baseProof: ['src/queue.ts:3'] });
+    expect([nextLine.result.outcome, nextLine.result.unpostedPreExisting?.map(f => [f.severity, f.originCheck?.lineChanged])]).toEqual(['READY', [['blocker', false]]]);
     expect((await run('pre_existing', { line: 4, pairModel: null })).result.findings.map(f => f.severity)).toEqual(['blocker']);
 
     // The judge's pre-existing call alone lowers nothing. Answers that the PR caused or worsened the failure or that are
     // unsure, a security finding without two models, a workspace without the base, a line the base does not hold, no
-    // citation of the flagged line at its base line, and a round with no check at all keep the blocker its cell gives.
+    // citation within 5 lines of the flagged line's base place, and a round with no check at all keep the blocker its
+    // cell gives.
     const kept: Array<[OriginVerdict, Options]> = [
       ['introduced', {}], ['worsened', {}], ['unsure', {}], ['pre_existing', { pairModel: 'judge-model', security: true }],
-      ['pre_existing', { readsBase: false }], ['pre_existing', { baseProof: ['src/queue.ts:2', 'src/queue.ts:6'] }], ['pre_existing', { baseProof: [] }],
-      ['pre_existing', { baseProof: ['src/queue.ts:3'] }], ['pre_existing', { repoTools: false }],
+      ['pre_existing', { readsBase: false }], ['pre_existing', { baseProof: ['src/queue.ts:2', 'src/queue.ts:12'] }], ['pre_existing', { baseProof: [] }],
+      ['pre_existing', { baseProof: ['src/queue.ts:8'] }], ['pre_existing', { repoTools: false }],
     ];
     for (const [origin, options] of kept) {
       const round = await run(origin, options);
@@ -3955,10 +3960,12 @@ describe('runReview', () => {
     expect(await run({ pair: true })).toEqual(fixture.findings.map(f => [f.title, f.expected]));
     // One model changes no grade. Each such blocker only notes that it may be older than this PR.
     expect((await run()).map(([, grade]) => grade)).toEqual(['blocker', 'older', 'older', 'older', 'older', 'older']);
-    // On the unchanged flagged line, its head number is another line at the base, which proves nothing, so the blocker stays.
-    const headLines = (recorded: Record<string, unknown>, title: string) => title === fixture.findings[3].title
-      ? { ...recorded, base: { ...(recorded.base as object), proof: [`${fixture.findings[3].file}:${fixture.findings[3].line}`] } } : recorded;
-    expect((await run({ pair: true, answer: headLines })).map(([, grade]) => grade)).toEqual(['blocker', 'pre-existing', 'pre-existing', 'blocker', 'pre-existing', 'pre-existing']);
+    // The PR moved the last flagged line by 7 lines, so its head number cited at the base is more than 5 lines from its
+    // place there, which proves nothing, and the blocker stays.
+    const moved = fixture.findings[5];
+    const headLines = (recorded: Record<string, unknown>, title: string) => title === moved.title
+      ? { ...recorded, base: { ...(recorded.base as object), proof: [`${moved.file}:${moved.line}`] } } : recorded;
+    expect((await run({ pair: true, answer: headLines })).map(([, grade]) => grade)).toEqual(['blocker', 'pre-existing', 'pre-existing', 'pre-existing', 'pre-existing', 'blocker']);
   }, GIT_TEST_TIMEOUT_MS);
 
   it('records a pre-existing warning in the `rare` column without a check, since no answer makes it a blocker', async () => {
