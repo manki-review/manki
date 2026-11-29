@@ -72,14 +72,14 @@ export interface PostedFinding {
   round: number;
 }
 
-/** What settled a finding listed in a review body, which has no thread. Unset when the PR's comments or Manki's issues could not be read. */
+/** What settled a finding listed in a review body, which has no thread. */
 interface BodyFate {
   /** A later round's judge found it fixed. */
   fixed: boolean;
-  /** Manki filed an issue for it from its box. Unset when the issue names a place another listed finding shares, so it may be either. */
+  /** Manki filed an issue for it from its box. Unset when Manki's issues could not be read, or one names a place another listed finding shares. */
   filed?: boolean;
-  /** Someone with write access dismissed it, or a later round ended it as dismissed. */
-  dismissed: boolean;
+  /** Someone with write access dismissed it, or a later round ended it as dismissed. Unset when the PR comments could not be read and no round ended it. */
+  dismissed?: boolean;
 }
 
 /**
@@ -120,24 +120,24 @@ export async function recordFixRate(
   const threads = new Map(previousFindings.filter(f => f.threadId).map(f => [f.threadId as string, f]));
   const clearers = await resolversWhoMayClear(octokit, bot, owner, repo, previousFindings, pr.clearRole);
   const listed = posted.filter(p => isListed(p.entry));
-  let bodySettlements: { dismissed: Map<string, number>; filed: Array<{ file: string; line: number }> } | undefined;
-  if (listed.length > 0) {
+  const readForListed = async <T>(what: string, read: () => Promise<T>): Promise<T | undefined> => {
+    if (listed.length === 0) return undefined;
     try {
-      bodySettlements = {
-        dismissed: dismissedWarnings(bot, await fetchPRComments(octokit, owner, repo, pr.number)),
-        filed: await filedFromReviews(octokit, bot, owner, repo, pr.number),
-      };
+      return await read();
     } catch (error) {
       partial = true;
-      core.warning(`Failed to read the dismissals and the filed issues of the findings listed in a review body, their outcome is not counted: ${error}`);
+      core.warning(`Failed to read ${what} of the findings listed in a review body, so a finding they may settle is not counted: ${error}`);
+      return undefined;
     }
-  }
+  };
+  const dismissed = await readForListed('the dismissals', async () => dismissedWarnings(bot, await fetchPRComments(octokit, owner, repo, pr.number)));
+  const filed = await readForListed('the filed issues', () => filedFromReviews(octokit, bot, owner, repo, pr.number));
   const counts = new Map<string, SpecialistKey & OutcomeCounts>();
   const calibration = new Map<string, CalibrationKey & OutcomeCounts>();
   for (const p of posted) {
     const { entry, commitSha } = p;
     const changed = diffs.has(commitSha) ? touchesFinding(diffs.get(commitSha), entry.fingerprint) : undefined;
-    const body = isListed(entry) && bodySettlements ? bodyFate(p, priorRounds, bodySettlements.dismissed, bodySettlements.filed, listed) : undefined;
+    const body = isListed(entry) ? bodyFate(p, priorRounds, dismissed, filed, listed) : undefined;
     const outcome = outcomeOf(entry, entry.threadId ? threads.get(entry.threadId) : undefined, body, changed, addressed, clearers);
     const specialist = entry.reviewers?.[0] ?? entry.specialist ?? 'unknown';
     tally<SpecialistKey>(counts, { severity: entry.severity, specialist, category: entry.category ?? 'unknown' }, outcome);
@@ -230,20 +230,24 @@ function isListed(entry: FindingFingerprintEntry): boolean {
 /**
  * Returns what settled the finding `p` listed in a review body. A later round that ended it as `fixed` or `dismissed`
  * counts, and so does a dismiss Manki recorded against its round or a later one, as `carryBodyWarnings` reads it. An
- * issue filed from a review body counts when it names the finding's file and a line of it. When another listed finding
- * sits there too, the issue may be for either, so `filed` is unset.
+ * issue filed from a review body counts when it names the finding's file and a line any round listed it on. When
+ * another listed finding sits there too, the issue may be for either, so `filed` is unset.
  */
 function bodyFate(
-  p: PostedFinding, rounds: RoundContext[], dismissed: ReadonlyMap<string, number>, filed: ReadonlyArray<{ file: string; line: number }>, listed: PostedFinding[],
+  p: PostedFinding, rounds: RoundContext[], dismissed: ReadonlyMap<string, number> | undefined, filed: ReadonlyArray<{ file: string; line: number }> | undefined,
+  listed: PostedFinding[],
 ): BodyFate {
   const key = stringifyFindingFingerprint(p.entry.fingerprint);
   const end = rounds.filter(r => r.meta.round > p.round).flatMap(r => r.findings.carriedEnded ?? []).find(e => e.key === key)?.reason;
-  const at = (fp: FindingFingerprint, place: { file: string; line: number }) => place.file === fp.file && place.line >= fp.lineStart && place.line <= fp.lineEnd;
-  const filedHere = filed.filter(place => at(p.entry.fingerprint, place));
+  // The box id names the line of the round whose box was ticked, which a later listing can have moved.
+  const listings = (q: PostedFinding) => rounds.flatMap(r => r.findings.entries).map(e => e.fingerprint).filter(fp => fp.file === q.entry.fingerprint.file && fp.slug === q.entry.fingerprint.slug);
+  const at = (q: PostedFinding, place: { file: string; line: number }) => listings(q).some(fp => place.file === fp.file && place.line >= fp.lineStart && place.line <= fp.lineEnd);
+  const filedHere = filed?.filter(place => at(p, place));
+  const commented = dismissed && (dismissed.get(key) ?? 0) >= p.round;
   return {
     fixed: end === 'fixed',
-    ...(filedHere.every(place => listed.filter(q => at(q.entry.fingerprint, place)).length === 1) && { filed: filedHere.length > 0 }),
-    dismissed: end === 'dismissed' || (dismissed.get(key) ?? 0) >= p.round,
+    ...(filedHere?.every(place => listed.filter(q => at(q, place)).length === 1) && { filed: filedHere.length > 0 }),
+    ...((end === 'dismissed' || commented !== undefined) && { dismissed: end === 'dismissed' || !!commented }),
   };
 }
 
@@ -254,7 +258,8 @@ function bodyFate(
  * dismiss, or a person resolved its thread without a fix (`resolvedWithoutFix`). `changed`: its lines changed.
  * `unanswered`: its lines did not change, and it has an open thread without a reply, or it was listed in a review body
  * that `body` read. `unknown`: anything else, such as a reply Manki did not settle, a resolve that is not certain to be
- * without a fix, or an issue filed at a place another listed finding shares. `changed` is unset when the code since its
+ * without a fix, an issue filed at a place another listed finding shares, or a listed finding whose PR comments or
+ * Manki's issues could not be read. `changed` is unset when the code since its
  * round could not be compared.
  */
 function outcomeOf(
@@ -266,6 +271,7 @@ function outcomeOf(
   if (body && body.filed === undefined) return 'unknown';
   const waived = thread?.waiver === 'Withdrawn' || thread?.waiver === 'dismiss' || body?.dismissed;
   if (waived || (thread && changed === false && resolvedWithoutFix(entry, thread, clearers))) return 'dismissed';
+  if (body && body.dismissed === undefined) return 'unknown';
   if (changed) return 'changed';
   const open = thread?.status === 'open' && !thread.resolvedByLogin && !thread.issueBoxTicked && !thread.commentsIncomplete;
   return changed === false && (body || open) ? 'unanswered' : 'unknown';

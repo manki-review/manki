@@ -183,7 +183,10 @@ describe('recordFixRate', () => {
     issues?: string[];
     /** Another listed finding at the same place. */
     twin?: boolean;
+    /** The line a round after the one that raised it lists the finding on again. */
+    relisted?: number;
     failComments?: boolean;
+    failIssues?: boolean;
   }
 
   it.each<[string, (typeof OUTCOMES)[number], Case]>([
@@ -233,8 +236,12 @@ describe('recordFixRate', () => {
       issue('Found by Manki in #421 at `src/a.ts:80`.'), issue('Found by Manki in #42.').replace('[review]', '[review thread]'), issue('Found by Manki in #42.', 'src/a.ts:81:abc123def456'),
     ] }],
     ['unknown: an issue filed at a place two listed findings share', 'unknown', { entry: LISTED, twin: true, issues: [issue('Found by Manki in #42.')] }],
+    ['deferred: an issue filed from the box of a listing before the finding moved', 'deferred', { entry: LISTED, relisted: 85, issues: [issue('Found by Manki in #42.')] }],
     ['unknown: a listed finding whose PR comments could not be read', 'unknown', { entry: LISTED, failComments: true }],
-  ])('counts %s', async (_case, expected, { entry: { lineStart = 80, ...fields } = {}, thread: found, evaluations = [], ended, round = 1, comments, issues, twin, failComments }) => {
+    ['unknown: a listed finding whose issues could not be read', 'unknown', { entry: LISTED, failIssues: true }],
+    ['fixed: a later round found the listed finding fixed, though the PR comments and issues could not be read', 'fixed', { entry: LISTED, ended: 'fixed', failComments: true, failIssues: true }],
+    ['dismissed: a later round ended the listed finding as dismissed, though the PR comments could not be read', 'dismissed', { entry: LISTED, ended: 'dismissed', failComments: true }],
+  ])('counts %s', async (_case, expected, { entry: { lineStart = 80, ...fields } = {}, thread: found, evaluations = [], ended, round = 1, comments, issues, twin, relisted, failComments, failIssues }) => {
     const entry = { ...makeFindingFingerprintEntry({ title: 'F', file: 'src/a.ts', lineStart, severity: 'warning', specialist: 'S', threadId: 'T', posted: 'thread', ...fields }), ...fields };
     const entries = [entry, ...(twin ? [{ ...entry, fingerprint: { ...entry.fingerprint, slug: 'G' } }] : [])];
     const later = Array.from({ length: Math.max(evaluations.length, ended ? 1 : 0) }, (_, i) => makeRoundContext(round + i + 1, {
@@ -242,17 +249,23 @@ describe('recordFixRate', () => {
       ...(ended && i === 0 && { findings: { count: 0, severityCounts: {}, entries: [], carriedEnded: [{ key: KEY, reason: ended }] } }),
     }));
     jest.mocked(fetchRecapState).mockResolvedValue({
-      priorRounds: [...Array.from({ length: round - 1 }, (_, i) => makeRoundContext(i + 1)), makeRoundContext(round, { findings: { count: entries.length, severityCounts: {}, entries } }), ...later],
+      priorRounds: [
+        ...Array.from({ length: round - 1 }, (_, i) => makeRoundContext(i + 1)),
+        makeRoundContext(round, { findings: { count: entries.length, severityCounts: {}, entries } }),
+        ...(relisted ? [makeRoundContext(round + 1, { findings: { count: 1, severityCounts: {}, entries: [{ ...entry, fingerprint: { ...entry.fingerprint, lineStart: relisted, lineEnd: relisted } }] } })] : []),
+        ...later,
+      ],
       previousFindings: found ? [thread('T', { file: 'src/a.ts', ...found })] : [],
     });
     const github = mockOctokit(comments, issues);
     if (failComments) github.issues.listComments.mockRejectedValueOnce(new Error('502'));
+    if (failIssues) github.issues.listForRepo.mockRejectedValueOnce(new Error('502'));
 
     await recordFixRate(github.octokit, TEST_BOT, 'owner', 'repo', PR);
 
     const totals = (summaryLine().counts as Array<Record<string, number>>).reduce((sum, row) => OUTCOMES.map((o, i) => sum[i] + row[o]), OUTCOMES.map(() => 0));
     expect(Object.fromEntries(OUTCOMES.map((o, i) => [o, totals[i]]))).toEqual(outcomes({ [expected]: entries.length }));
-    expect(summaryLine().partial).toBe(failComments || undefined);
+    expect(summaryLine().partial).toBe(failComments || failIssues || undefined);
   });
 
   it('writes only the job summary without a memory repo, and marks a failed compare as partial', async () => {
