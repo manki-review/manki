@@ -6,6 +6,7 @@ import { fenceText, hasWriteAccess, linkedIssueNumbers } from './github';
 import { extractJSON } from './json';
 import type { LLMClient } from './providers';
 import { declaredNames } from './symbol-uses';
+import { CONVENTIONAL_PREFIX } from './types';
 import type { Finding, ParsedDiff, PrContext, RelatedItem, RelatedRelation, RelatedWork } from './types';
 import { escapeRegExp } from './utils';
 
@@ -29,7 +30,6 @@ const MAX_REASON = 200;
 const MAX_SKIP_REASON = 200;
 const CLASSIFY_TIMEOUT_MS = 120_000;
 const LOOKUP_TIMEOUT_MS = 15_000;
-const CONVENTIONAL_PREFIX = /^\w+(?:\([^)]*\))?!?:\s*/;
 const RELATIONS: Record<RelatedItem['kind'], ReadonlySet<RelatedRelation>> = {
   pr: new Set(['duplicate', 'overlapping', 'unrelated']),
   issue: new Set(['fixes_issue', 'overlapping', 'unrelated']),
