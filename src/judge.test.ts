@@ -729,32 +729,22 @@ describe('buildJudgeUserMessage', () => {
     expect(msg).toContain('**Base branch**: main');
     expect(msg).not.toContain('declares a breaking change');
 
-    // Only a Conventional Commits `!` before the title's colon or a footer line declares a breaking change.
+    // Only a Conventional Commits `!` before the title's colon declares a breaking change. A footer is left to the judge.
     const declared = (title: string, body = ''): string | undefined =>
       buildJudgeUserMessage(findings, new Map(), '', { title, body, baseBranch: 'main' }).match(/This PR declares a breaking change: (.*)\./)?.[1];
     const titleMark = 'its title has `!` before the colon';
-    const footerMark = 'its description has a `BREAKING CHANGE:` footer';
     expect(declared('feat(x)!: drop the legacy field')).toBe(titleMark);
     expect(declared('fix!: reject empty input')).toBe(titleMark);
     expect(declared('fix(api-v2)!: change the `status` result')).toBe(titleMark);
+    expect(declared('feat(x)!: drop it', 'BREAKING CHANGE: none')).toBe(titleMark);
     expect(declared('feat(x): drop the legacy field')).toBeUndefined();
     expect(declared('fix: handle the ! operator')).toBeUndefined();
     expect(declared('fix: parse `a!: b` in the grammar')).toBeUndefined();
     expect(declared('Breaking change! Remove the API')).toBeUndefined();
     expect(declared('feat(x) !: spaced mark')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'Some text.\n\nBREAKING CHANGE: `Config.legacy` is gone.')).toBe(footerMark);
-    expect(declared('feat(x): drop it', 'BREAKING-CHANGE: `Config.legacy` is gone.')).toBe(footerMark);
-    expect(declared('feat(x)!: drop it', 'Some text.\r\nBREAKING CHANGE: gone')).toBe(`${titleMark} and ${footerMark}`);
-    expect(declared('feat(x): drop it', 'This is not a BREAKING CHANGE: just a refactor.')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'breaking change: lowercase is no footer')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: none')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: N/A\r\n')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: `None`.')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: no')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: -')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: ')).toBeUndefined();
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: none\nBREAKING CHANGE: `Config.legacy` is gone.')).toBe(footerMark);
-    expect(declared('feat(x): drop it', 'BREAKING CHANGE: nonexistent keys now fail.')).toBe(footerMark);
+    expect(declared('feat(x): drop it', 'Some text.\n\nBREAKING CHANGE: `Config.legacy` is gone.')).toBeUndefined();
+    expect(declared('feat(x): drop it', 'BREAKING-CHANGE: `Config.legacy` is gone.')).toBeUndefined();
+    expect(declared('feat(x): drop it', 'BREAKING CHANGE: Not applicable')).toBeUndefined();
 
     const long = buildJudgeUserMessage(findings, new Map(), '', { ...prContext, body: `${'x'.repeat(20_000)}tail marker` });
     expect(long).toContain('... (truncated)');
