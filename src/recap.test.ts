@@ -1528,8 +1528,8 @@ describe('fetchRecapState', () => {
 
       // Manki's answer decided the thread without a fix only when its record says it accepted no fix and no answer of
       // Manki's accepted or confirmed one. An answer without a readable record proves nothing.
-      const answer = (outcome: ReplyDecision['outcome']) => `**${outcome}.** The caller checks it.\n\n<!-- manki -->\n${formatReplyRecord({
-        kind: 'thread-reply', prNumber: 1, timestamp: '2026-11-18T10:00:00Z', mankiVersion: '7.7.0', usage: {}, decision: { outcome, thread: 'resolves' },
+      const answer = (outcome: ReplyDecision['outcome'], thread: ReplyDecision['thread'] = 'resolves') => `**${outcome}.** The caller checks it.\n\n<!-- manki -->\n${formatReplyRecord({
+        kind: 'thread-reply', prNumber: 1, timestamp: '2026-11-18T10:00:00Z', mankiVersion: '7.7.0', usage: {}, decision: { outcome, thread },
       })}`;
       const confirmed = `Fixed by the commits up to abc1234.\n\n<!-- manki -->\n${fixedMarker('a'.repeat(40))}`;
       const answeredWith = (id: string, path: string, replies: string[], people: Array<[string, string]> = [['alice', 'The caller checks this.']]) => {
@@ -1543,17 +1543,21 @@ describe('fetchRecapState', () => {
       // included, whoever wrote it.
       const typedRecord = answer('Agreed').replace('**Agreed.**', 'Agreed, see below.');
       const dismissed: Array<[string, string]> = [['alice', '@manki dismiss']];
-      // The last value is what settled it: the waiver of a thread decided without a fix, or `fix` for Manki's latest confirmed fix.
+      // The last value is what settled it: Manki's latest waiver, or `fix` for its latest accepted `Fixed` answer. A round's
+      // confirmation of a fix is no answer, so the judge's own verdict counts for it instead.
       const decided: Array<[string, string[], Array<[string, string]> | undefined, boolean, string | undefined]> = [
         ['waived', [answer('Withdrawn')], undefined, true, 'Withdrawn'], ['agreed', [answer('Agreed')], undefined, true, 'Agreed'],
-        ['ticked Dismiss box', [answer('Agreed').replace('**Agreed.** The caller checks it.', 'Dismissed by `@alice`.')], undefined, true, 'Agreed'], ['fixed', [answer('Fixed')], undefined, false, 'fix'],
-        ['fix confirmed later', [answer('Agreed'), confirmed], undefined, false, 'fix'], ['no record', ['**Withdrawn.** The caller checks it.\n\n<!-- manki -->'], undefined, false, undefined],
+        ['agreed answer without the dismiss record', [answer('Agreed').replace('**Agreed.** The caller checks it.', 'Dismissed by `@alice`.')], undefined, true, 'Agreed'],
+        ['ticked Dismiss box', [`${answer('Agreed').replace('**Agreed.** The caller checks it.', 'Finding dismissed by `@alice`, who has write access to this repository.')}\n${dismissRecordMarker('alice')}`], undefined, true, 'dismiss'],
+        ['fixed', [answer('Fixed')], undefined, false, 'fix'],
+        ['fix confirmed later', [answer('Agreed'), confirmed], undefined, false, undefined],
+        ['fix seen on a thread left open', [`${answer('Fixed', 'stays_open')}\n${fixedMarker('a'.repeat(40))}`], undefined, false, undefined], ['no record', ['**Withdrawn.** The caller checks it.\n\n<!-- manki -->'], undefined, false, undefined],
         ['dismiss without write access', [], [['mallory', '@manki dismiss'], ['alice', 'The caller checks this.']], false, undefined],
         ['dismiss whose access cannot be read', [], [['carol', '@manki dismiss'], ['alice', 'The caller checks this.']], false, undefined],
         ['record typed by a person', [], [['alice', typedRecord]], false, undefined],
         ['dismiss by a writer', ['Dismissed: the null check.\n\n<!-- manki -->'], dismissed, false, undefined],
         ['dismiss Manki recorded', [`Finding dismissed by \`@alice\`, who has write access to this repository.\n\n<!-- manki -->\n${dismissRecordMarker('alice')}`], dismissed, true, 'dismiss'],
-        ['dismiss then confirmed fix', [confirmed], dismissed, false, 'fix'],
+        ['dismiss then confirmed fix', [confirmed], dismissed, false, undefined],
         // A reopen by Manki ends the waiver before it, and only a waiver after it counts.
         ['waived, then reopened', [answer('Withdrawn'), `Reopened.\n\n<!-- manki -->\n${REOPENED_MARKER}`], undefined, false, undefined],
         ['reopened, then waived', [`Reopened.\n\n<!-- manki -->\n${REOPENED_MARKER}`, answer('Withdrawn')], undefined, true, 'Withdrawn'],
@@ -1563,6 +1567,20 @@ describe('fetchRecapState', () => {
       for (const [why, replies, people, without, settled] of decided) {
         const read = await fetchRecapState(withWriter(mockOctokit([answeredWith('T_BOT', files.bot, replies, people)], [{ id: 100, body: htmlCommentBlock(ctx), user: { login: BOT_LOGIN } }])), TEST_BOT, 'owner', 'repo', 1, 'author');
         expect([why, read.previousFindings.map(f => [f.status, f.decidedWithoutFix ?? false, f.waiver ?? (f.fixConfirmed && 'fix')])]).toEqual([why, [['auto-resolved', without, settled]]]);
+      }
+      // An answer counts whoever resolved the thread, though only Manki's resolve decides it without a fix. A thread
+      // someone opened again counts none.
+      for (const [why, replies, resolver, settledAs] of [
+        ['agreed after a person resolved', [answer('Agreed', 'already_resolved')], 'alice', 'Agreed'],
+        ['withdrawn after a person resolved', [answer('Withdrawn', 'already_resolved')], 'alice', 'Withdrawn'],
+        ['fixed after a person resolved', [answer('Fixed', 'already_resolved')], 'alice', 'fix'],
+        ['agreed, then opened again', [answer('Agreed')], null, undefined],
+        ['fixed, then opened again', [answer('Fixed')], null, undefined],
+      ] as Array<[string, string[], string | null, string | undefined]>) {
+        const answered = answeredWith('T_BOT', files.bot, replies);
+        Object.assign(answered, resolver ? { resolvedBy: { login: resolver } } : { isResolved: false, resolvedBy: null });
+        const read = await fetchRecapState(withWriter(mockOctokit([answered], [{ id: 100, body: htmlCommentBlock(ctx), user: { login: BOT_LOGIN } }])), TEST_BOT, 'owner', 'repo', 1, 'author');
+        expect([why, read.previousFindings.map(f => [f.decidedWithoutFix ?? false, f.waiver ?? (f.fixConfirmed && 'fix'), f.resolvedByLogin])]).toEqual([why, [[false, settledAs, resolver ?? undefined]]]);
       }
       // A box Manki's comment still has ticked, which no filed issue replaced yet, is kept, and so is who resolved the thread.
       const ticked = answeredWith('T_BOT', files.bot, []);

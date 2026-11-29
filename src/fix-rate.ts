@@ -2,10 +2,13 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 
 import { parsePRDiff } from './diff';
-import { authorClearRole, BotIdentity, fetchInterRoundDiff, isBotLogin } from './github';
+import { stringifyFindingFingerprint } from './finding-fingerprint';
+import { authorClearRole, BotIdentity, fetchInterRoundDiff, fetchPRComments, isBotLogin } from './github';
+import { filedFromReviews } from './issue-tick';
 import { compareVersions } from './lockfile';
 import { appendMemoryLine, MemoryStore } from './memory';
 import { fetchRecapState, isGuarded, judgeAddressedThreadIds, PreviousFinding } from './recap';
+import { dismissedWarnings } from './review';
 import { AuthorClearRole, citesEvidence, Finding, FindingCalibration, FindingFingerprint, FindingFingerprintEntry, isSecurityFinding, migrateStoredSeverities, ParsedDiff, RoundContext } from './types';
 import { sanitizeTokens } from './utils';
 
@@ -65,6 +68,18 @@ interface CalibrationKey {
 export interface PostedFinding {
   entry: FindingFingerprintEntry;
   commitSha: string;
+  /** The round that raised it last. */
+  round: number;
+}
+
+/** What settled a finding listed in a review body, which has no thread. Unset when the PR's comments or Manki's issues could not be read. */
+interface BodyFate {
+  /** A later round's judge found it fixed. */
+  fixed: boolean;
+  /** Manki filed an issue for it from its box. Unset when the issue names a place another listed finding shares, so it may be either. */
+  filed?: boolean;
+  /** Someone with write access dismissed it, or a later round ended it as dismissed. */
+  dismissed: boolean;
 }
 
 /**
@@ -104,11 +119,26 @@ export async function recordFixRate(
   const addressed = judgeAddressedThreadIds(priorRounds, true);
   const threads = new Map(previousFindings.filter(f => f.threadId).map(f => [f.threadId as string, f]));
   const clearers = await resolversWhoMayClear(octokit, bot, owner, repo, previousFindings, pr.clearRole);
+  const listed = posted.filter(p => isListed(p.entry));
+  let bodySettlements: { dismissed: Map<string, number>; filed: Array<{ file: string; line: number }> } | undefined;
+  if (listed.length > 0) {
+    try {
+      bodySettlements = {
+        dismissed: dismissedWarnings(bot, await fetchPRComments(octokit, owner, repo, pr.number)),
+        filed: await filedFromReviews(octokit, bot, owner, repo, pr.number),
+      };
+    } catch (error) {
+      partial = true;
+      core.warning(`Failed to read the dismissals and the filed issues of the findings listed in a review body, their outcome is not counted: ${error}`);
+    }
+  }
   const counts = new Map<string, SpecialistKey & OutcomeCounts>();
   const calibration = new Map<string, CalibrationKey & OutcomeCounts>();
-  for (const { entry, commitSha } of posted) {
+  for (const p of posted) {
+    const { entry, commitSha } = p;
     const changed = diffs.has(commitSha) ? touchesFinding(diffs.get(commitSha), entry.fingerprint) : undefined;
-    const outcome = outcomeOf(entry, entry.threadId ? threads.get(entry.threadId) : undefined, changed, addressed, clearers);
+    const body = isListed(entry) && bodySettlements ? bodyFate(p, priorRounds, bodySettlements.dismissed, bodySettlements.filed, listed) : undefined;
+    const outcome = outcomeOf(entry, entry.threadId ? threads.get(entry.threadId) : undefined, body, changed, addressed, clearers);
     const specialist = entry.reviewers?.[0] ?? entry.specialist ?? 'unknown';
     tally<SpecialistKey>(counts, { severity: entry.severity, specialist, category: entry.category ?? 'unknown' }, outcome);
     tally<CalibrationKey>(calibration, {
@@ -178,7 +208,7 @@ export function postedFindings(rounds: RoundContext[]): PostedFinding[] {
     for (const entry of round.findings.entries) {
       const key = `${entry.fingerprint.file}\n${entry.fingerprint.slug}`;
       const threadId = entry.threadId ?? byKey.get(key)?.entry.threadId;
-      byKey.set(key, { entry: threadId ? { ...entry, threadId } : entry, commitSha: round.meta.commitSha });
+      byKey.set(key, { entry: threadId ? { ...entry, threadId } : entry, commitSha: round.meta.commitSha, round: round.meta.round });
     }
   }
   return [...byKey.values()];
@@ -192,24 +222,53 @@ export function touchesFinding(diff: ParsedDiff | undefined, fp: FindingFingerpr
   return file.hunks.some(h => h.oldStart <= fp.lineEnd && h.oldStart + Math.max(h.oldLines, 1) - 1 >= fp.lineStart);
 }
 
+/** Whether the round listed `entry` in its review body, so it has no thread of its own. A record from before `posted` does not say. */
+function isListed(entry: FindingFingerprintEntry): boolean {
+  return entry.posted === 'body' && !entry.threadId;
+}
+
+/**
+ * Returns what settled the finding `p` listed in a review body. A later round that ended it as `fixed` or `dismissed`
+ * counts, and so does a dismiss Manki recorded against its round or a later one, as `carryBodyWarnings` reads it. An
+ * issue filed from a review body counts when it names the finding's file and a line of it. When another listed finding
+ * sits there too, the issue may be for either, so `filed` is unset.
+ */
+function bodyFate(
+  p: PostedFinding, rounds: RoundContext[], dismissed: ReadonlyMap<string, number>, filed: ReadonlyArray<{ file: string; line: number }>, listed: PostedFinding[],
+): BodyFate {
+  const key = stringifyFindingFingerprint(p.entry.fingerprint);
+  const end = rounds.filter(r => r.meta.round > p.round).flatMap(r => r.findings.carriedEnded ?? []).find(e => e.key === key)?.reason;
+  const at = (fp: FindingFingerprint, place: { file: string; line: number }) => place.file === fp.file && place.line >= fp.lineStart && place.line <= fp.lineEnd;
+  const filedHere = filed.filter(place => at(p.entry.fingerprint, place));
+  return {
+    fixed: end === 'fixed',
+    ...(filedHere.every(place => listed.filter(q => at(q.entry.fingerprint, place)).length === 1) && { filed: filedHere.length > 0 }),
+    dismissed: end === 'dismissed' || (dismissed.get(key) ?? 0) >= p.round,
+  };
+}
+
 /**
  * Returns the outcome of the posted finding `entry`, the first that holds. `fixed`: the latest round that judged its
- * thread found it `addressed`, or Manki's latest settling comment in the thread confirmed a fix. `deferred`: Manki filed
- * an issue for it or accepted a deferral. `dismissed`: Manki withdrew it or recorded a dismiss, or a person resolved its
- * thread without a fix (`resolvedWithoutFix`). `changed`: its lines changed. `unanswered`: its lines did not change, and
- * it has no thread or an open one without a reply. `unknown`: anything else, such as a reply Manki did not settle or a
- * resolve that is not certain to be without a fix. `changed` is unset when the code since its round could not be compared.
+ * thread found it `addressed`, Manki accepted a `Fixed` answer in the thread, or a later round found the listed finding
+ * fixed. `deferred`: Manki filed an issue for it or accepted a deferral. `dismissed`: Manki withdrew it or recorded a
+ * dismiss, or a person resolved its thread without a fix (`resolvedWithoutFix`). `changed`: its lines changed.
+ * `unanswered`: its lines did not change, and it has an open thread without a reply, or it was listed in a review body
+ * that `body` read. `unknown`: anything else, such as a reply Manki did not settle, a resolve that is not certain to be
+ * without a fix, or an issue filed at a place another listed finding shares. `changed` is unset when the code since its
+ * round could not be compared.
  */
 function outcomeOf(
-  entry: FindingFingerprintEntry, thread: PreviousFinding | undefined, changed: boolean | undefined, addressed: ReadonlySet<string>, clearers: ReadonlySet<string>,
+  entry: FindingFingerprintEntry, thread: PreviousFinding | undefined, body: BodyFate | undefined, changed: boolean | undefined,
+  addressed: ReadonlySet<string>, clearers: ReadonlySet<string>,
 ): Outcome {
-  if ((entry.threadId && addressed.has(entry.threadId)) || thread?.fixConfirmed) return 'fixed';
-  if (thread?.filedIssue || (thread?.decidedWithoutFix && thread.waiver === 'Agreed')) return 'deferred';
-  const waived = thread?.decidedWithoutFix && (thread.waiver === 'Withdrawn' || thread.waiver === 'dismiss');
+  if ((entry.threadId && addressed.has(entry.threadId)) || thread?.fixConfirmed || body?.fixed) return 'fixed';
+  if (thread?.filedIssue || thread?.waiver === 'Agreed' || body?.filed) return 'deferred';
+  if (body && body.filed === undefined) return 'unknown';
+  const waived = thread?.waiver === 'Withdrawn' || thread?.waiver === 'dismiss' || body?.dismissed;
   if (waived || (thread && changed === false && resolvedWithoutFix(entry, thread, clearers))) return 'dismissed';
   if (changed) return 'changed';
-  const open = thread?.status === 'open' && !thread.resolvedByLogin && !thread.commentsIncomplete;
-  return changed === false && (entry.threadId === undefined || open) ? 'unanswered' : 'unknown';
+  const open = thread?.status === 'open' && !thread.resolvedByLogin && !thread.issueBoxTicked && !thread.commentsIncomplete;
+  return changed === false && (body || open) ? 'unanswered' : 'unknown';
 }
 
 /**

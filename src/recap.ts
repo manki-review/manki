@@ -504,9 +504,12 @@ interface PreviousFinding extends FindingMetadata {
    * allows. That resolve still holds, no reply of Manki's accepted or confirmed a fix, and no round's judge found it fixed.
    */
   decidedWithoutFix?: boolean;
-  /** For a thread `decidedWithoutFix`, what settled it: Manki's `Agreed` or `Withdrawn` answer, a dismiss it recorded, or its record of the PR author's clearing. */
+  /**
+   * On a resolved thread, how Manki's latest settling comment since its last reopen settled it without a fix: its
+   * `Agreed` or `Withdrawn` answer, a dismiss it recorded, or its record of the PR author's clearing. Whoever resolved it.
+   */
   waiver?: Waiver;
-  /** Manki's latest settling comment since its last reopen confirmed a fix: its `Fixed` answer, or a round's reply that found the fix. */
+  /** On a resolved thread, Manki's latest settling comment since its last reopen is its `Fixed` answer to a reply, whoever resolved it. */
   fixConfirmed?: true;
   /** Manki resolved the thread with `RAISED_MARKER`, since its finding continues in a thread of its own. It carries no later finding. */
   raised?: true;
@@ -814,11 +817,11 @@ async function fetchRecapState(
       ...(facts.addressed && status !== 'open' && status !== 'replied' && { fixed: true }),
       ...(decided && {
         decidedWithoutFix: true,
-        waiver: t.settlement!.latestWaiver,
         ...(t.settlement!.answerPlaces && { answerPlaces: t.settlement!.answerPlaces }),
         ...(t.settlement!.trackingIssues && { trackingIssues: t.settlement!.trackingIssues }),
       }),
-      ...(t.settlement?.latestFix && { fixConfirmed: true as const }),
+      ...(t.isResolved && t.settlement?.latestWaiver && { waiver: t.settlement.latestWaiver }),
+      ...(t.isResolved && t.settlement?.fixAccepted && { fixConfirmed: true as const }),
       ...(t.raised && { raised: true as const }),
       threadId: t.threadId,
       threadUrl: t.threadUrl,
@@ -935,8 +938,8 @@ type Waiver = 'Agreed' | 'Withdrawn' | 'dismiss' | 'override';
 interface Settlement {
   /** A reply of Manki's accepted or confirmed a fix. */
   fixAnswered: boolean;
-  /** Manki's latest settling comment since it last reopened the thread accepted or confirmed a fix. */
-  latestFix?: true;
+  /** Manki's latest settling comment since it last reopened the thread is its `Fixed` answer to a reply, which a round's fix confirmation is not. */
+  fixAccepted?: true;
   /**
    * Manki's latest settling comment since it last reopened the thread, when that comment settled it without a fix:
    * `Agreed` or `Withdrawn`, its reply record says it accepted an answer with that outcome, `dismiss`, its record of a
@@ -968,18 +971,19 @@ function trackingIssuesNamed(body: string): number[] {
 function settlement(bot: BotIdentity, comments: ThreadCommentNode[], prNumber: number): Settlement {
   const own = (c: ThreadCommentNode) => isBotLogin(bot, c.author?.login);
   const fix = (body: string) => settlingDecision(body)?.outcome === 'Fixed' || ownMarker(body, FIXED_MARKER_OPENER, COMMENT_MARKER) !== undefined;
+  // A dismiss record comes before the answer's record, since a dismiss with the Dismiss box carries an `Agreed` record too.
   const kind = (body: string): Array<'fix' | Waiver> => {
     if (fix(body)) return ['fix'];
+    if (ownMarker(body, DISMISS_RECORD_OPENER, COMMENT_MARKER) !== undefined) return ['dismiss'];
     const answer = settlingDecision(body)?.outcome;
     if (answer === 'Agreed' || answer === 'Withdrawn') return [answer];
-    if (ownMarker(body, DISMISS_RECORD_OPENER, COMMENT_MARKER) !== undefined) return ['dismiss'];
     return ownMarker(body, SECURITY_OVERRIDE_OPENER, COMMENT_MARKER) !== undefined ? ['override'] : [];
   };
   const [latest, body] = sinceLastReopen(bot, comments).filter(own).map(c => c.body ?? '').flatMap(b => kind(b).map(k => [k, b] as const)).at(-1) ?? [];
   const named = latest === 'Agreed' ? trackingIssuesNamed(body!).filter(n => n !== prNumber) : [];
   return {
     fixAnswered: comments.slice(1).some(c => own(c) && fix(c.body ?? '')),
-    ...(latest === 'fix' ? { latestFix: true as const } : latest && { latestWaiver: latest }),
+    ...(latest === 'fix' ? settlingDecision(body!)?.outcome === 'Fixed' && { fixAccepted: true as const } : latest && { latestWaiver: latest }),
     ...((latest === 'Agreed' || latest === 'Withdrawn') && { answerPlaces: settlingPlaces(body!) }),
     ...(named.length > 0 && { trackingIssues: named }),
   };

@@ -3,8 +3,11 @@ import * as core from '@actions/core';
 import { aggregateFixRates, calibrate, finderModel, OUTCOMES, readFixRateHistory, recordFixRate } from './fix-rate';
 import { MemoryStore } from './memory';
 import { fetchRecapState, PreviousFinding } from './recap';
-import { makeFindingFingerprintEntry, makeRoundContext, TEST_BOT } from './test-utils';
-import { Finding, FindingFingerprintEntry, RoundRouting, ThreadEvaluation } from './types';
+import { BOT_LOGIN } from './github';
+import { filedIssueMarker } from './issue-box';
+import { dismissedWarningMarker } from './review';
+import { makeFindingFingerprintEntry, makeRoundContext, paginateSinglePage, TEST_BOT } from './test-utils';
+import { CarriedEndReason, Finding, FindingFingerprintEntry, RoundRouting, ThreadEvaluation } from './types';
 
 jest.mock('@actions/core', () => {
   const summary = {
@@ -43,14 +46,19 @@ function thread(threadId: string, overrides: Partial<PreviousFinding> = {}): Pre
 /** The repository role of each login. Anyone else has none. */
 const ROLES: Record<string, string> = { maintainer: 'maintain', writer: 'write' };
 
-function mockOctokit() {
+/** An octokit whose PR has Manki's PR comments `comments` and whose repo has Manki's issues with the bodies `issueBodies`. */
+function mockOctokit(comments: string[] = [], issueBodies: string[] = []) {
   const repos = {
     compareCommits: jest.fn(async ({ base }: { base: string }) => ({ data: base === 'sha1' ? DIFF_SINCE_ROUND_1 : '' })),
     getCollaboratorPermissionLevel: jest.fn(async ({ username }: { username: string }) => ({
       data: { permission: ROLES[username] ? 'write' : 'read', ...(ROLES[username] && { role_name: ROLES[username] }), user: { type: 'User', id: 1 } },
     })),
   };
-  return { repos, octokit: { rest: { repos } } as unknown as Octokit };
+  const issues = {
+    listComments: jest.fn(async () => ({ data: comments.map((body, i) => ({ body, user: { login: BOT_LOGIN }, updated_at: `2026-11-0${i + 1}T00:00:00Z` })) })),
+    listForRepo: jest.fn(async () => ({ data: issueBodies.map((body, i) => ({ number: 100 + i, body })) })),
+  };
+  return { repos, issues, octokit: { rest: { repos, issues }, paginate: paginateSinglePage } as unknown as Octokit };
 }
 
 function mockMemoryStore() {
@@ -90,7 +98,7 @@ describe('recordFixRate', () => {
               makeFindingFingerprintEntry({ title: 'Judge addressed', file: 'src/b.ts', lineStart: 5, severity: 'note', specialist: 'Style', threadId: 'T_B' }),
               // A finding whose only proof is a line of a related repo cited evidence too.
               { ...makeFindingFingerprintEntry({ title: 'Human resolved', file: 'src/b.ts', lineStart: 20, severity: 'warning', specialist: 'Security', threadId: 'T_C' }), checkStatus: 'confirmed', toolEvidence: 'confirmed', category: 'security', effort: 'quick', evidence: { checks: [], proof: [], relatedProof: ['acme/reports:src/import.ts:2'] }, refutation: { outcome: 'confirmed', reason: 'Reachable.', files: ['src/a.ts'], codeDigest: 'd' } },
-              { ...makeFindingFingerprintEntry({ title: 'Far from change', file: 'src/a.ts', lineStart: 80, severity: 'warning', reviewers: ['Security', 'Style'] }), checkStatus: 'unconfirmed', toolEvidence: 'none', category: 'style', effort: 'moderate' },
+              { ...makeFindingFingerprintEntry({ title: 'Far from change', file: 'src/a.ts', lineStart: 80, severity: 'warning', reviewers: ['Security', 'Style'], posted: 'body' }), checkStatus: 'unconfirmed', toolEvidence: 'none', category: 'style', effort: 'moderate' },
             ],
           },
         }),
@@ -154,45 +162,97 @@ describe('recordFixRate', () => {
 
   const addressed = (threadId: string, status: ThreadEvaluation['status'] = 'addressed'): ThreadEvaluation => ({ threadId, status, reason: 'r' });
   const RESOLVED = { status: 'resolved', resolvedByLogin: 'maintainer' } as const;
-  const DEFERRED = { status: 'auto-resolved', resolvedByLogin: 'manki-review[bot]', decidedWithoutFix: true, waiver: 'Agreed' } as const;
+  const SETTLED = { status: 'auto-resolved', resolvedByLogin: 'manki-review[bot]' } as const;
+  const LISTED = { threadId: undefined, posted: 'body' } as const;
+  // The key and the issue box id of the finding at `src/a.ts:80`.
+  const KEY = 'src/a.ts:80:80:F';
+  const dismissedIn = (round: number) => `Dismissed on this PR.\n\n<!-- manki -->\n${dismissedWarningMarker(round, KEY)}`;
+  const issue = (found: string, id = 'src/a.ts:80:abc123def456') => `The finding.\n\n${found} Requested by @maintainer. See the [review](https://github.com/o/r/pull/42#r).\n\n${filedIssueMarker(id)}`;
 
-  it.each<[string, Partial<FindingFingerprintEntry> & { lineStart?: number }, Partial<PreviousFinding> | undefined, ThreadEvaluation[][], (typeof OUTCOMES)[number]]>([
-    ['fixed: the latest round that judged the thread found it addressed', {}, { status: 'resolved' }, [[addressed('T')]], 'fixed'],
-    ['changed: a later round found the thread not addressed after all', { lineStart: 10 }, { status: 'open' }, [[addressed('T')], [addressed('T', 'not_addressed')]], 'changed'],
-    ['fixed: Manki confirmed a fix in the thread', {}, { status: 'resolved', fixConfirmed: true }, [], 'fixed'],
-    ['changed: a reformat of the flagged lines, which nothing confirmed as a fix', { lineStart: 10 }, { status: 'open' }, [], 'changed'],
-    ['deferred: Manki accepted a deferral with a tracking issue, though the lines changed', { lineStart: 10 }, { ...DEFERRED, trackingIssues: [7] }, [], 'deferred'],
-    ['deferred: Manki filed an issue from the box', {}, { status: 'open', filedIssue: 12 }, [], 'deferred'],
-    ['fixed: a confirmed fix after a deferral', {}, { ...DEFERRED, fixConfirmed: true }, [], 'fixed'],
-    ['dismissed: Manki withdrew it', {}, { ...DEFERRED, waiver: 'Withdrawn' }, [], 'dismissed'],
-    ['dismissed: Manki recorded a dismiss', {}, { ...DEFERRED, waiver: 'dismiss' }, [], 'dismissed'],
-    ['dismissed: someone in `author_clear_role` resolved it without a fix', {}, RESOLVED, [], 'dismissed'],
-    ['unknown: the resolve of someone below `author_clear_role`', {}, { ...RESOLVED, resolvedByLogin: 'writer' }, [], 'unknown'],
-    ['unknown: the resolve of a blocker', { severity: 'blocker' }, { ...RESOLVED, severity: 'blocker' }, [], 'unknown'],
-    ['unknown: the resolve of a security finding', { tags: ['security'] }, RESOLVED, [], 'unknown'],
-    ['unknown: the resolve of a tool alert', { toolSource: 'zizmor' }, RESOLVED, [], 'unknown'],
-    ['unknown: the resolve after a reply, which may claim a fix', {}, { ...RESOLVED, authorReplyLogin: 'author' }, [], 'unknown'],
-    ['unknown: the resolve with the issue box ticked', {}, { ...RESOLVED, issueBoxTicked: true }, [], 'unknown'],
-    ['unknown: the resolve of a thread whose later comments were not read', {}, { ...RESOLVED, commentsIncomplete: true }, [], 'unknown'],
-    ['unknown: the resolve of an override, which only a guarded finding has', {}, { ...DEFERRED, waiver: 'override' }, [], 'unknown'],
-    ['changed: the resolve of changed lines', { lineStart: 10 }, RESOLVED, [], 'changed'],
-    ['unanswered: an open thread without a reply', {}, { status: 'open' }, [], 'unanswered'],
-    ['unanswered: a finding listed in the review body', { threadId: undefined }, undefined, [], 'unanswered'],
-    ['unknown: a reply Manki did not settle', {}, { status: 'replied', authorReplyLogin: 'author' }, [], 'unknown'],
-    ['unknown: a thread that could not be read', {}, undefined, [], 'unknown'],
-  ])('counts %s', async (_case, { lineStart = 80, ...fields }, found, evaluations, expected) => {
-    const entry = { ...makeFindingFingerprintEntry({ title: 'F', file: 'src/a.ts', lineStart, severity: 'warning', specialist: 'S', threadId: 'T', ...fields }), ...fields };
+  interface Case {
+    entry?: Partial<FindingFingerprintEntry> & { lineStart?: number };
+    /** The thread as `fetchRecapState` reads it, or none when it could not be read or the finding has none. */
+    thread?: Partial<PreviousFinding>;
+    /** The thread evaluations of each round after the first. */
+    evaluations?: ThreadEvaluation[][];
+    /** How the round after the first ended the listed finding. */
+    ended?: CarriedEndReason;
+    /** The round that raised the finding, 1 unless given. */
+    round?: number;
+    comments?: string[];
+    issues?: string[];
+    /** Another listed finding at the same place. */
+    twin?: boolean;
+    failComments?: boolean;
+  }
+
+  it.each<[string, (typeof OUTCOMES)[number], Case]>([
+    // The judge.
+    ['fixed: the latest round that judged the thread found it addressed', 'fixed', { thread: { status: 'resolved' }, evaluations: [[addressed('T')]] }],
+    ['changed: a later round found the thread not addressed after all', 'changed', { entry: { lineStart: 10 }, thread: { status: 'open' }, evaluations: [[addressed('T')], [addressed('T', 'not_addressed')]] }],
+    ['unknown: a later round found it only partly fixed', 'unknown', { thread: { status: 'replied', authorReplyLogin: 'author' }, evaluations: [[addressed('T')], [addressed('T', 'partly_addressed')]] }],
+    // Manki's answers to a reply, which count whoever resolved the thread.
+    ['fixed: Manki accepted a Fixed answer on a thread a person resolved', 'fixed', { thread: { status: 'resolved', resolvedByLogin: 'author', authorReplyLogin: 'author', fixConfirmed: true } }],
+    ['deferred: Manki accepted a deferral naming a tracking issue, though the lines changed', 'deferred', { entry: { lineStart: 10 }, thread: { ...SETTLED, waiver: 'Agreed', trackingIssues: [7] } }],
+    ['deferred: an Agreed answer on a thread a person resolved', 'deferred', { thread: { status: 'resolved', resolvedByLogin: 'author', authorReplyLogin: 'author', waiver: 'Agreed' } }],
+    ['fixed: a confirmed fix after a deferral', 'fixed', { thread: { ...SETTLED, waiver: 'Agreed' }, evaluations: [[addressed('T')]] }],
+    ['dismissed: Manki withdrew it, though the lines changed', 'dismissed', { entry: { lineStart: 10 }, thread: { ...SETTLED, waiver: 'Withdrawn' } }],
+    ['dismissed: a Withdrawn answer on a thread a person resolved', 'dismissed', { thread: { status: 'resolved', resolvedByLogin: 'author', authorReplyLogin: 'author', waiver: 'Withdrawn' } }],
+    ['unknown: a Kept, Unverified or FixedElsewhere answer, which settles nothing', 'unknown', { thread: { status: 'replied', authorReplyLogin: 'author' } }],
+    ['changed: an answer that settled nothing, on changed lines', 'changed', { entry: { lineStart: 10 }, thread: { status: 'replied', authorReplyLogin: 'author' } }],
+    // Boxes and commands in the thread.
+    ['deferred: Manki filed an issue from the box', 'deferred', { thread: { status: 'open', filedIssue: 12 } }],
+    ['unknown: the issue box ticked, with no issue filed yet', 'unknown', { thread: { status: 'open', issueBoxTicked: true } }],
+    ['dismissed: Manki recorded a dismiss, from the command or the Dismiss box', 'dismissed', { thread: { ...SETTLED, waiver: 'dismiss' } }],
+    ['unknown: the override of a guarded thread', 'unknown', { thread: { ...SETTLED, waiver: 'override' } }],
+    // A resolve without an answer of Manki's.
+    ['dismissed: someone in `author_clear_role` resolved it without a fix', 'dismissed', { thread: RESOLVED }],
+    ['changed: the same resolve of changed lines', 'changed', { entry: { lineStart: 10 }, thread: RESOLVED }],
+    ['unknown: the resolve of someone below `author_clear_role`', 'unknown', { thread: { ...RESOLVED, resolvedByLogin: 'writer' } }],
+    ['unknown: the resolve of a blocker', 'unknown', { entry: { severity: 'blocker' }, thread: { ...RESOLVED, severity: 'blocker' } }],
+    ['unknown: the resolve of a security finding', 'unknown', { entry: { tags: ['security'] }, thread: RESOLVED }],
+    ['unknown: the resolve of a tool alert', 'unknown', { entry: { toolSource: 'zizmor' }, thread: RESOLVED }],
+    ['unknown: the resolve after a reply, which may claim a fix', 'unknown', { thread: { ...RESOLVED, authorReplyLogin: 'author' } }],
+    ['unknown: the resolve with the issue box ticked', 'unknown', { thread: { ...RESOLVED, issueBoxTicked: true } }],
+    ['unknown: the resolve of a thread whose later comments were not read', 'unknown', { thread: { ...RESOLVED, commentsIncomplete: true } }],
+    ['unknown: Manki resolved it without settling it', 'unknown', { thread: SETTLED }],
+    // Nobody answered.
+    ['unanswered: an open thread without a reply', 'unanswered', { thread: { status: 'open' } }],
+    ['changed: an open thread without a reply, on changed lines', 'changed', { entry: { lineStart: 10 }, thread: { status: 'open' } }],
+    ['unknown: a thread that could not be read', 'unknown', {}],
+    ['unknown: a finding a record from before `posted` does not place', 'unknown', { entry: { threadId: undefined } }],
+    // A finding listed in a review body.
+    ['unanswered: a listed finding nobody answered', 'unanswered', { entry: LISTED }],
+    ['changed: a listed finding whose lines changed', 'changed', { entry: { ...LISTED, lineStart: 10 } }],
+    ['fixed: a later round found the listed finding fixed', 'fixed', { entry: LISTED, ended: 'fixed' }],
+    ['dismissed: a later round ended the listed finding as dismissed', 'dismissed', { entry: LISTED, ended: 'dismissed' }],
+    ['dismissed: a writer dismissed the listed finding in a PR comment', 'dismissed', { entry: LISTED, comments: [dismissedIn(1)] }],
+    ['unanswered: a dismissal against a round before the one that listed it again', 'unanswered', { entry: LISTED, round: 2, comments: [dismissedIn(1)] }],
+    ['deferred: Manki filed an issue from the box in a review body', 'deferred', { entry: LISTED, issues: [issue('Found by Manki in #42 at `src/a.ts:80`.')] }],
+    ['unanswered: an issue filed from another PR, from a thread or for another line', 'unanswered', { entry: LISTED, issues: [
+      issue('Found by Manki in #421 at `src/a.ts:80`.'), issue('Found by Manki in #42.').replace('[review]', '[review thread]'), issue('Found by Manki in #42.', 'src/a.ts:81:abc123def456'),
+    ] }],
+    ['unknown: an issue filed at a place two listed findings share', 'unknown', { entry: LISTED, twin: true, issues: [issue('Found by Manki in #42.')] }],
+    ['unknown: a listed finding whose PR comments could not be read', 'unknown', { entry: LISTED, failComments: true }],
+  ])('counts %s', async (_case, expected, { entry: { lineStart = 80, ...fields } = {}, thread: found, evaluations = [], ended, round = 1, comments, issues, twin, failComments }) => {
+    const entry = { ...makeFindingFingerprintEntry({ title: 'F', file: 'src/a.ts', lineStart, severity: 'warning', specialist: 'S', threadId: 'T', posted: 'thread', ...fields }), ...fields };
+    const entries = [entry, ...(twin ? [{ ...entry, fingerprint: { ...entry.fingerprint, slug: 'G' } }] : [])];
+    const later = Array.from({ length: Math.max(evaluations.length, ended ? 1 : 0) }, (_, i) => makeRoundContext(round + i + 1, {
+      judge: { summary: '', threadEvaluations: evaluations[i] ?? [] },
+      ...(ended && i === 0 && { findings: { count: 0, severityCounts: {}, entries: [], carriedEnded: [{ key: KEY, reason: ended }] } }),
+    }));
     jest.mocked(fetchRecapState).mockResolvedValue({
-      priorRounds: [
-        makeRoundContext(1, { findings: { count: 1, severityCounts: {}, entries: [entry] } }),
-        ...evaluations.map((threadEvaluations, i) => makeRoundContext(i + 2, { judge: { summary: '', threadEvaluations } })),
-      ],
+      priorRounds: [...Array.from({ length: round - 1 }, (_, i) => makeRoundContext(i + 1)), makeRoundContext(round, { findings: { count: entries.length, severityCounts: {}, entries } }), ...later],
       previousFindings: found ? [thread('T', { file: 'src/a.ts', ...found })] : [],
     });
+    const github = mockOctokit(comments, issues);
+    if (failComments) github.issues.listComments.mockRejectedValueOnce(new Error('502'));
 
-    await recordFixRate(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR);
+    await recordFixRate(github.octokit, TEST_BOT, 'owner', 'repo', PR);
 
-    expect((summaryLine().counts as Array<Record<string, unknown>>).map(row => OUTCOMES.filter(o => row[o] === 1))).toEqual([[expected]]);
+    const totals = (summaryLine().counts as Array<Record<string, number>>).reduce((sum, row) => OUTCOMES.map((o, i) => sum[i] + row[o]), OUTCOMES.map(() => 0));
+    expect(Object.fromEntries(OUTCOMES.map((o, i) => [o, totals[i]]))).toEqual(outcomes({ [expected]: entries.length }));
+    expect(summaryLine().partial).toBe(failComments || undefined);
   });
 
   it('writes only the job summary without a memory repo, and marks a failed compare as partial', async () => {
