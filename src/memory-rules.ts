@@ -1,0 +1,191 @@
+import { createHash } from 'crypto';
+
+import type { PostedOutcome } from './fix-rate';
+import type { PreviousFinding } from './recap';
+import { parseLocation } from './review';
+import { isSecurityFinding, UNBUILT_TAG, UNPROVEN_TAG } from './types';
+import type { FindingFingerprint, FindingFingerprintEntry } from './types';
+
+/** The most facts a finder prompt carries, and the most tokens they take together. */
+const FINDER_FACTS = { count: 8, tokens: 1200 } as const;
+/** The most facts the judge gets for one finding, and the most tokens the facts of all findings take together. */
+const JUDGE_FACTS = { perFinding: 3, tokens: 800 } as const;
+const CHARS_PER_TOKEN = 4;
+/** A fact is a short sentence, so a longer reason is cut to this. */
+const FACT_CHARS = 300;
+
+/**
+ * Lines of a file that a memory entry cites. They are kept as a hash of their text without whitespace, so a reformat
+ * keeps them and any other edit voids them.
+ */
+export interface Anchor {
+  file: string;
+  /** The first line when the entry was written. A later read takes the matching lines nearest to it. */
+  line: number;
+  length: number;
+  hash: string;
+}
+
+/** A maintainer's call that one finding on specific lines is intended. It can hide the same defect on the same unchanged lines. */
+export interface Decision {
+  reason: DecisionReason;
+  /** Who made the call, a person with write access. */
+  by: string;
+  title: string;
+  description?: string;
+  anchor: Anchor;
+  /** The URL of the thread the call was made in. */
+  source?: string;
+}
+
+/** `dismiss`: a `/manki dismiss`. `withdrawn`: Manki withdrew the finding on a reply, citing lines. `resolved`: a resolve without a fix. */
+export type DecisionReason = 'dismiss' | 'withdrawn' | 'resolved';
+
+/** Something reviewers should know about specific lines. It only informs and never hides a finding. */
+export interface Fact {
+  sentence: string;
+  /** The lines the sentence cites. The fact is void once any of them changed. */
+  anchors: Anchor[];
+  source?: string;
+}
+
+/** A fact before its cited lines are read: the sentence, the `file:line` places it cites and the commit they cite. */
+export interface FactSource {
+  sentence: string;
+  places: Array<{ file: string; start: number; end: number }>;
+  /** The commit the places refer to. Unset for a reply's answer, which cites the PR's head when it was written. */
+  commitSha?: string;
+  source?: string;
+}
+
+/** What a finding a decision hides turned out to be: `harm` a real defect, `benefit` noise, `unknown` neither for certain. */
+export type HideScore = 'harm' | 'benefit' | 'unknown';
+
+/** Returns the anchor of lines `start` to `end` of `lines`, or nothing when they are not all there or hold only whitespace. */
+export function anchorOf(file: string, lines: readonly string[], start: number, end: number): Anchor | undefined {
+  if (start < 1 || end < start || end > lines.length) return undefined;
+  const cited = lines.slice(start - 1, end);
+  if (cited.every(line => !line.trim())) return undefined;
+  return { file, line: start, length: cited.length, hash: linesHash(cited) };
+}
+
+function linesHash(lines: readonly string[]): string {
+  return createHash('sha256').update(lines.map(line => line.replace(/\s+/g, '')).join('\n')).digest('hex');
+}
+
+/** Returns where the anchored lines are in `lines`, the match nearest to where they were, or nothing when they changed. */
+export function locate(anchor: Anchor, lines: readonly string[]): { start: number; end: number } | undefined {
+  let best: number | undefined;
+  for (let start = 1; start + anchor.length - 1 <= lines.length; start++) {
+    if (linesHash(lines.slice(start - 1, start - 1 + anchor.length)) !== anchor.hash) continue;
+    if (best === undefined || Math.abs(start - anchor.line) < Math.abs(best - anchor.line)) best = start;
+  }
+  return best === undefined ? undefined : { start: best, end: best + anchor.length - 1 };
+}
+
+/** Whether a finding like `entry` can make or meet a decision: a warning or note that is no security finding or tool alert. */
+function decidable(entry: FindingFingerprintEntry): boolean {
+  return (entry.severity === 'warning' || entry.severity === 'note') && !isSecurityFinding(entry.tags, entry.reviewers) && !entry.toolSource;
+}
+
+/**
+ * Returns why the posted finding `posted` makes a decision, and who made it, or nothing. It must be a warning or note,
+ * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss` or
+ * a Withdrawn answer counts only for a reply by someone in `writers`, and a Withdrawn answer only when it cited lines.
+ * A resolve counts as `dismissed` only by someone `postedOutcomes` confirmed in `author_clear_role`, which takes write
+ * access. Reply text alone never makes a decision.
+ */
+export function decisionOf(
+  posted: PostedOutcome, thread: PreviousFinding | undefined, writers: ReadonlySet<string>,
+): { reason: DecisionReason; by: string } | undefined {
+  if (posted.outcome !== 'dismissed' || posted.changed !== false || !thread || !decidable(posted.entry)) return undefined;
+  const replier = thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? thread.authorReplyLogin : undefined;
+  if (thread.decidedWithoutFix && thread.waiver === 'dismiss') return replier ? { reason: 'dismiss', by: replier } : undefined;
+  if (thread.decidedWithoutFix && thread.waiver === 'Withdrawn') return replier && thread.answerPlaces?.length ? { reason: 'withdrawn', by: replier } : undefined;
+  return thread.resolvedByLogin ? { reason: 'resolved', by: thread.resolvedByLogin } : undefined;
+}
+
+/**
+ * Returns the facts the posted findings of a merged pull request give: the reason and the cited lines of a finding
+ * Manki withdrew on a reply by someone in `writers`, and the reason and the proof of each refuter's answer that settled
+ * a finding. The answer of a reply only counts with the lines it cites, and so does a refuter's answer.
+ */
+export function factSources(posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>): FactSource[] {
+  const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
+  return posted.flatMap(({ entry, commitSha }) => {
+    const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
+    const withdrawn = thread?.decidedWithoutFix && thread.waiver === 'Withdrawn' && thread.answer
+      && !!thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? [{ sentence: thread.answer, places: places(thread.answerPlaces) }] : [];
+    const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commitSha }] : []));
+    return [...withdrawn, ...refuted].filter(fact => fact.places.length > 0).map(fact => ({
+      ...fact, sentence: shortSentence(fact.sentence), ...(thread?.threadUrl && { source: thread.threadUrl }),
+    }));
+  });
+}
+
+/** Returns the first paragraph of `text` on one line, cut to `FACT_CHARS`. */
+function shortSentence(text: string): string {
+  const first = text.trim().split(/\n\s*\n/)[0].replace(/\s+/g, ' ');
+  return first.length > FACT_CHARS ? `${first.slice(0, FACT_CHARS - 1)}…` : first;
+}
+
+/** Returns the tokens `fact` takes in a prompt, estimated from its sentence and the places it cites. */
+export function factTokens(fact: Fact): number {
+  const places = fact.anchors.map(a => `${a.file}:${a.line}`).join(', ');
+  return Math.ceil((fact.sentence.length + places.length) / CHARS_PER_TOKEN);
+}
+
+/**
+ * Returns the facts a finder gets from `facts`, which are live and ordered by preference: as many as fit `FINDER_FACTS`.
+ * `over` says how many more matched, which a selection call would choose from.
+ */
+export function finderFacts(facts: readonly Fact[]): { sent: Fact[]; over: number } {
+  const sent: Fact[] = [];
+  let tokens = 0;
+  for (const fact of facts) {
+    if (sent.length === FINDER_FACTS.count || tokens + factTokens(fact) > FINDER_FACTS.tokens) break;
+    sent.push(fact);
+    tokens += factTokens(fact);
+  }
+  return { sent, over: facts.length - sent.length };
+}
+
+/**
+ * Returns the facts the judge gets for the files of `findings`: for each finding, up to `JUDGE_FACTS.perFinding` of the
+ * live `facts` that cite its file, while all of them together fit `JUDGE_FACTS.tokens`. A fact counts once.
+ */
+export function judgeFacts(findings: ReadonlyArray<{ file: string }>, facts: readonly Fact[]): Fact[] {
+  const sent = new Set<Fact>();
+  let tokens = 0;
+  for (const { file } of findings) {
+    for (const fact of facts.filter(f => f.anchors.some(a => a.file === file)).slice(0, JUDGE_FACTS.perFinding)) {
+      if (sent.has(fact) || tokens + factTokens(fact) > JUDGE_FACTS.tokens) continue;
+      sent.add(fact);
+      tokens += factTokens(fact);
+    }
+  }
+  return [...sent];
+}
+
+/**
+ * Whether a decision may hide `entry`: a posted warning or note that is no security finding or tool alert, was not a
+ * blocker lowered for want of proof, and that no refuter checked.
+ */
+export function hideable(entry: FindingFingerprintEntry): boolean {
+  return decidable(entry) && !entry.unpostedReason && !entry.refutation && !entry.pairRefutation
+    && !entry.tags?.some(tag => tag === UNPROVEN_TAG || tag === UNBUILT_TAG);
+}
+
+/** Whether the finding at `fp` sits in `file` on a line between `start` and `end`. A finding on the whole file touches none. */
+export function touchesLines(fp: FindingFingerprint, file: string, { start, end }: { start: number; end: number }): boolean {
+  return fp.file === file && fp.lineStart > 0 && fp.lineStart <= end && Math.max(fp.lineEnd, fp.lineStart) >= start;
+}
+
+/**
+ * Scores a finding a decision would hide by what became of it: `harm` when it was fixed, deferred, or raised again and
+ * confirmed by a refuter, `benefit` when it was dismissed, and `unknown` otherwise.
+ */
+export function scoreHidden(outcome: PostedOutcome['outcome'] | undefined, confirmedLater: boolean): HideScore {
+  if (confirmedLater || outcome === 'fixed' || outcome === 'deferred') return 'harm';
+  return outcome === 'dismissed' ? 'benefit' : 'unknown';
+}

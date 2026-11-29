@@ -4544,7 +4544,7 @@ export async function fetchFileContents(
 export const MAX_CONTENT_API_BYTES = 1024 * 1024;
 
 /** Returns the lines of each of `files` at `ref`, leaving out any file that can't be read. */
-async function fetchFileLines(octokit: Octokit, owner: string, repo: string, ref: string, files: string[], notFound?: Set<string>): Promise<Map<string, string[]>> {
+export async function fetchFileLines(octokit: Octokit, owner: string, repo: string, ref: string, files: string[], notFound?: Set<string>): Promise<Map<string, string[]>> {
   if (files.length === 0) return new Map();
   const contents = await fetchFileContents(octokit, owner, repo, ref, files, MAX_CONTENT_API_BYTES, Infinity, [], notFound);
   return new Map([...contents].map(([path, text]) => [path, fileLines(text)]));

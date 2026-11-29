@@ -1,0 +1,116 @@
+import type { PostedOutcome } from '../src/fix-rate';
+import type { PreviousFinding } from '../src/recap';
+import { makeFindingFingerprintEntry, makeRoundContext } from '../src/test-utils';
+import type { FindingFingerprintEntry, RoundContext } from '../src/types';
+import { memoryOf, renderReplay, replay } from './memory-replay';
+import type { MergedRecords, ReadLines } from './memory-replay';
+
+const A = ['function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}'];
+const B = ['export function main(input) {', '  return input ? parse(input) : null;', '}'];
+
+/** The files at each commit: the first PR's round and merge, then the second PR's two rounds, which edit both files. */
+const FILES: Record<string, Record<string, string[]>> = {
+  c1: { 'src/a.ts': A, 'src/b.ts': B, 'src/c.ts': ['const gone = 1;'] },
+  m1: { 'src/a.ts': ['// moved down', ...A], 'src/b.ts': B },
+  p2c1: { 'src/a.ts': ['// moved down', ...A], 'src/b.ts': B },
+  p2c2: { 'src/a.ts': ['function parse(input) {', '  return input?.trim();', '}'], 'src/b.ts': ['export function main(input) {', '  return parse(input);', '}'] },
+};
+const readLines: ReadLines = async (ref, file) => FILES[ref]?.[file];
+
+const entry = (title: string, file: string, lineStart: number, lineEnd: number, overrides: Partial<FindingFingerprintEntry> = {}): FindingFingerprintEntry => ({
+  ...makeFindingFingerprintEntry({ title, file, lineStart, lineEnd }), ...overrides,
+});
+const round = (n: number, prNumber: number, commitSha: string, timestamp: string, entries: FindingFingerprintEntry[], files: string[]): RoundContext => makeRoundContext(n, {
+  meta: { prNumber, commitSha, round: n, timestamp, mankiVersion: '7.10.0' },
+  diff: { lines: 1, additions: 1, deletions: 0, filesReviewed: files.length, fileTypes: {}, perFile: files.map(path => ({ path, additions: 1, deletions: 0, changeType: 'modified' as const })) },
+  findings: { count: entries.length, severityCounts: {}, entries },
+});
+const thread = (threadId: string, overrides: Partial<PreviousFinding>): PreviousFinding => ({
+  title: 'Input is not checked', file: 'src/a.ts', line: 2, severity: 'warning', status: 'resolved', threadId, threadUrl: `https://example.test/${threadId}`, ...overrides,
+});
+
+const dismissed = entry('Input is not checked', 'src/a.ts', 2, 3, { threadId: 'T1' });
+const refuted = entry('Main skips the check', 'src/b.ts', 2, 2, {
+  refutation: { outcome: 'disproved', reason: 'Main checks the input before parse.', proof: ['src/b.ts:2'], files: ['src/b.ts'], codeDigest: 'd' },
+});
+const onGoneFile = entry('Unused constant', 'src/c.ts', 1, 1, { threadId: 'T2' });
+const FIRST: MergedRecords = {
+  number: 1, mergedAt: '2025-01-15T00:00:00Z', mergedSha: 'm1', headSha: 'c1',
+  rounds: [round(1, 1, 'c1', '2025-01-10T00:00:00Z', [dismissed, refuted, onGoneFile], ['src/a.ts', 'src/b.ts'])],
+  posted: [dismissed, refuted, onGoneFile].map((e): PostedOutcome => ({ entry: e, commitSha: 'c1', outcome: e === refuted ? 'unanswered' : 'dismissed', changed: false })),
+  threads: [thread('T1', { resolvedByLogin: 'maintainer', description: 'The input is used unchecked.' }), thread('T2', { file: 'src/c.ts', resolvedByLogin: 'maintainer' })],
+  writers: new Set(),
+};
+
+const again = entry('Input still unchecked', 'src/a.ts', 3, 3);
+const blocker = entry('Input crashes parse', 'src/a.ts', 3, 3, { severity: 'blocker' });
+const elsewhere = entry('Trim drops tabs', 'src/a.ts', 5, 5);
+const SECOND: MergedRecords = {
+  number: 2, mergedAt: '2025-02-10T00:00:00Z', mergedSha: 'm2', headSha: 'p2c2',
+  rounds: [
+    round(1, 2, 'p2c1', '2025-02-01T00:00:00Z', [again, blocker, elsewhere], ['src/b.ts']),
+    round(2, 2, 'p2c2', '2025-02-02T00:00:00Z', [again], ['src/b.ts']),
+  ],
+  posted: [{ entry: again, commitSha: 'p2c2', outcome: 'fixed', changed: true }],
+  threads: [],
+  writers: new Set(),
+};
+
+describe('memory replay', () => {
+  it('writes the decisions and facts whose lines are still there at the merge, anchored where the merge has them', async () => {
+    const first = await memoryOf(FIRST, readLines);
+    expect(first.decisions).toEqual([{
+      reason: 'resolved', by: 'maintainer', title: 'Input is not checked', description: 'The input is used unchecked.', source: 'https://example.test/T1',
+      anchor: expect.objectContaining({ file: 'src/a.ts', line: 3, length: 2 }),
+    }]);
+    expect(first.facts).toEqual([{ sentence: 'Main checks the input before parse.', anchors: [expect.objectContaining({ file: 'src/b.ts', line: 2, length: 1 })] }]);
+    expect(first.outcomes.get(`src/a.ts\n${dismissed.fingerprint.slug}`)).toBe('dismissed');
+  });
+
+  it('hides only in rounds after the merge, on unchanged lines, and scores what became of the finding', async () => {
+    const prs = await Promise.all([memoryOf(FIRST, readLines), memoryOf(SECOND, readLines)]);
+    const sameDefects = jest.fn(async (pairs: unknown[]) => pairs.map(() => true));
+    const report = await replay(prs, readLines, sameDefects);
+
+    expect(report).toMatchObject({ prs: 2, decisions: 1, facts: 1, checked: true });
+    expect(sameDefects).toHaveBeenCalledTimes(1);
+    expect(sameDefects.mock.calls[0][0]).toEqual([[
+      { title: 'Input is not checked', file: 'src/a.ts', line: 3, description: 'The input is used unchecked.' },
+      { title: 'Input still unchecked', file: 'src/a.ts', line: 3 },
+    ]]);
+    const [own, later, edited] = report.rounds;
+    expect(own).toMatchObject({ pr: 1, hidden: [], finderFacts: [], consideredFacts: 0, voidedDecisions: 0 });
+    expect(later).toMatchObject({
+      pr: 2, round: 1, kept: 0, overCap: 0, consideredFacts: 1, voidedFacts: 0, voidedDecisions: 0,
+      hidden: [{ title: 'Input still unchecked', file: 'src/a.ts', line: 3, decidedIn: 1, score: 'harm' }],
+    });
+    expect(later.finderFacts).toEqual(prs[0].facts);
+    expect(later.judgeFacts).toEqual([]);
+    expect(edited).toMatchObject({ pr: 2, round: 2, hidden: [], finderFacts: [], consideredFacts: 1, voidedFacts: 1, voidedDecisions: 1 });
+  });
+
+  it('keeps a candidate the same-defect check answers no for, and lists every candidate without the check', async () => {
+    const prs = await Promise.all([memoryOf(FIRST, readLines), memoryOf(SECOND, readLines)]);
+    const checked = await replay(prs, readLines, async pairs => pairs.map(() => false));
+    expect(checked.rounds[1]).toMatchObject({ hidden: [], kept: 1 });
+    const unchecked = await replay(prs, readLines);
+    expect(unchecked.checked).toBe(false);
+    expect(unchecked.rounds[1]).toMatchObject({ kept: 0, hidden: [{ title: 'Input still unchecked', score: 'harm' }] });
+  });
+
+  it('renders the totals, counting a finding hidden in several rounds of a PR once', async () => {
+    const prs = await Promise.all([memoryOf(FIRST, readLines), memoryOf(SECOND, readLines)]);
+    const report = await replay(prs, readLines);
+    report.rounds[2].hidden = report.rounds[1].hidden;
+    const text = renderReplay(report, 'owner/repo');
+    expect(text).toContain('2 merged PRs, 3 rounds. Their merges wrote 1 decisions and 1 facts.');
+    expect(text).toContain('- Findings to hide without the same-defect check: 1 (harm 1, benefit 0, unknown 0)');
+    expect(text).toContain('- Decision checks voided by changed lines: 1');
+    expect(text).toContain('- Rounds that would carry facts: 1 of 3');
+    expect(text).toContain('- Facts whose lines changed before use: 1 of 2 considered');
+    expect(text).toContain('  - may hide "Input still unchecked" (src/a.ts:3), harm. Decision: resolved without a fix by maintainer in #1 https://example.test/T1');
+    expect(text).toContain('- Finder facts: 1 in total, 12 tokens in total, 12 tokens at most in one round');
+    expect(text).toContain('  - fact: Main checks the input before parse. (src/b.ts:2)');
+    expect(text).not.toContain('#1 round 1');
+  });
+});

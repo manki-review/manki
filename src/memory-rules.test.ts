@@ -1,0 +1,163 @@
+import type { PostedOutcome } from './fix-rate';
+import { anchorOf, decisionOf, factSources, factTokens, finderFacts, hideable, judgeFacts, locate, scoreHidden, touchesLines } from './memory-rules';
+import type { Fact } from './memory-rules';
+import type { PreviousFinding } from './recap';
+import { makeFindingFingerprintEntry } from './test-utils';
+import { SECURITY_TAG, UNBUILT_TAG, UNPROVEN_TAG } from './types';
+import type { FindingFingerprintEntry, Refutation } from './types';
+
+const FILE = ['function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}', ''];
+
+const entry = (overrides: Partial<FindingFingerprintEntry> = {}): FindingFingerprintEntry => ({
+  ...makeFindingFingerprintEntry({ title: 'Input is not checked', file: 'src/parse.ts', lineStart: 2, lineEnd: 3, threadId: 'T1' }), ...overrides,
+});
+const posted = (overrides: Partial<PostedOutcome> = {}, entryOverrides: Partial<FindingFingerprintEntry> = {}): PostedOutcome => ({
+  entry: entry(entryOverrides), commitSha: 'c1', outcome: 'dismissed', changed: false, ...overrides,
+});
+const thread = (overrides: Partial<PreviousFinding> = {}): PreviousFinding => ({
+  title: 'Input is not checked', file: 'src/parse.ts', line: 2, severity: 'warning', status: 'resolved', threadId: 'T1', threadUrl: 'https://example.test/t1', ...overrides,
+});
+const refutation = (overrides: Partial<Refutation> = {}): Refutation => ({
+  outcome: 'disproved', reason: 'The caller checks the input first.', proof: ['src/main.ts:4'], files: ['src/main.ts'], codeDigest: 'd', ...overrides,
+});
+const fact = (sentence: string, file = 'src/a.ts'): Fact => ({ sentence, anchors: [{ file, line: 1, length: 1, hash: 'h' }] });
+
+describe('anchorOf and locate', () => {
+  const anchor = anchorOf('src/parse.ts', FILE, 2, 3)!;
+
+  it('finds the cited lines after a reformat or a move, and nothing after an edit', () => {
+    expect(anchor).toMatchObject({ file: 'src/parse.ts', line: 2, length: 2 });
+    expect(locate(anchor, FILE)).toEqual({ start: 2, end: 3 });
+    expect(locate(anchor, ['function parse(input) {', '    if (!input)   return null;', '\treturn input.trim();', '}'])).toEqual({ start: 2, end: 3 });
+    expect(locate(anchor, ['// a comment', '', ...FILE])).toEqual({ start: 4, end: 5 });
+    expect(locate(anchor, ['function parse(input) {', '  if (!input) return undefined;', '  return input.trim();', '}'])).toBeUndefined();
+    expect(locate(anchor, [])).toBeUndefined();
+  });
+
+  it('takes the match nearest to where the lines were', () => {
+    const twice = [...FILE.slice(0, 4), '', '', '', ...FILE.slice(0, 4)];
+    expect(locate(anchorOf('f', twice, 9, 10)!, twice)).toEqual({ start: 9, end: 10 });
+    expect(locate(anchorOf('f', twice, 2, 3)!, twice)).toEqual({ start: 2, end: 3 });
+  });
+
+  it.each([
+    ['lines past the end', 4, 6],
+    ['a line before the first', 0, 1],
+    ['an end before the start', 3, 2],
+    ['only whitespace', 5, 5],
+  ])('anchors no %s', (_, start, end) => {
+    expect(anchorOf('src/parse.ts', FILE, start, end)).toBeUndefined();
+  });
+});
+
+describe('decisionOf', () => {
+  const writers = new Set(['maintainer']);
+
+  it.each<[string, PostedOutcome, PreviousFinding | undefined, ReturnType<typeof decisionOf>]>([
+    ['a dismiss by a writer', posted(), thread({ decidedWithoutFix: true, waiver: 'dismiss', authorReplyLogin: 'maintainer' }), { reason: 'dismiss', by: 'maintainer' }],
+    ['a dismiss by someone without write access', posted(), thread({ decidedWithoutFix: true, waiver: 'dismiss', authorReplyLogin: 'visitor' }), undefined],
+    ['a Withdrawn answer with cited lines to a writer', posted(), thread({ decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answerPlaces: ['src/main.ts:4'] }), { reason: 'withdrawn', by: 'maintainer' }],
+    ['a Withdrawn answer without cited lines', posted(), thread({ decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: 'maintainer' }), undefined],
+    ['a Withdrawn answer to someone without write access', posted(), thread({ decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: 'visitor', answerPlaces: ['src/main.ts:4'] }), undefined],
+    ['a resolve without a fix', posted(), thread({ resolvedByLogin: 'maintainer' }), { reason: 'resolved', by: 'maintainer' }],
+    ['a note', posted({}, { severity: 'note' }), thread({ resolvedByLogin: 'maintainer' }), { reason: 'resolved', by: 'maintainer' }],
+    ['a blocker', posted({}, { severity: 'blocker' }), thread({ resolvedByLogin: 'maintainer' }), undefined],
+    ['a security finding', posted({}, { tags: [SECURITY_TAG] }), thread({ resolvedByLogin: 'maintainer' }), undefined],
+    ['a tool alert', posted({}, { toolSource: 'eslint' }), thread({ resolvedByLogin: 'maintainer' }), undefined],
+    ['changed lines', posted({ changed: true }), thread({ resolvedByLogin: 'maintainer' }), undefined],
+    ['lines not compared', posted({ changed: undefined }), thread({ resolvedByLogin: 'maintainer' }), undefined],
+    ['a deferral', posted({ outcome: 'deferred' }), thread({ decidedWithoutFix: true, waiver: 'Agreed', authorReplyLogin: 'maintainer' }), undefined],
+    ['a fix', posted({ outcome: 'fixed' }), thread({ resolvedByLogin: 'maintainer' }), undefined],
+    ['no thread', posted(), undefined, undefined],
+  ])('reads %s', (_, given, onThread, expected) => {
+    expect(decisionOf(given, onThread, writers)).toEqual(expected);
+  });
+});
+
+describe('factSources', () => {
+  const writers = new Set(['maintainer']);
+  const withdrawn = thread({ decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answerPlaces: ['src/main.ts:4-5'], answer: 'Withdrawn. The caller checks the input.\n\nMore detail.' });
+
+  it('takes the reason and lines of a withdrawn finding and of each settled refutation', () => {
+    const threads = new Map([['T1', withdrawn]]);
+    const given = [
+      posted(),
+      posted({ commitSha: 'c2' }, { threadId: undefined, refutation: refutation(), pairRefutation: refutation({ outcome: 'confirmed', reason: 'It fails.', proof: ['src/b.ts:9'] }) }),
+      posted({}, { threadId: undefined, refutation: refutation({ outcome: 'unsettled' }) }),
+      posted({}, { threadId: undefined, refutation: refutation({ proof: [] }) }),
+    ];
+    expect(factSources(given, threads, writers)).toEqual([
+      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], source: 'https://example.test/t1' },
+      { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commitSha: 'c2' },
+      { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commitSha: 'c2' },
+    ]);
+  });
+
+  it('leaves out a withdrawal by someone without write access, and cuts a long reason', () => {
+    expect(factSources([posted()], new Map([['T1', { ...withdrawn, authorReplyLogin: 'visitor' }]]), writers)).toEqual([]);
+    const [long] = factSources([posted({}, { threadId: undefined, refutation: refutation({ reason: 'x'.repeat(400) }) })], new Map(), writers);
+    expect(long.sentence).toHaveLength(300);
+  });
+});
+
+describe('finderFacts and judgeFacts', () => {
+  it('sends at most 8 facts within 1,200 tokens, and counts the rest', () => {
+    const small = Array.from({ length: 10 }, (_, i) => fact(`Fact ${i}.`));
+    expect(finderFacts(small)).toEqual({ sent: small.slice(0, 8), over: 2 });
+    const large = Array.from({ length: 3 }, () => fact('x'.repeat(2000)));
+    expect(factTokens(large[0])).toBe(Math.ceil((2000 + 'src/a.ts:1'.length) / 4));
+    expect(finderFacts(large)).toEqual({ sent: large.slice(0, 2), over: 1 });
+    expect(finderFacts([])).toEqual({ sent: [], over: 0 });
+  });
+
+  it('gives the judge up to 3 facts per finding on its file, each once, within 800 tokens', () => {
+    const onA = Array.from({ length: 4 }, (_, i) => fact(`A ${i}.`));
+    const onB = fact('B.', 'src/b.ts');
+    expect(judgeFacts([{ file: 'src/a.ts' }, { file: 'src/a.ts' }, { file: 'src/b.ts' }, { file: 'src/c.ts' }], [...onA, onB])).toEqual([...onA.slice(0, 3), onB]);
+    const large = [fact('x'.repeat(1800)), fact('y'.repeat(1800))];
+    expect(judgeFacts([{ file: 'src/a.ts' }], large)).toEqual([large[0]]);
+  });
+});
+
+describe('hideable, touchesLines and scoreHidden', () => {
+  it.each<[string, Partial<FindingFingerprintEntry>, boolean]>([
+    ['a posted warning', {}, true],
+    ['a posted note', { severity: 'note' }, true],
+    ['a blocker', { severity: 'blocker' }, false],
+    ['a security finding', { tags: [SECURITY_TAG] }, false],
+    ['a tool alert', { toolSource: 'eslint' }, false],
+    ['a blocker lowered for want of proof', { tags: [UNPROVEN_TAG] }, false],
+    ['a blocker lowered for an unconfirmed build claim', { tags: [UNBUILT_TAG] }, false],
+    ['a finding a refuter checked', { refutation: refutation() }, false],
+    ['a finding the second refuter checked', { pairRefutation: refutation() }, false],
+    ['a finding recorded without posting', { unpostedReason: 'no_proof' }, false],
+  ])('tells whether %s is hideable', (_, overrides, expected) => {
+    expect(hideable(entry(overrides))).toBe(expected);
+  });
+
+  it.each([
+    ['inside', 2, 3, true],
+    ['overlapping the start', 1, 2, true],
+    ['overlapping the end', 4, 9, true],
+    ['before', 1, 1, false],
+    ['after', 5, 6, false],
+    ['on the whole file', 0, 0, false],
+  ])('tells whether a finding %s the lines touches them', (_, lineStart, lineEnd, expected) => {
+    const fp = entry({}).fingerprint;
+    expect(touchesLines({ ...fp, lineStart, lineEnd }, 'src/parse.ts', { start: 2, end: 4 })).toBe(expected);
+    expect(touchesLines({ ...fp, lineStart, lineEnd }, 'src/other.ts', { start: 2, end: 4 })).toBe(false);
+  });
+
+  it.each<[PostedOutcome['outcome'] | undefined, boolean, string]>([
+    ['fixed', false, 'harm'],
+    ['deferred', false, 'harm'],
+    ['unanswered', true, 'harm'],
+    ['dismissed', false, 'benefit'],
+    ['changed', false, 'unknown'],
+    ['unanswered', false, 'unknown'],
+    ['unknown', false, 'unknown'],
+    [undefined, false, 'unknown'],
+  ])('scores outcome %s, confirmed later %s, as %s', (outcome, confirmed, expected) => {
+    expect(scoreHidden(outcome, confirmed)).toBe(expected);
+  });
+});
