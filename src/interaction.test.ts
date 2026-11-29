@@ -11,7 +11,6 @@ import { DEFAULT_CONFIG } from './config';
 import { LLMClient } from './providers';
 import { repoToolsPrompt } from './providers/cli-utils';
 import * as relatedRepos from './related-repos';
-import * as memory from './memory';
 import * as ghUtils from './github';
 import * as state from './state';
 import { RunCancelledError, stopWritesOn } from './abort';
@@ -59,20 +58,8 @@ function withAllowList(octokit: ReturnType<typeof createMockOctokit>, allowed: b
   return octokit;
 }
 
-jest.mock('./memory', () => ({
-  writeSuppression: jest.fn().mockResolvedValue(undefined),
-  writeLearning: jest.fn().mockResolvedValue(undefined),
-  removeLearning: jest.fn().mockResolvedValue({ removed: null, remaining: 0 }),
-  removeSuppression: jest.fn().mockResolvedValue({ removed: null, remaining: 0 }),
-  sanitizeMemoryField: jest.fn((v: string) => v),
-  patternMatchesTitle: jest.requireActual('./memory').patternMatchesTitle,
-}));
-
-const MEMORY = { name: 'test-owner/memory' } as memory.MemoryStore;
 const CONFIG = { auto_approve: true, author_clear_role: 'maintain' } as Partial<ReviewConfig> as ReviewConfig;
 
-/** A finding Manki posted on the PR, which a named `dismiss` must match before it stores a suppression. */
-const POSTED_FINDING = { id: 'PRRT_posted', rootCommentId: 7, isResolved: false, isBlocking: false, findingTitle: 'Null-check-warning: `parse` skips the guard' };
 
 jest.mock('./github', () => ({
   dynamicFence: jest.requireActual('./github').dynamicFence,
@@ -226,11 +213,6 @@ describe('parseCommand', () => {
   it('parses @manki forget with args', () => {
     const result = parseCommand('@manki forget something');
     expect(result).toEqual<ParsedCommand>({ type: 'forget', args: 'something' });
-  });
-
-  it('parses @manki forget suppression with pattern', () => {
-    const result = parseCommand('@manki forget suppression unused variable');
-    expect(result).toEqual<ParsedCommand>({ type: 'forget', args: 'suppression unused variable' });
   });
 
   it('parses @manki forget without args', () => {
@@ -612,7 +594,7 @@ describe('handlePRComment', () => {
     // A file the config closes is left out of the diff the model reads.
     const other = 'diff --git a/src/other.ts b/src/other.ts\n--- a/src/other.ts\n+++ b/src/other.ts\n@@ -1 +1 @@\n-x\n+y';
     jest.mocked(ghUtils.fetchPRDiff).mockResolvedValueOnce(`${await jest.mocked(ghUtils.fetchPRDiff).mock.results[0].value}\n${other}`);
-    await handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, { ...CONFIG, closed_paths: ['src/file.ts'] });
+    await handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, { ...CONFIG, closed_paths: ['src/file.ts'] });
     const prompt = jest.mocked(client.sendMessage).mock.calls[1][1];
     expect(prompt).toContain('src/other.ts');
     expect(prompt).not.toContain('src/file.ts');
@@ -623,7 +605,7 @@ describe('handlePRComment', () => {
     setContext({ comment: { id: 42, body, user: { type: 'User' }, author_association: 'COLLABORATOR' } });
     const octokit = createMockOctokit();
     const client = createMockClient();
-    await handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG, true, 'The closed paths are unknown.');
+    await handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, CONFIG, true, 'The closed paths are unknown.');
     expect(ghUtils.fetchPRDiff).not.toHaveBeenCalled();
     expect(client.sendMessage).not.toHaveBeenCalled();
     expect(octokit.rest.issues.createComment.mock.calls.map(([c]: [{ body: string }]) => c.body)).toEqual(['The closed paths are unknown.\n\n<!-- manki -->']);
@@ -650,63 +632,31 @@ describe('handlePRComment', () => {
     expect(core.warning).toHaveBeenCalledWith('Claude client required for explain command');
   });
 
-  it('dispatches dismiss command', async () => {
-    setContext({ comment: { id: 42, body: '@manki dismiss null-check', user: { type: 'User' }, author_association: 'COLLABORATOR' }, sender: { login: 'writer' } });
-    jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([POSTED_FINDING]);
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(ghUtils.reactToIssueComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 42, '+1');
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Dismissed') }),
-    );
-  });
-
-  it('dispatches remember command', async () => {
-    setContext({ comment: { id: 42, body: '@manki remember always check for SQL injection in queries', user: { type: 'User' }, author_association: 'COLLABORATOR' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(ghUtils.reactToIssueComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 42, 'eyes');
-    expect(memory.writeLearning).toHaveBeenCalled();
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Stored for future reviews') }),
-    );
-  });
-
-  it('shows text from a commenter or the memory files as one code span that holds no marker, mention or link', async () => {
-    const hostile = 'a`b <!-- note --> @octocat [l](https://evil.example) end';
-    const shown = "`a'b  @\u200Boctocat l end`";
-    const bodyAfter = async (command: string): Promise<string> => {
-      setContext({ comment: { id: 42, body: `@manki ${command}`, user: { type: 'User' }, author_association: 'OWNER' } });
+  it.each(['remember always check for SQL injection in queries', 'forget old learning'])('answers `%s` that review memory is being rebuilt, from anyone', async command => {
+    const note = command.startsWith('remember')
+      ? 'Nothing was saved, since Manki\'s review memory is being rebuilt.'
+      : 'Nothing was removed, since Manki\'s review memory is being rebuilt and holds no entries.';
+    for (const association of ['OWNER', 'CONTRIBUTOR']) {
+      setContext({ comment: { id: 42, body: `@manki ${command}`, user: { type: 'User' }, author_association: association } });
       const octokit = createMockOctokit();
-      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-      return (jest.mocked(octokit.rest.issues.createComment).mock.calls[0][0] as { body: string }).body;
-    };
-    expect(await bodyAfter(`remember ${hostile}`)).toBe(`Stored for future reviews: ${shown}\n\n<!-- manki -->`);
-    expect(await bodyAfter(`forget ${hostile}`)).toBe(`No learning matches ${shown}.\n\n<!-- manki -->`);
-    expect(await bodyAfter(`forget suppression ${hostile}`)).toBe(`No suppression matches ${shown}.\n\n<!-- manki -->`);
-    (memory.removeLearning as jest.Mock).mockResolvedValueOnce({ removed: { content: hostile }, remaining: 3 });
-    expect(await bodyAfter('forget old learning')).toBe(`Removed learning: ${shown} (3 remaining)\n\n<!-- manki -->`);
-    (memory.removeSuppression as jest.Mock).mockResolvedValueOnce({ removed: { pattern: hostile }, remaining: 1 });
-    expect(await bodyAfter('forget suppression unused-var')).toBe(`Removed suppression: ${shown} (1 remaining)\n\n<!-- manki -->`);
-  });
+      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
+      expect(ghUtils.reactToIssueComment).toHaveBeenLastCalledWith(octokit, 'test-owner', 'test-repo', 42, 'eyes');
+      expect(jest.mocked(octokit.rest.issues.createComment).mock.calls).toEqual([[expect.objectContaining({ issue_number: 1, body: `${note}\n\n<!-- manki -->` })]]);
 
-  it('dispatches forget command', async () => {
-    (memory.removeLearning as jest.Mock).mockResolvedValueOnce({ removed: { content: 'old learning' }, remaining: 2 });
-    setContext({ comment: { id: 42, body: '@manki forget old learning', user: { type: 'User' }, author_association: 'COLLABORATOR' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(ghUtils.reactToIssueComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 42, 'eyes');
-    expect(memory.removeLearning).toHaveBeenCalled();
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Removed') }),
-    );
+      // In a review thread the answer goes to the PR conversation.
+      const inThread = createMockOctokit();
+      await handleReviewCommentCommand(inThread, TEST_BOT, 'test-owner', 'test-repo', 1, 56, parseCommand(`@manki ${command}`));
+      expect(ghUtils.reactToReviewComment).toHaveBeenLastCalledWith(inThread, 'test-owner', 'test-repo', 56, 'eyes');
+      expect(jest.mocked(inThread.rest.issues.createComment).mock.calls).toEqual([[expect.objectContaining({ issue_number: 1, body: `${note}\n\n<!-- manki -->` })]]);
+      expect(inThread.rest.pulls.createReplyForReviewComment).not.toHaveBeenCalled();
+    }
   });
 
   it('dispatches check command', async () => {
     setContext({ comment: { id: 42, body: '@manki check', user: { type: 'User' }, author_association: 'COLLABORATOR' } });
     const octokit = createMockOctokit();
     const config = { auto_approve: true } as Partial<ReviewConfig> as ReviewConfig;
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, config);
+    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, config);
     expect(ghUtils.reactToIssueComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 42, 'eyes');
     expect(state.approveOrSayWhy).toHaveBeenCalledWith(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, config);
   });
@@ -845,12 +795,11 @@ describe('handleReviewCommentReply', () => {
     for (const login of ['mallory', 'manki-review']) {
       jest.mocked(core.info).mockClear();
       octokit.rest.pulls.getReviewComment.mockResolvedValue({ data: { user: { login }, body: findingComment('blocker', true), path: 'src/first.ts', line: 1 } });
-      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, MEMORY);
+      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1);
       expect(core.info).toHaveBeenCalledWith('Thread was not started by Manki');
     }
     expect(client.sendMessage).not.toHaveBeenCalled();
     expect(octokit.rest.pulls.createReplyForReviewComment).not.toHaveBeenCalled();
-    expect(memory.writeLearning).not.toHaveBeenCalled();
   });
 
   it('posts a reply when parent is a bot comment', async () => {
@@ -900,11 +849,11 @@ describe('handleReviewCommentReply', () => {
   });
 
   it.each<[string, FindingKind, boolean]>([
-    // On an open PR each of these acts: a learning and a resolve, a resolve, and a reopen of the thread the PR author resolved.
+    // On an open PR each of these acts: a resolve, a resolve, and a reopen of the thread the PR author resolved.
     ['Withdrawn. The caller already checks for null.', 'warning', false],
     ['Fixed. The guard now runs first.', 'blocker', false],
     ['Kept. `src/file.ts:12` still skips `clearTimeout` on the success path.', 'blocker', true],
-  ])('answers a reply on a merged or closed PR and leaves the thread and the memory as they are: %j on a %s thread', async (reply, kind, resolved) => {
+  ])('answers a reply on a merged or closed PR and leaves the thread as it is: %j on a %s thread', async (reply, kind, resolved) => {
     setContext({
       comment: { id: 1, body: 'The caller checks it.', user: { type: 'User' }, in_reply_to_id: 99, author_association: 'MEMBER' },
       pull_request: { number: 1, state: 'closed', merged: true, user: { login: 'pr-author' }, head: { sha: 'a'.repeat(40) } },
@@ -918,7 +867,7 @@ describe('handleReviewCommentReply', () => {
       { id: 'PRRT_this', rootCommentId: 99, isResolved: resolved, ...(resolved && { resolvedByLogin: 'pr-author', writerResolverLogin: 'pr-author' }), isBlocking: kind !== 'warning', findingTitle: 'This' },
     ]);
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, MEMORY, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     const outcome = /^(Fixed|Agreed|Withdrawn)\b/.exec(reply)?.[1] as 'Fixed' | 'Withdrawn' | undefined;
@@ -936,7 +885,6 @@ describe('handleReviewCommentReply', () => {
     expect(state.reopenNoteOf).not.toHaveBeenCalled();
     expect(state.reopenThread).not.toHaveBeenCalled();
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
-    expect(memory.writeLearning).not.toHaveBeenCalled();
   });
 
   it('posts a model answer without the mentions, links, suggestion fences and Manki markers it wrote', async () => {
@@ -1106,7 +1054,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.resolveReviewThread).mockClear();
     jest.mocked(state.reopenThread).mockClear().mockResolvedValue(reopens);
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     // An answer that cannot close an open blocking or security thread says who can.
     const staysOpen = kind !== 'warning' && !reason && !resolved && /^\**(Fixed|Agreed|Withdrawn)\./.test(reply);
@@ -1169,7 +1117,7 @@ describe('handleReviewCommentReply', () => {
     }]);
     jest.mocked(state.resolveReviewThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     // An allowed account gets what write access gives, so it also clears a blocking or security thread.
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual(allowed ? [[octokit, 'PRRT_this', 'WONT_FIX']] : []);
@@ -1193,7 +1141,7 @@ describe('handleReviewCommentReply', () => {
       octokit.rest.repos.getCollaboratorPermissionLevel.mockResolvedValue({ data: { permission: role === 'maintain' ? 'write' : 'read', role_name: role, user: { type: 'User', id: 31, login: 'ally' } } });
       octokit.rest.pulls.getReviewComment.mockResolvedValue({ data: { original_commit_id: POSTED_ON, user: MANKI_USER, body: findingComment('blocker'), path: 'src/file.ts', line: 10 } });
       jest.mocked(state.resolveReviewThread).mockClear();
-      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('/manki dismiss'), undefined, 'maintain');
+      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('/manki dismiss'), 'maintain');
       expect(ghUtils.authorClearRole).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 'ally', 'maintain');
       return jest.mocked(state.resolveReviewThread).mock.calls;
     };
@@ -1220,7 +1168,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([{ id: 'PRRT_this', rootCommentId: 99, isResolved: false, isBlocking: false, findingTitle: doubt.title }]);
     jest.mocked(state.resolveReviewThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     expect(jest.mocked(client.sendMessage).mock.calls[0][1]).toContain(doubt.title);
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual([[octokit, 'PRRT_this', 'INVALID']]);
@@ -1296,15 +1244,12 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.reopenNoteOf).mockResolvedValue(authorResolved ? { note: 'Reopened. The PR author cannot resolve it.', markers: [REOPENED_MARKER] } : undefined);
     jest.mocked(state.resolveReviewThread).mockClear();
     jest.mocked(state.reopenThread).mockClear().mockResolvedValue(true);
-    jest.mocked(memory.writeLearning).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, MEMORY, undefined, { ...CONFIG, related_repos: [{ repo: 'acme/reports', kind: 'consumer' }] });
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, { ...CONFIG, related_repos: [{ repo: 'acme/reports', kind: 'consumer' }] });
 
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     expect(body.split('\n\n<!-- manki -->')[0]).toBe(posted);
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual(reason ? [[octokit, 'PRRT_this', reason]] : []);
-    // Only an answer that is still "Withdrawn." after the checks and clears the thread teaches the reviewers anything.
-    expect(jest.mocked(memory.writeLearning).mock.calls).toHaveLength(posted.startsWith('Withdrawn.') && reason && kind !== 'security' ? 1 : 0);
     // A settling answer that opens with the state of the thread it leaves open is still that outcome.
     const fixSeen = posted.startsWith(`**${FIX_SEEN}**`);
     const seen = fixSeen ? 'Fixed' : posted.startsWith(`**${WITHDRAWN_SEEN}**`) ? 'Withdrawn' : undefined;
@@ -1342,7 +1287,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.reopenNoteOf).mockResolvedValue(undefined);
     jest.mocked(state.resolveReviewThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     expect(ghUtils.readChangesSince).toHaveBeenLastCalledWith(octokit, 'test-owner', 'test-repo', POSTED_ON, 'a'.repeat(40), ['src/file.ts', 'src/util.ts']);
     // The model sees the change since the thread was posted, which its proof has to cite.
@@ -1383,7 +1328,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.reopenNoteOf).mockResolvedValue(undefined);
     jest.mocked(state.resolveReviewThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, { ...CONFIG, closed_paths: ['keys/**'] });
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, { ...CONFIG, closed_paths: ['keys/**'] });
 
     const prompt = jest.mocked(client.sendMessage).mock.calls[0][1];
     expect(prompt.split('## Changes That Can Show a Fix\n\n')[1].startsWith(shown ?? (open ? 'The PR' : 'None.'))).toBe(true);
@@ -1444,7 +1389,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.resolveReviewThread).mockClear();
     jest.mocked(state.reopenThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, closedFile ? { ...CONFIG, closed_paths: ['src/file.ts'] } : CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, closedFile ? { ...CONFIG, closed_paths: ['src/file.ts'] } : CONFIG);
 
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     expect(body.split('\n\n<!-- manki -->')[0]).toBe(text);
@@ -1504,7 +1449,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.resolveReviewThread).mockClear();
     jest.mocked(state.reopenThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, closedFile ? { ...CONFIG, closed_paths: ['src/file.ts'] } : CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, closedFile ? { ...CONFIG, closed_paths: ['src/file.ts'] } : CONFIG);
 
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     expect(body.split('\n\n<!-- manki -->')[0]).toBe(text);
@@ -1558,7 +1503,7 @@ describe('handleReviewCommentReply', () => {
       jest.mocked(state.reopenThread).mockClear().mockResolvedValue(reopens);
       jest.mocked(state.warningHoldNote).mockResolvedValue(holds ? HOLDS : undefined);
 
-      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
       const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
       expect(body.split('\n\n')[0]).toBe(text);
@@ -1590,7 +1535,7 @@ describe('handleReviewCommentReply', () => {
     const reply = async (reviews: Promise<unknown>) => {
       octokit.paginate = jest.fn().mockReturnValue(reviews);
       jest.mocked(ghUtils.readChangesSince).mockClear();
-      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
       return jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     };
     const files = ['src/file.ts'];
@@ -1650,7 +1595,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.reopenNoteOf).mockResolvedValue(undefined);
     jest.mocked(state.resolveReviewThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     const listed = folded(`**Statements of this reply, and what I checked of each:**\n- ${line}: "${said}"\n\n${summary}`, summary === CHECKED ? '1 statement checked' : '1 statement not checked');
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
@@ -1667,7 +1612,7 @@ describe('handleReviewCommentReply', () => {
     expect(JSON.stringify(record)).not.toMatch(/max_retries|failed upload/i);
 
     // "Withdrawn." still needs a line of the repository, which no text of the description is.
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
     const withdrawn = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     expect(withdrawn.split('\n\n<!-- manki -->')[0]).toBe(`${UNPROVEN}\n\nThe description no longer names the constant.\n\n${listed}`);
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
@@ -1708,7 +1653,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.reopenNoteOf).mockResolvedValue(undefined);
     jest.mocked(state.resolveReviewThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     expect(body.split('\n\n<!-- manki -->')[0]).toBe(posted);
@@ -1771,7 +1716,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.resolveReviewThread).mockClear();
     jest.mocked(state.reopenThread).mockClear().mockResolvedValue(true);
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     expect(client.sendMessage).toHaveBeenCalledTimes(1);
     if (pointer === null) {
@@ -1872,7 +1817,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.resolveReviewThread).mockClear();
     jest.mocked(state.reopenThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     expect(client.sendMessage).toHaveBeenCalledTimes(1);
     // The thread already confirms the fix on this head, so a proven "Fixed." posts no second one.
@@ -1936,7 +1881,7 @@ describe('handleReviewCommentReply', () => {
     if (trouble === 'read fails') jest.mocked(state.fetchBotReviewThreads).mockRejectedValueOnce(new Error('GraphQL timeout'));
     else jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([thread]);
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls[0][0].body as string;
     // An answer that leaves the thread as it is opens with that state, and every reader still takes it as its outcome.
@@ -1981,7 +1926,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(state.reopenNoteOf).mockResolvedValue(undefined);
     jest.mocked(state.warningHoldNote).mockResolvedValue(undefined);
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, CONFIG);
 
     const posted = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.map(([r]: [{ body: string }]) => r.body);
     expect(posted).toHaveLength(1);
@@ -2011,7 +1956,7 @@ describe('handleReviewCommentReply', () => {
 
     // A file the config closes is left out of the diff the model reads, even when the thread is on it.
     (ghUtils.fetchPRDiff as jest.Mock).mockResolvedValueOnce(`${fileDiff}\n${otherDiff}`);
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, { ...CONFIG, closed_paths: ['src/file.ts'] });
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, { ...CONFIG, closed_paths: ['src/file.ts'] });
     const closedContext = (client.sendMessage as jest.Mock).mock.calls[1][1] as string;
     expect(closedContext).not.toContain('new line');
     expect(closedContext).not.toContain('## PR Changes Context');
@@ -2019,7 +1964,7 @@ describe('handleReviewCommentReply', () => {
     // A config that cannot say which paths it closes gets the note in the thread, before any read or model call.
     jest.mocked(ghUtils.fetchPRDiff).mockClear();
     const loadWorkspace = jest.fn();
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, loadWorkspace, CONFIG, 'The closed paths are unknown.');
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, loadWorkspace, CONFIG, 'The closed paths are unknown.');
     expect(ghUtils.fetchPRDiff).not.toHaveBeenCalled();
     expect(loadWorkspace).not.toHaveBeenCalled();
     expect(client.sendMessage).toHaveBeenCalledTimes(2);
@@ -2072,7 +2017,7 @@ describe('handleReviewCommentReply', () => {
     jest.mocked(client.sendMessage).mockResolvedValue({ content: structured(`Kept. ${answer}`) });
     jest.mocked(state.resolveReviewThread).mockClear();
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, { ...DEFAULT_CONFIG, related_repos: [{ repo: 'acme/reports', kind: 'consumer' }] });
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, { ...DEFAULT_CONFIG, related_repos: [{ repo: 'acme/reports', kind: 'consumer' }] });
 
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls[0][0].body as string;
     expect(body.startsWith(kept ? 'Kept. ' : '**Not settled yet: a maintainer should decide and resolve this thread.** I could not point to lines that show the problem still happens.\n\n')).toBe(true);
@@ -2099,7 +2044,7 @@ describe('handleReviewCommentReply', () => {
     const client = createMockClient();
     jest.mocked(client.sendMessage).mockResolvedValue({ content: structured(answer) });
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, undefined, DEFAULT_CONFIG);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, DEFAULT_CONFIG);
 
     // The note is asked for the thread as the answer leaves it, with the role of the base branch's config.
     expect(jest.mocked(state.warningHoldNote).mock.calls).toEqual(noted ? [[octokit, TEST_BOT, 'test-owner', 'test-repo', live, 'maintain']] : []);
@@ -2115,10 +2060,10 @@ describe('handleReviewCommentReply', () => {
     const plain = createMockClient();
     const loadWorkspace = jest.fn().mockResolvedValue('/work/head');
 
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, loadWorkspace);
-    await handleReviewCommentReply(octokit, TEST_BOT, plain, 'test-owner', 'test-repo', 1, undefined, loadWorkspace);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, loadWorkspace);
+    await handleReviewCommentReply(octokit, TEST_BOT, plain, 'test-owner', 'test-repo', 1, loadWorkspace);
     octokit.rest.pulls.getReviewComment.mockResolvedValue({ data: { body: 'not a bot comment', path: 'file.ts', line: 5 } });
-    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, loadWorkspace);
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, loadWorkspace);
 
     expect(jest.mocked(client.sendMessage).mock.calls.map(call => call[2])).toEqual([{ timeoutMs: 300_000, repoTools: { root: '/work/head', steps: 15, checking: true } }]);
     expect(jest.mocked(plain.sendMessage).mock.calls[0][2]).toEqual({ timeoutMs: 300_000 });
@@ -2164,7 +2109,7 @@ describe('handleReviewCommentReply', () => {
       const root = await octokit.rest.pulls.getReviewComment();
       octokit.rest.pulls.getReviewComment.mockReset().mockResolvedValueOnce(root).mockRejectedValue(new Error('timed out'));
     }
-    const answered = handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, loadWorkspace);
+    const answered = handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, loadWorkspace);
     await (fails ? expect(answered).rejects.toThrow('timed out') : answered);
 
     expect(ghUtils.awaitPushedHead).toHaveBeenCalledTimes(heads.length);
@@ -2248,7 +2193,7 @@ describe('handleReviewCommentReply', () => {
       jest.mocked(state.warningHoldNote).mockResolvedValue(undefined);
       jest.mocked(state.resolveReviewThread).mockClear();
 
-      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, loadWorkspace, kind === 'closed paths' ? { ...CONFIG, closed_paths: ['keys/**'] } : CONFIG);
+      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, loadWorkspace, kind === 'closed paths' ? { ...CONFIG, closed_paths: ['keys/**'] } : CONFIG);
 
       const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
       const [record] = extractReplyRecords(body).map(r => JSON.parse(r) as ReplyRecord);
@@ -2306,10 +2251,10 @@ describe('handleReviewCommentReply', () => {
     });
     const plain = createMockClient();
     try {
-      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, async () => '/work/head', config);
+      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, async () => '/work/head', config);
       // Without the PR head there are no tools, and so no related repos either.
-      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, async () => undefined, config);
-      await handleReviewCommentReply(octokit, TEST_BOT, plain, 'test-owner', 'test-repo', 1, undefined, async () => '/work/head', config);
+      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, async () => undefined, config);
+      await handleReviewCommentReply(octokit, TEST_BOT, plain, 'test-owner', 'test-repo', 1, async () => '/work/head', config);
 
       const [withRelated, noWorkspace] = jest.mocked(client.sendMessage).mock.calls.map(call => call[2]);
       const tools = withRelated!.repoTools!;
@@ -2341,23 +2286,21 @@ describe('handleReviewCommentReply', () => {
 
   const WITHDRAWN = 'Withdrawn. `parse` returns early on an empty id.';
 
-  it.each<[string, string, string, FindingKind, 'open' | 'author-resolved' | 'missing' | 'unreadable' | 'resolve-fails' | 'save-fails' | 'note-fails', boolean]>([
-    ['saves a narrow learning when a writer gets the finding withdrawn', WITHDRAWN, 'owner', 'blocker', 'open', true],
-    ['saves a learning when the PR author gets a warning withdrawn', WITHDRAWN, 'pr-author', 'warning', 'open', true],
-    ['saves no learning for a withdrawn security finding', 'Withdrawn. The token is masked first.', 'owner', 'security', 'open', false],
-    ['saves no learning for a reply from someone without write access', WITHDRAWN, 'reader', 'blocker', 'open', false],
-    ['saves no learning for any other outcome', 'Agreed. The follow-up PR handles it.', 'owner', 'blocker', 'open', false],
+  it.each<[string, string, string, FindingKind, 'open' | 'author-resolved' | 'missing' | 'unreadable' | 'resolve-fails', boolean?]>([
+    ['resolves the thread when a writer gets the finding withdrawn', WITHDRAWN, 'owner', 'blocker', 'open'],
+    ['resolves the thread when the PR author gets a warning withdrawn', WITHDRAWN, 'pr-author', 'warning', 'open'],
+    ['resolves the thread of a security finding a writer gets withdrawn', 'Withdrawn. The token is masked first.', 'owner', 'security', 'open'],
+    ['leaves the thread open for a reply from someone without write access', WITHDRAWN, 'reader', 'blocker', 'open'],
+    ['resolves the thread on another outcome', 'Agreed. The follow-up PR handles it.', 'owner', 'blocker', 'open'],
     // The thread of a blocker stays open for a PR author, so the finding is not settled.
-    ['saves no learning when the PR author gets a blocker withdrawn that they cannot clear', WITHDRAWN, 'pr-author', 'blocker', 'open', false],
+    ['leaves a blocker open when the PR author gets it withdrawn and cannot clear it', WITHDRAWN, 'pr-author', 'blocker', 'open'],
     // The PR author's own resolve clears a blocker only with a role that GitHub confirmed.
-    ['saves no learning on a blocker the PR author resolved with a role that cannot be read', WITHDRAWN, 'pr-author', 'blocker', 'author-resolved', false],
-    ['saves a learning on a blocker the PR author cleared with a role that may', WITHDRAWN, 'pr-author', 'blocker', 'author-resolved', true],
-    ['saves no learning when the thread is not found', WITHDRAWN, 'owner', 'blocker', 'missing', false],
-    ['saves no learning when the thread cannot be read', WITHDRAWN, 'owner', 'blocker', 'unreadable', false],
-    ['saves no learning when the thread cannot be resolved', WITHDRAWN, 'owner', 'blocker', 'resolve-fails', false],
-    ['leaves the answer as it is when the learning cannot be saved', WITHDRAWN, 'owner', 'blocker', 'save-fails', false],
-    ['keeps the learning when the answer cannot be edited to name it', WITHDRAWN, 'owner', 'blocker', 'note-fails', true],
-  ])('%s', async (_name, reply, sender, kind, threadCase, saves) => {
+    ['leaves a blocker the PR author resolved with a role that cannot be read as it is', WITHDRAWN, 'pr-author', 'blocker', 'author-resolved'],
+    ['leaves a blocker the PR author cleared with a role that may as it is', WITHDRAWN, 'pr-author', 'blocker', 'author-resolved', true],
+    ['answers when the thread is not found', WITHDRAWN, 'owner', 'blocker', 'missing'],
+    ['answers when the thread cannot be read', WITHDRAWN, 'owner', 'blocker', 'unreadable'],
+    ['answers when the thread cannot be resolved', WITHDRAWN, 'owner', 'blocker', 'resolve-fails'],
+  ])('%s', async (_name, reply, sender, kind, threadCase, authorMayClear = false) => {
     setContext({
       comment: { id: 1, body: 'The caller always validates this upstream, so the check is not needed here.', user: { type: 'User' }, in_reply_to_id: 99, author_association: 'OWNER' },
       pull_request: { number: 7, user: { login: 'pr-author' }, head: { sha: 'a'.repeat(40) } },
@@ -2374,15 +2317,13 @@ describe('handleReviewCommentReply', () => {
     };
     if (threadCase === 'unreadable') jest.mocked(state.fetchBotReviewThreads).mockRejectedValue(new Error('GraphQL timeout'));
     else jest.mocked(state.fetchBotReviewThreads).mockResolvedValue(threadCase === 'missing' ? [] : [thread]);
-    jest.mocked(ghUtils.authorClearRole).mockResolvedValue(authorResolved && saves ? 'maintain' : undefined);
+    jest.mocked(ghUtils.authorClearRole).mockResolvedValue(authorResolved && authorMayClear ? 'maintain' : undefined);
     // Manki reopens a thread the PR author resolved only once, so this resolve gets no reopen note.
     jest.mocked(state.reopenNoteOf).mockResolvedValue(undefined);
     if (threadCase === 'resolve-fails') jest.mocked(state.resolveReviewThread).mockRejectedValueOnce(new Error('GraphQL timeout'));
-    if (threadCase === 'save-fails') jest.mocked(memory.writeLearning).mockRejectedValueOnce(new Error('memory repo is down'));
-    if (threadCase === 'note-fails') octokit.rest.pulls.updateReviewComment.mockRejectedValue(new Error('GitHub is down'));
 
     try {
-      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 7, MEMORY, undefined, CONFIG);
+      await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 7, undefined, CONFIG);
     } finally {
       jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([]);
       jest.mocked(ghUtils.authorClearRole).mockResolvedValue(undefined);
@@ -2390,40 +2331,23 @@ describe('handleReviewCommentReply', () => {
 
     const [[{ body }], ...more] = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls as [[{ body: string }], ...unknown[]];
     expect(more).toEqual([]);
-    // The answer is the same either way, and is posted before anything is saved. One that leaves the thread open opens
-    // with that state in place of its outcome word.
+    // An answer that leaves the thread open opens with that state in place of its outcome word.
     expect(body.replace(/^\*\*[^\n]+\*\*\n\n/, `${reply.split('.')[0]}. `).startsWith(reply)).toBe(true);
-    expect(body).not.toContain('Saved a learning');
-    const opens = ['open', 'resolve-fails', 'save-fails', 'note-fails'].includes(threadCase);
+    const opens = ['open', 'resolve-fails'].includes(threadCase);
     const resolves = opens && (sender === 'owner' || (sender === 'pr-author' && kind === 'warning'));
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toHaveLength(resolves ? 1 : 0);
     // The record names a resolve only once it went through, since the answer is posted after it.
     if (resolves) expect(extractReplyRecords(body).map(r => (JSON.parse(r) as ReplyRecord).decision?.thread)).toEqual([threadCase === 'resolve-fails' ? 'resolve_failed' : 'resolves']);
     // Only an answer that settles the thread for someone other than the PR author with write access records who Manki clears it for.
     expect(body.includes('<!-- manki-cleared-for:')).toBe(sender === 'owner' && !['missing', 'unreadable'].includes(threadCase));
-    if (!saves) {
-      expect(memory.writeLearning).toHaveBeenCalledTimes(threadCase === 'save-fails' ? 1 : 0);
-      if (threadCase === 'save-fails') expect(core.warning).toHaveBeenCalledWith('Failed to save the learning of a withdrawn finding: Error: memory repo is down');
-      expect(octokit.rest.pulls.updateReviewComment).not.toHaveBeenCalled();
-      return;
-    }
-    const learning = jest.mocked(memory.writeLearning).mock.calls[0][1];
-    expect(learning).toEqual({
-      id: expect.stringMatching(/^learn-\d+$/), scope: 'repo', path: 'src/fi`le.ts', source: 'test-owner/test-repo#7', created_at: expect.any(String),
-      content: 'Findings like "Token leaks into logs" do not apply on `src/fi\'le.ts`: The caller always validates this upstream, so the check is not needed here.',
-    });
-    // The posted answer is edited to name the learning, above the markers it already had.
-    // The answer carries the box that removes the learning again.
-    const note = `Saved a learning for \`src/fi'le.ts\`, so findings like this one are not raised there again. \`/manki forget ${learning.id}\` removes it.\n\n<!-- manki-issue-box -->\n- [ ] Forget this learning <!-- manki-box:forget:${learning.id} -->`;
-    expect(octokit.rest.pulls.updateReviewComment.mock.calls).toEqual([[{ owner: 'test-owner', repo: 'test-repo', comment_id: 501, body: body.replace('\n\n<!-- manki -->', `\n\n${note}\n\n<!-- manki -->`) }]]);
-    expect(jest.mocked(core.warning).mock.calls).toEqual(threadCase === 'note-fails' ? [['Saved the learning, but failed to say so in the answer: Error: GitHub is down']] : []);
+    expect(octokit.rest.pulls.updateReviewComment).not.toHaveBeenCalled();
   });
 
   it('throws when a reply gets no answer, and says so in the thread only when the thread is Manki\'s', async () => {
     setContext({ comment: { id: 1, body: 'reply text', user: { type: 'User' }, in_reply_to_id: 99, author_association: 'MEMBER' }, pull_request: { number: 1, head: { sha: 'a'.repeat(40) } } });
     const octokit = createMockOctokit();
     const client = createMockClient();
-    const reply = () => handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, MEMORY);
+    const reply = () => handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1);
 
     // Whose thread it is cannot be read, so nothing is posted in it.
     octokit.rest.pulls.getReviewComment.mockRejectedValueOnce(new Error('API error'));
@@ -2440,10 +2364,9 @@ describe('handleReviewCommentReply', () => {
     expect(note.comment_id).toBe(1);
     expect(note.body).toMatch(/^Manki could not answer this reply \(Failed to install Claude CLI: The operation was aborted due to timeout\. \[REDACTED\] @\u200Boctocat {2}x+\.\.\.\)\. Reply again to start a new try\.\n\n<!-- manki -->$/);
     expect(note.body.length).toBeLessThan(300);
-    // The note changes no thread and teaches the memory nothing.
+    // The note changes no thread.
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
     expect(state.reopenThread).not.toHaveBeenCalled();
-    expect(memory.writeLearning).not.toHaveBeenCalled();
 
     // A note that cannot be posted leaves the first failure as the error.
     octokit.rest.pulls.createReplyForReviewComment.mockRejectedValueOnce(new Error('GitHub is down'));
@@ -2463,73 +2386,22 @@ describe('handleReviewCommentReply', () => {
 });
 
 describe('handleDismiss (via handlePRComment)', () => {
-  beforeEach(() => {
-    jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([POSTED_FINDING]);
-  });
-
-  it.each(['CONTRIBUTOR', 'MEMBER', 'COLLABORATOR'])('acknowledges dismiss from a %s without write access without persisting', async association => {
-    setContext({ comment: { id: 42, body: '@manki dismiss null-check', user: { type: 'User' }, author_association: association }, sender: { login: 'reader' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(core.info).toHaveBeenCalledWith(expect.stringContaining('non-collaborator'));
-    expect(memory.writeSuppression).not.toHaveBeenCalled();
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(expect.objectContaining({
-      body: 'Nothing was stored for `null-check`, since only collaborators can store a dismissal in review memory. Later reviews can raise it again.\n\n<!-- manki -->',
-    }));
-    expect(ghUtils.reactToIssueComment).not.toHaveBeenCalled();
-  });
-
-  it('says nothing was stored when review memory is off', async () => {
-    setContext({ comment: { id: 42, body: '@manki dismiss null-check', user: { type: 'User' }, author_association: 'OWNER' }, sender: { login: 'owner' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
-    expect(memory.writeSuppression).not.toHaveBeenCalled();
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(expect.objectContaining({
-      body: 'Nothing was stored for `null-check`, since review memory is off or was skipped for this run. Later reviews can raise it again.\n\n<!-- manki -->',
-    }));
-    expect(ghUtils.reactToIssueComment).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['an owner with write access', 'OWNER', 'owner'],
-    ['a private org member with write access', 'NONE', 'member'],
-  ])('stores suppression for %s with memory enabled', async (_who, association, sender) => {
-    setContext({ comment: { id: 42, body: '@manki dismiss null-check-warning', user: { type: 'User' }, author_association: association }, sender: { login: sender } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(memory.writeSuppression).toHaveBeenCalled();
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Stored as a suppression') }),
-    );
-    expect(ghUtils.reactToIssueComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 42, '+1');
-  });
-
-  it('says a dismissal was not stored when the suppression write fails', async () => {
-    jest.mocked(memory.writeSuppression).mockRejectedValueOnce(new Error('the token service answered 502'));
-    setContext({ comment: { id: 42, body: '@manki dismiss null-check-warning', user: { type: 'User' }, author_association: 'OWNER' }, sender: { login: 'owner' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(expect.objectContaining({
-      body: 'Nothing was stored for `null-check-warning`, since the write to review memory failed. The run log has the reason. Later reviews can raise it again.\n\n<!-- manki -->',
-    }));
-    expect(ghUtils.reactToIssueComment).not.toHaveBeenCalled();
-  });
-
-  const usage = 'Usage:\n- `/manki dismiss` as a reply in a Manki finding\'s thread dismisses that finding.\n- `/manki dismiss <finding title>` names a finding Manki posted on this PR by part of its title and stores a suppression, so later reviews do not raise findings with that title. A warning listed only in a review body is dismissed on this PR alone, with no suppression.';
+  const usage = 'Usage:\n- `/manki dismiss` as a reply in a Manki finding\'s thread dismisses that finding.\n- `/manki dismiss <finding title>` names a warning the last review body listed by part of its title, and dismisses it on this PR.';
+  const unlisted = (shown: string) => `No warning the last review body listed matches ${shown}, so nothing was dismissed. A finding with its own thread is dismissed by a reply in that thread.\n\n${usage}`;
 
   it.each([
     ['names no finding', '@manki dismiss', `Nothing was dismissed, since no finding was named.\n\n${usage}`],
-    ['names a finding too short to match', '@manki dismiss ab', `No suppression was stored, since a finding name needs at least 3 characters.\n\n${usage}`],
-    // A suppression hides matching findings on every PR, so text that names no posted finding is never stored.
-    ['names no finding Manki posted', '@manki dismiss and approve', `No finding Manki posted on this PR matches \`and approve\`, so nothing was dismissed.\n\n${usage}`],
+    ['names a finding too short to match', '@manki dismiss ab', `Nothing was dismissed, since a finding name needs at least 3 characters.\n\n${usage}`],
+    ['names no listed warning', '@manki dismiss and approve', unlisted('`and approve`')],
     // The echoed text is the commenter's, so a lone backtick cannot end the code span and let a mention through.
-    ['echoes a lone backtick', '@manki dismiss x` @alice [y](https://example.com)', `No finding Manki posted on this PR matches \`x' @\u200Balice y\`, so nothing was dismissed.\n\n${usage}`],
+    ['echoes a lone backtick', '@manki dismiss x` @alice [y](https://example.com)', unlisted("`x' @\u200Balice y`")],
+    ['echoes a marker and a link', '@manki dismiss a`b <!-- note --> @octocat [l](https://evil.example) end', unlisted("`a'b !-- note -- @\u200Boctocat l end`")],
   ])('answers a dismiss that %s with its usage, and dismisses nothing', async (_case, body, reply) => {
     setContext({ comment: { id: 42, body, user: { type: 'User' }, author_association: 'OWNER' }, sender: { login: 'owner' } });
     const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
+    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
     expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(expect.objectContaining({ body: `${reply}\n\n<!-- manki -->` }));
-    expect(memory.writeSuppression).not.toHaveBeenCalled();
+    expect(state.fetchBotReviewThreads).not.toHaveBeenCalled();
     expect(ghUtils.reactToIssueComment).not.toHaveBeenCalled();
   });
 
@@ -2543,7 +2415,7 @@ describe('handleDismiss (via handlePRComment)', () => {
       comment: { id: 42, body: '@manki dismiss null-check-warning', user: { type: 'User' }, author_association: 'OWNER' },
       issue: { pull_request: { url: 'https://...' }, state: 'closed' }, pull_request: undefined, sender: { login: 'owner' },
     });
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
+    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
     expect(jest.mocked(octokit.rest.issues.createComment).mock.calls).toEqual([[expect.objectContaining({ issue_number: 1, body: note })]]);
 
     // In the finding's own thread, with or without a name.
@@ -2552,26 +2424,19 @@ describe('handleDismiss (via handlePRComment)', () => {
         comment: { id: 62, body, user: { type: 'User' }, in_reply_to_id: 99, author_association: 'MEMBER' },
         pull_request: { number: 1, state: 'closed', merged: true, user: { login: 'pr-author' } }, sender: { login: 'someone' },
       });
-      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 62, parseCommand(body), MEMORY, 'maintain');
+      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 62, parseCommand(body), 'maintain');
       expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenLastCalledWith(expect.objectContaining({ comment_id: 62, body: note }));
     }
     expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenCalledTimes(2);
     expect(state.fetchBotReviewThreads).not.toHaveBeenCalled();
-    expect(memory.writeSuppression).not.toHaveBeenCalled();
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
     expect(state.reopenThread).not.toHaveBeenCalled();
     expect(state.announceSecurityOverrides).not.toHaveBeenCalled();
     expect(ghUtils.reactToIssueComment).not.toHaveBeenCalled();
     expect(ghUtils.reactToReviewComment).not.toHaveBeenCalled();
-
-    // `remember` is about the repo's memory and not about this PR, so it stores as it does on an issue.
-    const instruction = '@manki remember always validate input before processing data in handlers';
-    setContext({ comment: { id: 43, body: instruction, user: { type: 'User' }, author_association: 'OWNER' }, issue: { pull_request: { url: 'https://...' }, state: 'closed' }, pull_request: undefined, sender: { login: 'owner' } });
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(memory.writeLearning).toHaveBeenCalledTimes(1);
   });
 
-  it('ends the carry of a warning a review body listed or carried, only for someone with write access, and stores no suppression for it', async () => {
+  it('ends the carry of a warning a review body listed or carried, only for someone with write access', async () => {
     const listed = (title: string, lineStart: number, more: Partial<FindingFingerprintEntry> = {}): FindingFingerprintEntry =>
       ({ ...makeFindingFingerprintEntry({ title, lineStart }), posted: 'body', citedLine: { hash: 'abcdef123456', count: 1 }, ...more });
     const retry = listed('Retry never ends', 2);
@@ -2584,196 +2449,37 @@ describe('handleDismiss (via handlePRComment)', () => {
       listed('Retry blocks the queue', 5, { severity: 'blocker', posted: 'body' }), listed('Retry token in the log', 9, { tags: ['security'] }), listed('Retry backoff is fixed', 11, { threadId: 'T4', posted: 'thread' }),
     ], carried: [queue] } });
     const dismiss = async (text: string, sender = 'owner', association = 'OWNER', reviews = [{ id: 7, body: `Reviewed.\n\n${formatReviewRecord(round)}`, user: { login: 'manki-review[bot]' } }]) => {
-      jest.mocked(memory.writeSuppression).mockClear();
       jest.mocked(ghUtils.reactToIssueComment).mockClear();
       setContext({ comment: { id: 42, body: `@manki dismiss ${text}`, user: { type: 'User' }, author_association: association }, sender: { login: sender } });
       const octokit = createMockOctokit();
       octokit.paginate = jest.fn().mockResolvedValue(reviews);
-      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-      return { body: jest.mocked(octokit.rest.issues.createComment).mock.calls[0][0].body, stored: jest.mocked(memory.writeSuppression).mock.calls.length, reacted: jest.mocked(ghUtils.reactToIssueComment).mock.calls.length };
+      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
+      return { body: jest.mocked(octokit.rest.issues.createComment).mock.calls[0][0].body, reacted: jest.mocked(ghUtils.reactToIssueComment).mock.calls.length };
     };
     const marker = (e: FindingFingerprintEntry) => `<!-- manki-dismissed-warning:3:${encodeURIComponent(stringifyFindingFingerprint(e.fingerprint))} -->`;
 
     expect(await dismiss('retry never')).toEqual({
-      body: `Dismissed on this PR: \`Retry never ends\`. Later reviews of this PR no longer list it as an earlier warning. No suppression is stored, so other PRs can still raise it.\n\n<!-- manki -->\n${marker(retry)}`,
-      stored: 0, reacted: 1,
+      body: `Dismissed on this PR: \`Retry never ends\`. Later reviews of this PR no longer list it as an earlier warning. Other PRs can still raise it.\n\n<!-- manki -->\n${marker(retry)}`,
+      reacted: 1,
     });
     // A warning that holds the approval keeps holding it until a new round record, which the answer says.
-    expect((await dismiss('cache never')).body).toMatch(/^Dismissed on this PR: `Cache never expires`\. Later reviews of this PR no longer list it as an earlier warning\. `Cache never expires` still holds the approval until the next review, which a push or the Review again box starts\. No suppression is stored/);
+    expect((await dismiss('cache never')).body).toMatch(/^Dismissed on this PR: `Cache never expires`\. Later reviews of this PR no longer list it as an earlier warning\. `Cache never expires` still holds the approval until the next review, which a push or the Review again box starts\. Other PRs can still raise it\./);
     // A carried warning matches too, and text that names two of them dismisses both.
     expect((await dismiss('queue grows')).body).toContain(`\n\n<!-- manki -->\n${marker(queue)}`);
     const two = await dismiss('retry');
-    expect(two.body).toMatch(/^Dismissed on this PR: `Retry never ends`, `Null-check-warning in the retry loop`\. Later reviews of this PR no longer list them as earlier warnings\. No suppression is stored, so other PRs can still raise them\./);
+    expect(two.body).toMatch(/^Dismissed on this PR: `Retry never ends`, `Null-check-warning in the retry loop`\. Later reviews of this PR no longer list them as earlier warnings\. Other PRs can still raise them\./);
     expect(two.body).toContain(`\n\n<!-- manki -->\n${marker(retry)}\n${marker(both)}`);
-    expect(await dismiss('token in the log')).toEqual(expect.objectContaining({ body: expect.stringMatching(/^No finding Manki posted on this PR matches/), stored: 0, reacted: 0 }));
-    expect((await dismiss('retry blocks')).body).toMatch(/^No finding Manki posted on this PR matches/);
+    expect(await dismiss('token in the log')).toEqual(expect.objectContaining({ body: expect.stringMatching(/^No warning the last review body listed matches/), reacted: 0 }));
+    expect((await dismiss('retry blocks')).body).toMatch(/^No warning the last review body listed matches/);
     // Without write access, nothing is dismissed.
     expect(await dismiss('retry never', 'reader', 'MEMBER')).toEqual({
-      body: 'Only someone with write access can dismiss a warning listed in a review body, so `Retry never ends` stays listed.\n\n<!-- manki -->', stored: 0, reacted: 0,
+      body: 'Only someone with write access can dismiss a warning listed in a review body, so `Retry never ends` stays listed.\n\n<!-- manki -->', reacted: 0,
     });
-    // Text that also names a finding with a thread stores its suppression as before, and ends the carry beside it.
-    const onBoth = await dismiss('null-check-warning');
-    expect([onBoth.stored, onBoth.reacted]).toEqual([1, 1]);
-    expect(onBoth.body).toBe(`Dismissed: \`null-check-warning\`. Stored as a suppression in review memory.\n\nDismissed on this PR: \`Null-check-warning in the retry loop\`. Later reviews of this PR no longer list it as an earlier warning. No suppression is stored, so other PRs can still raise it.\n\n<!-- manki -->\n${marker(both)}`);
+    // A private org member with write access may, whatever the association GitHub shows.
+    expect((await dismiss('retry never', 'member', 'NONE')).reacted).toBe(1);
     // A record that cannot be read may list the warning, so a name that matches nothing says the lookup failed.
     expect((await dismiss('retry never', 'owner', 'OWNER', [{ id: 7, body: 'Reviewed.\n\n<!-- manki-context: {broken -->', user: { login: 'manki-review[bot]' } }])).body)
       .toBe('Could not read the findings Manki posted on this PR, so nothing was dismissed. The run log has the reason.\n\n<!-- manki -->');
-  });
-
-  it('stores nothing when the posted findings cannot be read', async () => {
-    jest.mocked(state.fetchBotReviewThreads).mockRejectedValueOnce(new Error('GraphQL 502'));
-    setContext({ comment: { id: 42, body: '@manki dismiss null-check', user: { type: 'User' }, author_association: 'OWNER' }, sender: { login: 'owner' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(expect.objectContaining({
-      body: 'Could not read the findings Manki posted on this PR, so nothing was dismissed. The run log has the reason.\n\n<!-- manki -->',
-    }));
-    expect(memory.writeSuppression).not.toHaveBeenCalled();
-  });
-});
-
-describe('handleRemember (via handlePRComment)', () => {
-  it.each(['CONTRIBUTOR', 'MEMBER', 'COLLABORATOR'])('rejects a %s without write access', async association => {
-    setContext({ comment: { id: 42, body: '@manki remember always check for sql injection in query builders', user: { type: 'User' }, author_association: association }, sender: { login: 'reader' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Only repo collaborators can add to review memory') }),
-    );
-  });
-
-  it('rejects too-short instructions', async () => {
-    setContext({ comment: { id: 42, body: '@manki remember hi', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining("Too short to store") }),
-    );
-  });
-
-  it('reports when memory is disabled', async () => {
-    setContext({ comment: { id: 42, body: '@manki remember always check for sql injection in query builders', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Review memory is off') }),
-    );
-  });
-
-  it('stores nothing for a global: prefix and says the owner edits `_global` by hand', async () => {
-    setContext({ comment: { id: 42, body: '@manki remember global: always prefer immutable data structures in all repos', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(memory.writeLearning).not.toHaveBeenCalled();
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('edits `_global/` by hand') }),
-    );
-
-    // Without `global:` the same writer still stores it for this repo.
-    setContext({ comment: { id: 42, body: '@manki remember always prefer immutable data structures here', user: { type: 'User' }, author_association: 'OWNER' } });
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(memory.writeLearning).toHaveBeenCalledWith(MEMORY, expect.objectContaining({ scope: 'repo' }));
-  });
-
-  it('reports error when writeLearning fails', async () => {
-    (memory.writeLearning as jest.Mock).mockRejectedValueOnce(new Error('write failed'));
-    setContext({ comment: { id: 42, body: '@manki remember always check for sql injection in query builders', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Failed to store learning'));
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Could not store it') }),
-    );
-  });
-});
-
-describe('handleForget (via handlePRComment)', () => {
-  it.each(['CONTRIBUTOR', 'MEMBER', 'COLLABORATOR'])('rejects a %s without write access', async association => {
-    setContext({ comment: { id: 42, body: '@manki forget some learning', user: { type: 'User' }, author_association: association }, sender: { login: 'reader' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Only repo collaborators can change review memory') }),
-    );
-  });
-
-  it('rejects too-short search terms', async () => {
-    setContext({ comment: { id: 42, body: '@manki forget ab', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Search term too short') }),
-    );
-  });
-
-  it('reports when memory is disabled', async () => {
-    setContext({ comment: { id: 42, body: '@manki forget some learning', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Review memory is off') }),
-    );
-  });
-
-  it('removes a matching learning', async () => {
-    (memory.removeLearning as jest.Mock).mockResolvedValueOnce({ removed: { content: 'old learning' }, remaining: 3 });
-    setContext({ comment: { id: 42, body: '@manki forget old learning', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Removed learning: `old learning`') }),
-    );
-  });
-
-  it('reports when no matching learning found', async () => {
-    (memory.removeLearning as jest.Mock).mockResolvedValueOnce({ removed: null, remaining: 0 });
-    setContext({ comment: { id: 42, body: '@manki forget nonexistent thing', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('No learning matches') }),
-    );
-  });
-
-  it('removes a matching suppression', async () => {
-    (memory.removeSuppression as jest.Mock).mockResolvedValueOnce({ removed: { pattern: 'unused-var' }, remaining: 1 });
-    setContext({ comment: { id: 42, body: '@manki forget suppression unused-var', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(memory.removeSuppression).toHaveBeenCalled();
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Removed suppression: `unused-var`') }),
-    );
-  });
-
-  it('reports when no matching suppression found', async () => {
-    (memory.removeSuppression as jest.Mock).mockResolvedValueOnce({ removed: null, remaining: 0 });
-    setContext({ comment: { id: 42, body: '@manki forget suppression nonexistent', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('No suppression matches') }),
-    );
-  });
-
-  it('rejects too-short suppression search term', async () => {
-    setContext({ comment: { id: 42, body: '@manki forget suppression ab', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Search term too short') }),
-    );
-  });
-
-  it('handles memory error gracefully', async () => {
-    (memory.removeLearning as jest.Mock).mockRejectedValueOnce(new Error('API failure'));
-    setContext({ comment: { id: 42, body: '@manki forget some learning text', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, MEMORY);
-    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Failed to remove memory'));
-    expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
-      expect.objectContaining({ body: expect.stringContaining('Could not remove it') }),
-    );
   });
 });
 
@@ -2781,7 +2487,7 @@ describe('handleCheck (via handlePRComment)', () => {
   it.each(['CONTRIBUTOR', 'MEMBER', 'COLLABORATOR'])('rejects a %s without write access', async association => {
     setContext({ comment: { id: 42, body: '@manki check', user: { type: 'User' }, author_association: association }, sender: { login: 'reader' } });
     const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, { auto_approve: true } as Partial<ReviewConfig> as ReviewConfig);
+    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, { auto_approve: true } as Partial<ReviewConfig> as ReviewConfig);
     expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining('Only repo collaborators can trigger auto-approve') }),
     );
@@ -2790,7 +2496,7 @@ describe('handleCheck (via handlePRComment)', () => {
   it('reports when auto-approve is disabled', async () => {
     setContext({ comment: { id: 42, body: '@manki check', user: { type: 'User' }, author_association: 'OWNER' } });
     const octokit = createMockOctokit();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, {} as Partial<ReviewConfig> as ReviewConfig);
+    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, {} as Partial<ReviewConfig> as ReviewConfig);
     expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining('Auto-approve is off') }),
     );
@@ -2802,7 +2508,7 @@ describe('handleCheck (via handlePRComment)', () => {
     const octokit = createMockOctokit();
     const check = async (result: state.ApprovalCheck) => {
       (state.approveOrSayWhy as jest.Mock).mockResolvedValueOnce(result);
-      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, config);
+      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, config);
       return (octokit.rest.issues.createComment as unknown as jest.Mock).mock.calls.map(([c]: [{ body: string }]) => c.body);
     };
 
@@ -2819,7 +2525,7 @@ describe('handleCheck (via handlePRComment)', () => {
 
     // While the base branch's config cannot be read or loaded, the check approves nothing and says so.
     jest.mocked(state.approveOrSayWhy).mockClear();
-    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, config, true);
+    await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, config, true);
     expect(state.approveOrSayWhy).not.toHaveBeenCalled();
     expect(jest.mocked(octokit.rest.issues.createComment).mock.calls.at(-1)?.[0].body)
       .toBe('**Approval held:** the config file on the base branch could not be read or does not load. The workflow log has the reason.\n\n<!-- manki -->');
@@ -2844,7 +2550,7 @@ describe('handlePRComment error propagation', () => {
     // A check that fails approves nothing and says so.
     setContext({ comment: { id: 44, body: '@manki check', user: { type: 'User' }, author_association: 'COLLABORATOR' } });
     jest.mocked(state.approveOrSayWhy).mockRejectedValueOnce(new Error('GitHub returned 502'));
-    await expect(handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, { auto_approve: true } as Partial<ReviewConfig> as ReviewConfig)).rejects.toThrow('GitHub returned 502');
+    await expect(handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, { auto_approve: true } as Partial<ReviewConfig> as ReviewConfig)).rejects.toThrow('GitHub returned 502');
     expect(octokit.rest.issues.createComment).toHaveBeenLastCalledWith(expect.objectContaining({ body: note.replace('API failure', 'GitHub returned 502') }));
 
     // A cancelled run posts no note. A check cancelled after it approved fails this way, so no note follows an approval.
@@ -2853,7 +2559,7 @@ describe('handlePRComment error propagation', () => {
     const { release } = stopWritesOn(AbortSignal.abort(cancelled));
     try {
       jest.mocked(state.approveOrSayWhy).mockRejectedValueOnce(cancelled);
-      await expect(handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, { auto_approve: true } as Partial<ReviewConfig> as ReviewConfig)).rejects.toBe(cancelled);
+      await expect(handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, { auto_approve: true } as Partial<ReviewConfig> as ReviewConfig)).rejects.toBe(cancelled);
       setContext({ comment: { id: 45, body: '@manki what does this change?', user: { type: 'User' }, author_association: 'COLLABORATOR' } });
       await expect(handlePRComment(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1)).rejects.toThrow('API failure');
     } finally {
@@ -2865,57 +2571,32 @@ describe('handlePRComment error propagation', () => {
 });
 
 describe('handleReviewCommentCommand', () => {
-  it.each([
-    ['stores it and reacts with +1', MEMORY, 'Dismissed: `null-check`. Stored as a suppression in review memory.', true],
-    ['reacts with nothing when memory is off', undefined, 'Nothing was stored for `null-check`, since review memory is off', false],
-  ])('answers a named dismiss in its own thread, %s', async (_case, store, note, reacts) => {
-    setContext({ comment: { id: 55, body: '/manki dismiss null-check', user: { type: 'User' }, author_association: 'COLLABORATOR' }, sender: { login: 'writer' } });
-    jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([POSTED_FINDING]);
-    const octokit = createMockOctokit();
-    const command = parseCommand('/manki dismiss null-check');
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 55, command, store);
-    expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenCalledWith(expect.objectContaining({
-      pull_number: 1, comment_id: 55, body: expect.stringContaining(note),
-    }));
-    expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
-    expect(jest.mocked(ghUtils.reactToReviewComment).mock.calls).toEqual(reacts ? [[octokit, 'test-owner', 'test-repo', 55, '+1']] : []);
-  });
-
-  it('answers a dismiss that names no finding outside a Manki thread with its usage', async () => {
+  it('answers a dismiss outside a Manki thread with its usage, also one that names a finding', async () => {
+    const outside = /^Nothing was dismissed, since this is not the thread of a Manki finding\.\n\nUsage:/;
     setContext({ comment: { id: 64, body: '@manki dismiss', user: { type: 'User' }, in_reply_to_id: 99, author_association: 'OWNER' } });
     const octokit = createMockOctokit();
     octokit.rest.pulls.getReviewComment.mockResolvedValue({ data: { body: 'A question from a reviewer', path: 'src/file.ts', line: 10 } });
     await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 64, parseCommand('@manki dismiss'));
     expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenCalledWith(expect.objectContaining({
-      comment_id: 64, body: expect.stringMatching(/^Nothing was dismissed, since no finding was named\.\n\nUsage:/),
+      comment_id: 64, body: expect.stringMatching(outside),
     }));
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
+    expect(ghUtils.reactToReviewComment).not.toHaveBeenCalled();
+
+    // A comment that is no reply names a finding to no avail, since only a reply in the finding's own thread dismisses it.
+    setContext({ comment: { id: 55, body: '/manki dismiss null-check', user: { type: 'User' }, author_association: 'COLLABORATOR' }, sender: { login: 'writer' } });
+    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 55, parseCommand('/manki dismiss null-check'));
+    expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenLastCalledWith(expect.objectContaining({ comment_id: 55, body: expect.stringMatching(outside) }));
+    expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
     expect(ghUtils.reactToReviewComment).not.toHaveBeenCalled();
 
     // A comment that only looks like Manki's finding is no Manki thread either, so no thread is looked up for it.
     jest.mocked(state.fetchBotReviewThreads).mockClear();
     octokit.rest.pulls.getReviewComment.mockResolvedValue({ data: { user: { login: 'mallory' }, body: findingComment('warning'), path: 'src/file.ts', line: 10 } });
     await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 64, parseCommand('@manki dismiss'));
-    expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.stringMatching(/^Nothing was dismissed, since no finding was named\./) }));
+    expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.stringMatching(outside) }));
     expect(state.fetchBotReviewThreads).not.toHaveBeenCalled();
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
-  });
-
-  it('routes remember command and reacts with eyes', async () => {
-    setContext({ comment: { id: 56, body: '@manki remember always validate input before processing data in handlers', user: { type: 'User' }, author_association: 'OWNER' } });
-    const octokit = createMockOctokit();
-    const command = parseCommand('@manki remember always validate input before processing data in handlers');
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 56, command, MEMORY);
-    expect(ghUtils.reactToReviewComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 56, 'eyes');
-    expect(memory.writeLearning).toHaveBeenCalled();
-  });
-
-  it('routes forget command and reacts with eyes', async () => {
-    setContext({ comment: { id: 57, body: '/manki forget null-check', user: { type: 'User' }, author_association: 'COLLABORATOR' } });
-    const octokit = createMockOctokit();
-    const command = parseCommand('/manki forget null-check');
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 57, command, MEMORY);
-    expect(ghUtils.reactToReviewComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 57, 'eyes');
   });
 
   it('routes help command and reacts with +1', async () => {
@@ -2977,7 +2658,7 @@ describe('handleReviewCommentCommand', () => {
       { id: 'PRRT_this', rootCommentId: 99, isResolved: false, isBlocking: kind !== 'warning', ...(kind === 'security' && { isSecurity: true }), findingTitle: 'Token', fixClaim: { pr: 7, status: 'confirmed' } },
     ]);
 
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 62, parseCommand('@manki dismiss'), undefined, 'maintain');
+    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 62, parseCommand('@manki dismiss'), 'maintain');
 
     const guardedByAuthor = kind !== 'warning' && sender === 'pr-author';
     // The lookup gets the level of the base branch's config, and only the PR author's own dismissal of a guarded thread needs it.
@@ -3012,7 +2693,7 @@ describe('handleReviewCommentCommand', () => {
       jest.mocked(state.warningHoldNote).mockClear().mockResolvedValueOnce(note);
       jest.mocked(state.resolveReviewThread).mockClear();
       jest.mocked(ghUtils.reactToReviewComment).mockClear();
-      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 62, parseCommand('@manki dismiss'), undefined, 'maintain');
+      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 62, parseCommand('@manki dismiss'), 'maintain');
       expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual([[octokit, 'PRRT_this', 'WONT_FIX']]);
       expect(jest.mocked(state.warningHoldNote).mock.calls).toEqual([[octokit, TEST_BOT, 'test-owner', 'test-repo', resolved, 'maintain']]);
       expect(jest.mocked(ghUtils.reactToReviewComment).mock.calls).toEqual([[octokit, 'test-owner', 'test-repo', 62, '+1']]);
@@ -3053,7 +2734,7 @@ describe('handleReviewCommentCommand', () => {
     ]);
     jest.mocked(state.reopenThread).mockClear().mockResolvedValue(result !== 'failed');
 
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 64, parseCommand('@manki dismiss'), undefined, 'maintain');
+    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 64, parseCommand('@manki dismiss'), 'maintain');
 
     expect(jest.mocked(state.reopenThread).mock.calls).toEqual(result === 'cleared' || result === 'failed' ? [[octokit, 'PRRT_this']] : []);
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual(result === 'cleared' ? [[octokit, 'PRRT_this', 'WONT_FIX']] : []);
@@ -3083,7 +2764,7 @@ describe('handleReviewCommentCommand', () => {
     jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([thread]);
     jest.mocked(state.announceSecurityOverrides).mockResolvedValueOnce([]);
 
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('@manki dismiss'), undefined, 'maintain');
+    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('@manki dismiss'), 'maintain');
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
     expect(octokit.rest.pulls.createReplyForReviewComment).toHaveBeenCalledWith(expect.objectContaining({
       comment_id: 63, body: 'Could not resolve this thread. The run log has the reason.\n\n<!-- manki -->',
@@ -3092,7 +2773,7 @@ describe('handleReviewCommentCommand', () => {
     // A thread that already carries the recorded override, say after someone reopened it, gets no second reply.
     jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([{ ...thread, recordedOverride: { login: 'pr-author', via: 'dismiss' } }]);
     jest.mocked(state.announceSecurityOverrides).mockClear();
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('@manki dismiss'), undefined, 'maintain');
+    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('@manki dismiss'), 'maintain');
     expect(state.announceSecurityOverrides).not.toHaveBeenCalled();
     expect(state.resolveReviewThread).toHaveBeenCalledWith(octokit, 'PRRT_this', 'WONT_FIX');
 
@@ -3117,7 +2798,7 @@ describe('handleReviewCommentCommand', () => {
       jest.mocked(state.recordDismissal).mockReset().mockResolvedValue(posted);
       jest.mocked(state.resolveReviewThread).mockClear();
       jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mockClear();
-      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('@manki dismiss'), undefined, 'maintain');
+      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 63, parseCommand('@manki dismiss'), 'maintain');
       expect([why, jest.mocked(state.recordDismissal).mock.calls.length, jest.mocked(state.resolveReviewThread).mock.calls.length > 0]).toEqual([why, records, resolves]);
       expect([why, jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.map((c: unknown[]) => (c[0] as { body: string }).body)])
         .toEqual([why, resolves ? [] : ['Could not resolve this thread. The run log has the reason.\n\n<!-- manki -->']]);
@@ -3136,10 +2817,9 @@ describe('handleReviewCommentCommand', () => {
     octokit.rest.pulls.getReviewComment.mockResolvedValue({ data: { original_commit_id: POSTED_ON, user: MANKI_USER, body: findingComment('warning'), path: 'src/file.ts', line: 10 } });
     jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([{ id: 'PRRT_this', rootCommentId: 99, isResolved: false, isBlocking: false, findingTitle: 'Token' }]);
 
-    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 65, parseCommand(body), MEMORY);
+    await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 65, parseCommand(body));
 
     expect(state.resolveReviewThread).toHaveBeenCalledWith(octokit, 'PRRT_this', 'WONT_FIX');
-    expect(memory.writeSuppression).not.toHaveBeenCalled();
     expect(octokit.rest.pulls.createReplyForReviewComment).not.toHaveBeenCalled();
     expect(ghUtils.reactToReviewComment).toHaveBeenCalledWith(octokit, 'test-owner', 'test-repo', 65, '+1');
   });
@@ -3166,26 +2846,16 @@ describe('handleBoxCommand', () => {
     // Check approval runs the approval check of `/manki check` and answers as it does.
     const checked = createMockOctokit();
     jest.mocked(state.approveOrSayWhy).mockClear().mockResolvedValueOnce({ approved: false, why: async () => 'A thread blocks.' });
-    expect(await handleBoxCommand(checked, TEST_BOT, 'test-owner', 'test-repo', 1, 'check', undefined, { config, configHeld: false })).toBe(writer);
+    expect(await handleBoxCommand(checked, TEST_BOT, 'test-owner', 'test-repo', 1, 'check', { config, configHeld: false })).toBe(writer);
     expect(jest.mocked(state.approveOrSayWhy).mock.calls).toEqual(writer ? [[checked, TEST_BOT, 'test-owner', 'test-repo', 1, config]] : []);
     expect(comments(checked)).toEqual([writer ? 'A thread blocks.\n\n<!-- manki -->' : 'Only repo collaborators can trigger auto-approve.\n\n<!-- manki -->']);
-
-    // Forget this learning removes the learning its box names, as `/manki forget <id>` does.
-    const forgot = createMockOctokit();
-    (memory.removeLearning as jest.Mock).mockClear().mockResolvedValueOnce({ removed: { content: 'old learning' }, remaining: 2 });
-    expect(await handleBoxCommand(forgot, TEST_BOT, 'test-owner', 'test-repo', 1, 'forget', 'learn-1700000000000', { memory: MEMORY, config, configHeld: false })).toBe(writer);
-    expect((memory.removeLearning as jest.Mock).mock.calls).toEqual(writer ? [[MEMORY, 'learn-1700000000000']] : []);
-    expect(comments(forgot)).toEqual([writer ? 'Removed learning: `old learning` (2 remaining)\n\n<!-- manki -->' : 'Only repo collaborators can change review memory.\n\n<!-- manki -->']);
-    // A learning that is gone already, say after a second tick, is no removal.
-    (memory.removeLearning as jest.Mock).mockResolvedValueOnce({ removed: null, remaining: 2 });
-    expect(await handleBoxCommand(forgot, TEST_BOT, 'test-owner', 'test-repo', 1, 'forget', 'learn-1700000000000', { memory: MEMORY, config, configHeld: false })).toBe(false);
 
     // Dismiss this finding resolves the thread its comment starts, as a dismiss reply in that thread does.
     const dismissed = createMockOctokit();
     dismissed.rest.pulls.getReviewComment.mockResolvedValue({ data: { original_commit_id: POSTED_ON, user: MANKI_USER, body: findingComment('warning'), path: 'src/file.ts', line: 10 } });
     jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([{ id: 'PRRT_this', rootCommentId: 99, isResolved: false, isBlocking: false, findingTitle: 'Token' }]);
     jest.mocked(state.resolveReviewThread).mockClear();
-    expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', undefined, { config, configHeld: false, commentId: 99 })).toBe(writer);
+    expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', { config, configHeld: false, commentId: 99 })).toBe(writer);
     expect(jest.mocked(dismissed.rest.pulls.getReviewComment).mock.calls[0]?.[0]).toEqual({ owner: 'test-owner', repo: 'test-repo', comment_id: 99 });
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual(writer ? [[dismissed, 'PRRT_this', 'WONT_FIX']] : []);
     // The note that records the dismissal is the only one. A refused dismissal says why instead.
@@ -3201,14 +2871,14 @@ describe('handleBoxCommand', () => {
         jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([{ id: 'PRRT_this', rootCommentId: 99, isResolved: false, isBlocking: false, findingTitle: 'Token', ...raised }]);
         dismissed.rest.pulls.createReplyForReviewComment.mockClear();
         jest.mocked(state.recordDismissal).mockClear();
-        expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', undefined, { config, configHeld: false, commentId: 99 })).toBe(true);
+        expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', { config, configHeld: false, commentId: 99 })).toBe(true);
         expect([raised, records(), dismissed.rest.pulls.createReplyForReviewComment.mock.calls.length]).toEqual([raised, [['PRRT_this', 'writer', undefined]], 0]);
       }
     }
     // A thread someone resolved already is left as it is, so the dismiss did nothing.
     jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([{ id: 'PRRT_this', rootCommentId: 99, isResolved: true, resolvedByLogin: 'writer', isBlocking: false, findingTitle: 'Token' }]);
     jest.mocked(state.resolveReviewThread).mockClear();
-    expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', undefined, { config, configHeld: false, commentId: 99 })).toBe(false);
+    expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', { config, configHeld: false, commentId: 99 })).toBe(false);
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
   });
 });

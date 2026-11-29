@@ -4283,12 +4283,12 @@ describe('buildDashboard', () => {
     const data: DashboardData = {
       phase: 'complete', lineCount: 400, agentCount: 3,
       rawFindingCount: 16, graded: { kept: 13, dropped: 3, merged: 0, durationMs: 0 }, postedSeverities: {},
-      recordOnly: { memory_suppression: 2, no_trigger: 1, unsettled_check: 1, no_proof: 1 }, unsettledLeadCount: 1, testNitSuppressedCount: 7,
+      recordOnly: { static_signal_match: 2, no_trigger: 1, unsettled_check: 1, no_proof: 1 }, unsettledLeadCount: 1, testNitSuppressedCount: 7,
     };
     // Reasons with one name are counted together, in a fixed order.
     expect(buildDashboard(data)).toContain([
       '**Posted:** 0 findings',
-      `${INDENT}not posted: 2 suppressed by memory · 1 no realistic trigger · 2 no proof`,
+      `${INDENT}not posted: 2 reported by a CI tool · 1 no realistic trigger · 2 no proof`,
       `${INDENT}not finished checking: 1 possible problem`,
       `${INDENT}left out: 7 suggestions on test files, which Manki posts only in the first round`,
     ].join('\n'));

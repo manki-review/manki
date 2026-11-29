@@ -18,7 +18,7 @@ import { addCodeContext, changeDigest, hideSeenNotes, onlyCommitChanging, parseP
 import { handleBoxCommand, handleReviewCommentReply, handleReviewCommentCommand, handlePRComment, isReviewRequest, isBotMentionNonReview, hasBotMention, mentionsMankiUser, parseCommand, isLLMAccessAllowed } from './interaction';
 import { isEmptyInterRoundDiff } from './judge';
 import { isParsedLockfile, LockfileDiff, lockfilesLast, readLockfileChanges, withLockfiles } from './lockfile';
-import { loadMemory, MemoryRefusedError, MemorySkip, openMemoryStore, RepoMemory } from './memory';
+import { MemoryRefusedError, MemorySkip, openMemoryStore } from './memory';
 import { MCP_SERVER_COMMAND, runMcpServer } from './mcp-server';
 import { findRelatedWork } from './related-work';
 import { currentFindingLine, fetchRecapState, FOUND_AGAIN_MARKER, isGuarded, parseContextBlocks, PreviousFinding, pushTouchesThread, RAISED_MARKER, RecapState, replyClassOf, replyShownToJudge, securityOverridesIn } from './recap';
@@ -745,7 +745,7 @@ async function handleMergedPullRequest(): Promise<void> {
 }
 
 /** The answer to a review command on a merged or closed PR. Its Review again box, labelled Review anyway, reviews it once. */
-const REVIEW_PR_CLOSED = `Nothing was reviewed, since this pull request is merged or closed.\n\n${messageBox('again', undefined, 'Review anyway')}`;
+const REVIEW_PR_CLOSED = `Nothing was reviewed, since this pull request is merged or closed.\n\n${messageBox('again', 'Review anyway')}`;
 
 /**
  * Reviews the PR a comment is on, for a review command or, with `settingsTick`, a box ticked in the settings block or
@@ -777,7 +777,7 @@ async function handleCommentTrigger(settingsTick = false, message?: TickedMessag
   }
   const settings = await loadSettings(owner, repo, prNumber);
   const { forced, fullReview, deeper } = reviewModes(settings);
-  if (message) await settleTickedBox(octokit, owner, repo, prNumber, message, 'again', undefined, forced ? payload.sender?.login : undefined);
+  if (message) await settleTickedBox(octokit, owner, repo, prNumber, message, 'again', forced ? payload.sender?.login : undefined);
   if (settingsTick && !forced) {
     core.info('The settings box tick queued no review for this run, nothing to do');
     return;
@@ -1221,29 +1221,29 @@ async function postUnreviewedRound(
   return { conclusion: 'action_required', title: 'Not reviewed', summary };
 }
 
+/** Reads the repo's fix-rate history from its memory, with how the read went. */
 async function loadRunMemory(
   octokit: Octokit, config: ReviewConfig, owner: string, repo: string, prNumber: number,
-): Promise<{ memory: RepoMemory | null; memoryLoadStatus: MemoryLoadStatus; memoryLoadError?: string; memorySkip?: MemorySkip; fixRates?: FixRateHistory }> {
+): Promise<{ memoryLoadStatus: MemoryLoadStatus; memoryLoadError?: string; memorySkip?: MemorySkip; fixRates?: FixRateHistory }> {
   if (!config.memory?.enabled) {
-    return { memory: null, memoryLoadStatus: 'disabled' };
+    return { memoryLoadStatus: 'disabled' };
   }
   const { store, skip } = await openMemoryStore(octokit, config.memory, owner, repo, prNumber);
   if (!store) {
-    return { memory: null, memoryLoadStatus: 'skipped', memorySkip: skip };
+    return { memoryLoadStatus: 'skipped', memorySkip: skip };
   }
   try {
-    const [memory, fixRates] = await Promise.all([loadMemory(store), readFixRateHistory(store)]);
-    core.info(`Loaded memory: ${memory.learnings.length} learnings, ${memory.suppressions.length} suppressions`);
-    return { memory, memoryLoadStatus: 'loaded', ...(fixRates && { fixRates }) };
+    const fixRates = await readFixRateHistory(store);
+    return { memoryLoadStatus: 'loaded', ...(fixRates && { fixRates }) };
   } catch (error) {
     if (error instanceof MemoryRefusedError) {
       core.warning(`Memory is skipped: ${error.skip.message}`);
-      return { memory: null, memoryLoadStatus: 'skipped', memorySkip: error.skip };
+      return { memoryLoadStatus: 'skipped', memorySkip: error.skip };
     }
     const message = error instanceof Error ? error.message : String(error);
     const sanitized = sanitizeTokens(message);
     core.warning(`Failed to load review memory: ${sanitized}`);
-    return { memory: null, memoryLoadStatus: 'failed', memoryLoadError: sanitized.length > 300 ? sanitized.slice(0, 300) + '...' : sanitized };
+    return { memoryLoadStatus: 'failed', memoryLoadError: sanitized.length > 300 ? sanitized.slice(0, 300) + '...' : sanitized };
   }
 }
 
@@ -2171,7 +2171,6 @@ async function completeProgressComment(run: ReviewRun, stage: ReviewStageResult,
   const unpostedReasons = new Map<string, UnpostedReason | undefined>([
     ...(result.unposted ?? []).map(f => [findingKey(f), f.unpostedReason] as const),
     ...(result.unpostedPreExisting ?? []).map(f => [findingKey(f), 'pre_existing'] as const),
-    ...(result.memorySuppressed ?? []).map(f => [findingKey(f), 'memory_suppression'] as const),
     ...(result.staticSignalMatches ?? []).map(m => [findingKey({ ...m, title: m.droppedTitle }), 'static_signal_match'] as const),
   ]);
   const judgeDecisions = allJudgedForDashboard.map(f => {
@@ -2443,7 +2442,7 @@ async function runFullReview(
     await warmUpClients(clients);
 
     const repoContext = await fetchRepoContext(target.octokit, target.owner, target.repo, target.baseRef, diff.files.map(f => f.path), config.closed_paths);
-    const { memory, memoryLoadStatus, memoryLoadError, memorySkip, fixRates } = await loadRunMemory(octokit, config, owner, repo, prNumber);
+    const { memoryLoadStatus, memoryLoadError, memorySkip, fixRates } = await loadRunMemory(octokit, config, owner, repo, prNumber);
 
     const priorRoundCount = recap.priorRounds.length;
     const maxAutoRounds = config.max_auto_rounds ?? 0;
@@ -2483,7 +2482,6 @@ async function runFullReview(
       rawDiff,
       repoContext: repoContext.text,
       instructionFiles: repoContext.files,
-      memory,
       fileContents,
       leftOutFiles,
       prContext: prContext && staticSignals.length > 0 ? { ...prContext, staticSignals } : prContext,
@@ -2691,9 +2689,7 @@ async function handleInteraction(): Promise<void> {
   if (!built) return;
   const { client } = built;
 
-  const { store: memory } = await openMemoryStore(octokit, config.memory, owner, repo, prNumber);
-
-  await handlePRComment(octokit, bot, client, owner, repo, prNumber, memory, config, held, closedUnknown);
+  await handlePRComment(octokit, bot, client, owner, repo, prNumber, config, held, closedUnknown);
 }
 
 async function handleIssueInteraction(): Promise<void> {
@@ -2710,9 +2706,7 @@ async function handleIssueInteraction(): Promise<void> {
   const { octokit, bot } = await getAuth();
   const { config, held } = await loadEventConfig(octokit, owner, repo, eventBranch(payload.repository?.default_branch, 'default branch'));
 
-  const { store: memory } = await openMemoryStore(octokit, config.memory, owner, repo, issueNumber);
-
-  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, memory, config, held);
+  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, config, held);
 }
 
 /** Runs both tick handlers of an edited review or review comment, so one failing does not skip the other. The first error is rethrown. */
@@ -2758,7 +2752,7 @@ async function handleBoxTick(): Promise<void> {
   if (!object?.id || !prNumber) return;
   const message: TickedMessage = { kind: eventName === 'issue_comment' ? 'comment' : eventName === 'pull_request_review' ? 'review' : 'review_comment', id: object.id };
   const ticked = tickedMessageBoxes(object.body ?? '');
-  const commands = ticked.flatMap(({ box, id }) => (box === 'again' ? [] : [{ box, id }]));
+  const commands = ticked.flatMap(({ box }) => (box === 'again' ? [] : [{ box }]));
   const again = ticked.some(({ box }) => box === 'again');
   const { owner, repo } = github.context.repo;
   // A Review again run that fails, before or after it settles its box, leaves no ticked box behind.
@@ -2766,7 +2760,7 @@ async function handleBoxTick(): Promise<void> {
     try {
       await handleCommentTrigger(true, message);
     } catch (error) {
-      await getAuth().then(({ octokit }) => settleTickedBox(octokit, owner, repo, prNumber, message, 'again', undefined, undefined), () => undefined);
+      await getAuth().then(({ octokit }) => settleTickedBox(octokit, owner, repo, prNumber, message, 'again', undefined), () => undefined);
       throw error;
     }
   };
@@ -2778,18 +2772,17 @@ async function handleBoxTick(): Promise<void> {
   const settled = new Set<(typeof commands)[number]>();
   const settle = async (command: (typeof commands)[number], editor?: string): Promise<void> => {
     settled.add(command);
-    await settleTickedBox(octokit, owner, repo, prNumber, message, command.box, command.id, editor);
+    await settleTickedBox(octokit, owner, repo, prNumber, message, command.box, editor);
   };
   try {
     if (again) await triggerAgain();
     const baseRef: unknown = payload.pull_request?.base?.ref ?? (await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber })).data.base.ref;
     const { config, held } = await loadEventConfig(octokit, owner, repo, eventBranch(baseRef, 'base branch'));
-    const memory = commands.some(({ box }) => box === 'forget') ? (await openMemoryStore(octokit, config.memory, owner, repo, prNumber)).store : undefined;
     const commentId = message.kind === 'review_comment' ? message.id : undefined;
     for (const command of commands) {
       let done = false;
       try {
-        done = await handleBoxCommand(octokit, bot, owner, repo, prNumber, command.box, command.id, { memory, config, configHeld: held, commentId });
+        done = await handleBoxCommand(octokit, bot, owner, repo, prNumber, command.box, { config, configHeld: held, commentId });
       } finally {
         await settle(command, done ? payload.sender?.login : undefined);
       }
@@ -2842,12 +2835,11 @@ async function handleReviewCommentInteraction(): Promise<void> {
   const { client } = built;
 
   const prNumber: number | undefined = payload.pull_request?.number;
-  const memory = prNumber ? (await openMemoryStore(octokit, config.memory, owner, repo, prNumber)).store : undefined;
 
   const command = parseCommand(body);
   if (command.type !== 'generic') {
     if (prNumber) {
-      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, memory, config.author_clear_role);
+      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, config.author_clear_role);
     } else {
       core.warning('Cannot handle command — pull request number not available');
     }
@@ -2870,7 +2862,7 @@ async function handleReviewCommentInteraction(): Promise<void> {
       }
       return fetchToolWorkspace({ octokit, owner, repo, commitSha: commit, baseRef }, [client], config.exclude_paths, closedPaths);
     };
-    await handleReviewCommentReply(octokit, bot, client, owner, repo, prNumber, memory, loadWorkspace, config, closedUnknown);
+    await handleReviewCommentReply(octokit, bot, client, owner, repo, prNumber, loadWorkspace, config, closedUnknown);
   }
 
   // Check if all review threads are now resolved (e.g. the reply resolved the last conversation)

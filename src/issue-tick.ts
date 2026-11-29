@@ -239,26 +239,26 @@ export interface TickedMessage {
 }
 
 /**
- * Saves `message` as it is now, so a tick made meanwhile stays, with the ticked `box` of `id` replaced: by a line that
+ * Saves `message` as it is now, so a tick made meanwhile stays, with the ticked `box` replaced: by a line that
  * names who asked for it once `editor` started its action, or else by the unticked box again. Both keep the box's own
  * label. A failure is logged.
  */
 export async function settleTickedBox(
-  octokit: Octokit, owner: string, repo: string, prNumber: number, message: TickedMessage, box: MessageBox, id: string | undefined, editor: string | undefined,
+  octokit: Octokit, owner: string, repo: string, prNumber: number, message: TickedMessage, box: MessageBox, editor: string | undefined,
 ): Promise<void> {
-  const text = (label: string): string => (editor ? `${label} requested by \`@${editor}\`` : messageBoxLine(box, id, label));
+  const text = (label: string): string => (editor ? `${label} requested by \`@${editor}\`` : messageBoxLine(box, label));
   try {
     if (message.kind === 'comment') {
       const { data } = await octokit.rest.issues.getComment({ owner, repo, comment_id: message.id });
-      const body = replaceMessageBox(data.body ?? '', box, id, text);
+      const body = replaceMessageBox(data.body ?? '', box, text);
       if (body !== data.body) await octokit.rest.issues.updateComment({ owner, repo, comment_id: message.id, body });
     } else if (message.kind === 'review') {
       const { data } = await octokit.rest.pulls.getReview({ owner, repo, pull_number: prNumber, review_id: message.id });
-      const body = replaceMessageBox(data.body, box, id, text);
+      const body = replaceMessageBox(data.body, box, text);
       if (body !== data.body) await octokit.rest.pulls.updateReview({ owner, repo, pull_number: prNumber, review_id: message.id, body });
     } else {
       const { data } = await octokit.rest.pulls.getReviewComment({ owner, repo, comment_id: message.id });
-      const body = replaceMessageBox(data.body, box, id, text);
+      const body = replaceMessageBox(data.body, box, text);
       if (body !== data.body) await octokit.rest.pulls.updateReviewComment({ owner, repo, comment_id: message.id, body });
     }
   } catch (error) {

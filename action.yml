@@ -32,7 +32,7 @@ inputs:
     required: false
     default: '${{ github.token }}'
   memory_repo_token:
-    description: 'GitHub token with write access to your own review memory repository in `memory.repo` (learnings, suppressions, fix-rate metrics). The central memory needs no token, and without `memory.repo` this input is unused'
+    description: 'GitHub token with write access to your own review memory repository in `memory.repo` (fix-rate metrics). The central memory needs no token, and without `memory.repo` this input is unused'
     required: false
   github_app_id:
     description: 'GitHub App ID for custom bot identity (reviews show as the app name)'

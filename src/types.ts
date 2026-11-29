@@ -492,8 +492,6 @@ export interface Finding {
   importance?: Importance;
   /** The line of an origin answer's `fixedElsewhere`, on a pre-existing finding posted as a note because the PR fixes the same failure there. */
   fixedElsewhere?: string;
-  /** The id of the memory suppression that hid the finding. */
-  suppressedBy?: string;
   /** Why the review leaves the finding out. Only the round record keeps such a finding. */
   unpostedReason?: UnpostedReason;
   /** Set on a warning the refuter could have checked, had `MAX_DOUBT_CHECKS` other warnings not taken the round's checks. */
@@ -1476,7 +1474,6 @@ export const UNPOSTED_REASONS = {
   note_cap: 'over the `review.notes` limit',
   caught_by_test: 'an existing test already fails when the change it names is reverted',
   pre_existing: 'on code this PR did not change',
-  memory_suppression: 'hidden by a memory suppression',
   static_signal_match: 'a CI tool reports the same line',
   no_trigger: 'it names no trigger that happens in realistic use',
   rare_trigger: 'its trigger is rated below `review.min_warning_trigger`',
@@ -1702,11 +1699,6 @@ export interface ReviewResult {
   llmDedupCount?: number;
   /** Per-drop cross-round dedup attribution: both `deduplicateFindings` (static) and `llmDeduplicateFindings` (llm) entries, in the order they were dropped. */
   duplicateMatches?: RoundDedupDuplicateMatch[];
-  suppressionCount?: number;
-  /** The findings memory suppressions hid, each with `suppressedBy`. */
-  memorySuppressed?: Finding[];
-  /** The learnings and suppressions loaded from memory for the round. */
-  memoryLoaded?: { learnings: number; suppressions: number };
   /** Pre-existing findings not worth posting, such as notes. Only the round record keeps them. */
   unpostedPreExisting?: Finding[];
   /** The findings the review leaves out, each with `unpostedReason`. Only the round record keeps them. */
@@ -3219,31 +3211,17 @@ export type MemoryLoadStatus = 'loaded' | 'disabled' | 'skipped' | 'failed';
 export type MemorySkipReason = 'private_repo' | 'no_token' | 'memory_repo_unreadable' | 'memory_repo_public' | 'memory_repo_other_owner' | 'refused';
 
 export interface RoundMemory {
-  suppressionsApplied?: number;
-  /** The learnings and suppressions loaded for the round. */
-  loaded?: { learnings: number; suppressions: number };
-  /** Each finding a memory suppression hid, with the suppression's id. */
-  suppressed?: RoundSuppressedFinding[];
   /**
    * Outcome of the memory-load step. `disabled` when `config.memory.enabled`
    * is false, `skipped` with `skipReason` when the run may not use memory,
    * `failed` when the load attempt threw, `loaded` on success. Optional so
-   * legacy context blocks parse cleanly; absence is treated as `loaded` when
-   * `suppressionsApplied` is present.
+   * legacy context blocks parse cleanly.
    */
   loadStatus?: MemoryLoadStatus;
   /** Set when `loadStatus === 'skipped'`. */
   skipReason?: MemorySkipReason;
   /** Truncated error message recorded when `loadStatus === 'failed'`. */
   loadError?: string;
-}
-
-export interface RoundSuppressedFinding {
-  title: string;
-  file: string;
-  line: number;
-  severity: FindingSeverity;
-  suppressionId: string;
 }
 
 /**

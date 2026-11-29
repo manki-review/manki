@@ -47,7 +47,7 @@ function mockOctokit() {
 }
 
 function mockMemoryStore() {
-  return { name: 'owner/review-memory', load: jest.fn(), read: jest.fn(), write: jest.fn(), append: jest.fn().mockResolvedValue(undefined) } satisfies MemoryStore;
+  return { name: 'owner/review-memory', read: jest.fn(), append: jest.fn().mockResolvedValue(undefined) } satisfies MemoryStore;
 }
 
 const PR = { number: 42, headSha: 'head', mergedSha: 'merged', authorLogin: 'author', clearRole: 'maintain' as const };
@@ -238,7 +238,7 @@ describe('fix-rate calibration', () => {
     expect(finderModel(name)).toBe(model);
   });
 
-  it('reads the newest 500 lines of the history, and nothing when the file is missing or the read fails', async () => {
+  it('reads the newest 500 lines of the history, nothing when the file is missing, and throws when the read fails', async () => {
     const store = mockMemoryStore();
     const lines = Array.from({ length: 501 }, (_, i) => JSON.stringify({ pr: i, counts: [row('note', 'Claude Opus 5.5 · high', 1, i === 0 ? 0 : 1)] }));
     store.read.mockResolvedValueOnce({ sha: 's', text: `${lines.join('\n')}\n` });
@@ -248,7 +248,6 @@ describe('fix-rate calibration', () => {
     store.read.mockResolvedValueOnce({ text: null });
     expect(await readFixRateHistory(store)).toBeUndefined();
     store.read.mockRejectedValueOnce(new Error('the token service answered 502 to `/memory/read`'));
-    expect(await readFixRateHistory(store)).toBeUndefined();
-    expect(core.info).toHaveBeenCalledWith(expect.stringContaining('Failed to read the fix-rate history from owner/review-memory'));
+    await expect(readFixRateHistory(store)).rejects.toThrow('the token service answered 502');
   });
 });

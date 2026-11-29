@@ -432,13 +432,6 @@ export function buildRoundContext(input: RoundRecordInput, result: ReviewResult,
       ...(result.dedupDurationMs != null && { durationMs: result.dedupDurationMs }),
     },
     memory: {
-      ...(result.suppressionCount != null && result.suppressionCount > 0 && { suppressionsApplied: result.suppressionCount }),
-      ...(result.memoryLoaded && { loaded: result.memoryLoaded }),
-      ...(result.memorySuppressed && result.memorySuppressed.length > 0 && {
-        suppressed: result.memorySuppressed.map(f => ({
-          title: f.title.slice(0, 200), file: f.file, line: f.line, severity: f.severity, suppressionId: f.suppressedBy ?? 'unknown',
-        })),
-      }),
       loadStatus: memoryLoadStatus,
       ...(memorySkip && { skipReason: memorySkip.reason }),
       ...(memoryLoadError && { loadError: memoryLoadError }),

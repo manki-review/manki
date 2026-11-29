@@ -225,8 +225,8 @@
 # turns it back on for 3 rounds. 0 turns the cap off.
 # max_auto_rounds: 10
 
-# Review memory: stores learnings and suppressions to improve reviews over time.
-# With memory on, a merge also counts per severity and finder how many posted
+# Review memory: keeps the repo's fix-rate history.
+# With memory on, a merge counts per severity and finder how many posted
 # findings were fixed, dismissed or left untouched. The count goes to the job
 # summary and to `metrics/fix-rate.jsonl` in the repo's memory.
 # Without `repo`, a public repo's memory lives in the central memory repository

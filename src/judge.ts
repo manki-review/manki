@@ -4,16 +4,7 @@ import { extractCurrentCodeWindow, holdsLines } from './code-window';
 import { readFileInRoot } from './mcp-server';
 import { LLMClient, LLMResponse, NotStartedError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './providers';
 import { extractJSON } from './json';
-import {
-  applySuppressions,
-  filterLearningsForFinding,
-  filterSuppressionsForFinding,
-  sanitizeForPromptEmbed,
-  sanitizeMemoryField,
-  Learning,
-  Suppression,
-  RepoMemory,
-} from './memory';
+import { sanitizeForPromptEmbed } from './memory';
 import { addedLines, DiffSection, isLineInDiff, isSectionOf, newLineNumbers, orderDiffSections, parsePRDiff, rebuildRawDiff, shortenLongLines, UNTRUSTED_DIFF_NOTE } from './diff';
 import { formatLockfileChanges, isLockfileAlert, LockfileDiff } from './lockfile';
 import { dynamicFence, fenceText, LinkedIssue, titleToSlug } from './github';
@@ -251,7 +242,6 @@ export interface JudgeInput {
   /** Files the PR changes that `exclude_paths` left out of `diff`. A round with a rule finding names them to the judge. */
   excludedPaths?: readonly string[];
   rawDiff: string;
-  memory?: RepoMemory;
   repoContext: string;
   prContext?: PrContext;
   linkedIssues?: LinkedIssue[];
@@ -629,7 +619,6 @@ For each finding, evaluate:
 
 ## Guidelines
 
-- Use the project's review memory to recognise intended patterns and known false positives. Memory is the maintainers' recorded decision, not a claim to check, but it never moves a grade past what the severity table gives.
 - The **Repository Context** section of the user message, when present, holds the repository's instruction files read from the base branch. A rule there is the maintainers' rule, not a claim to check. A finding that says the change breaks one is checked against that rule's text and the code, and when both bear it out the claim is confirmed. Grade it by the severity table like any finding: a convention on naming, imports, comments or formatting is the \`style\` or \`improvement\` row.
 - Use \`ignore\` for false positives, intentional patterns and the cases the rules above drop. Never use it just to reduce the finding count. A finding is no false positive because the author says so, by The author's word never clears a finding.
 - If a reviewer flags a matter of preference, mark it \`ignore\`.
@@ -874,7 +863,6 @@ function priorDoubts(f: FindingFingerprintEntry): Array<{ premise: string; decid
 export function buildJudgeUserMessage(
   findings: Finding[],
   codeContextMap: Map<string, string>,
-  memoryContext: string,
   prContext?: PrContext,
   linkedIssues?: LinkedIssue[],
   changedFiles?: DiffFile[],
@@ -1172,10 +1160,6 @@ export function buildJudgeUserMessage(
     parts.push(`## Repository Context\n\n${repoContext}\n`);
   }
 
-  if (memoryContext) {
-    parts.push(`## Project Memory\n\n${memoryContext}`);
-  }
-
   return parts.join('\n');
 }
 
@@ -1310,65 +1294,6 @@ function extractHunkContext(diffFile: DiffFile, line: number): string {
   }
 
   return contextLines.join('\n');
-}
-
-export function filterMemoryForFindings(
-  findings: Finding[],
-  memory: RepoMemory,
-): string {
-  const relevantLearnings = filterLearningsForFindings(memory.learnings, findings);
-  const relevantSuppressions = filterSuppressionsForFindings(memory.suppressions, findings);
-
-  if (relevantLearnings.length === 0 && relevantSuppressions.length === 0) {
-    return '';
-  }
-
-  const parts: string[] = [];
-
-  if (relevantLearnings.length > 0) {
-    parts.push('### Relevant Learnings\n');
-    for (const l of relevantLearnings) {
-      parts.push(`- ${sanitizeMemoryField(l.content)}`);
-    }
-  }
-
-  if (relevantSuppressions.length > 0) {
-    parts.push('\n### Relevant Suppressions\n');
-    for (const s of relevantSuppressions) {
-      const scope = s.file_glob ? ` (files: ${s.file_glob})` : '';
-      parts.push(`- "${sanitizeMemoryField(s.pattern)}"${scope}: ${sanitizeMemoryField(s.reason)}`);
-    }
-  }
-
-  return parts.join('\n');
-}
-
-function filterLearningsForFindings(learnings: Learning[], findings: Finding[]): Learning[] {
-  const seen = new Set<string>();
-  const result: Learning[] = [];
-  for (const f of findings) {
-    for (const l of filterLearningsForFinding(learnings, f)) {
-      if (!seen.has(l.id)) {
-        seen.add(l.id);
-        result.push(l);
-      }
-    }
-  }
-  return result;
-}
-
-function filterSuppressionsForFindings(suppressions: Suppression[], findings: Finding[]): Suppression[] {
-  const seen = new Set<string>();
-  const result: Suppression[] = [];
-  for (const f of findings) {
-    for (const s of filterSuppressionsForFinding(suppressions, f)) {
-      if (!seen.has(s.id)) {
-        seen.add(s.id);
-        result.push(s);
-      }
-    }
-  }
-  return result;
 }
 
 /** Returns `value` when it is a key of `allowed`. Any other value is dropped with a warning naming `field`. */
@@ -1612,7 +1537,7 @@ export async function runJudgeAgent(
   inPrSuppressedCount?: number;
   interRoundDiffEmptyOverride?: InterRoundDiffEmptyOverride;
 }> {
-  const { diff, rawDiff, memory, prContext, linkedIssues, agentCount, isFollowUp, openThreads, priorRounds, inPrSuppressions, interRoundDiff, resolvedThreadIds, guardedThreadIds, relatedRepos, refutation, usesOutsideDiff, lockfiles = [], repoContext } = input;
+  const { diff, rawDiff, prContext, linkedIssues, agentCount, isFollowUp, openThreads, priorRounds, inPrSuppressions, interRoundDiff, resolvedThreadIds, guardedThreadIds, relatedRepos, refutation, usesOutsideDiff, lockfiles = [], repoContext } = input;
   const findings = input.findings.map(f => withoutPreExistingOnAddedLine(f, diff));
   const toolSteps = refutation ? input.toolSteps ?? 0 : 0;
   const provenanceMap = input.provenanceMap ?? (rawDiff ? computeProvenanceMap(priorRounds, rawDiff) : []);
@@ -1638,10 +1563,6 @@ export async function runJudgeAgent(
       codeContextMap.set(findingKey(f), ctx);
     }
   }
-
-  const memoryContext = memory
-    ? filterMemoryForFindings(findings, memory)
-    : '';
 
   // A lockfile is listed by name, without a line per hunk, since its package list says what changed.
   const changedFiles = diff.files.map(f => listed.has(f.path) ? { ...f, hunks: [] } : f);
@@ -1670,7 +1591,7 @@ export async function runJudgeAgent(
   const citedFiles = (f: Finding) => citedLocations(f, refutation?.workspace).map(location => location.replace(/:\d+(?:-\d+)?$/, ''));
   const judgedFiles = new Set([...findings.flatMap(f => [f.file, ...citedFiles(f)]), ...(openThreads ?? []).map(t => t.file)]);
   const judgedDiff = rebuildRawDiff({ ...diff, files: diff.files.filter(f => judgedFiles.has(f.path) && !listed.has(f.path)).map(shortenLongLines) });
-  const userMessage = buildJudgeUserMessage(findings, codeContextMap, memoryContext, prContext, linkedIssues, changedFiles, openThreads, priorRounds, interRoundDiff, judgedDiff, findingNotes, usesOutsideDiff, formatLockfileChanges(lockfiles.filter(l => judgedFiles.has(l.path))), repoContext, openThreads ?? input.evaluatedThreads?.openThreads, unshownFiles, carried, !!refutation?.pair, input.settledThreadIds);
+  const userMessage = buildJudgeUserMessage(findings, codeContextMap, prContext, linkedIssues, changedFiles, openThreads, priorRounds, interRoundDiff, judgedDiff, findingNotes, usesOutsideDiff, formatLockfileChanges(lockfiles.filter(l => judgedFiles.has(l.path))), repoContext, openThreads ?? input.evaluatedThreads?.openThreads, unshownFiles, carried, !!refutation?.pair, input.settledThreadIds);
 
   const effort = input.effort ?? 'high';
   const judgeCall = (steps: number, budgetMs = FINDER_TOOLS_TIMEOUT_MS): { systemPrompt: string; budgetMs: number; options: SendMessageOptions } => ({
@@ -1813,9 +1734,9 @@ export async function runJudgeAgent(
   const noTrigger = (finding: Finding): boolean => unpostedForTrigger(finding) && needsProof(finding, config.review?.rules)
     && !finding.threadId && !finding.answeredIn && finding.raisedIn === undefined && !restatesEarlier(earlier, finding);
   // Each step after the refuter that keeps a warning out of the review whatever a check says belongs here: the
-  // suppressions above, which drop it or make it a note, the memory suppressions, `markPreExisting` and `noTrigger`.
+  // suppressions above, which drop it or make it a note, `markPreExisting` and `noTrigger`.
   const unpostedLater = (finding: Finding): boolean => suppress([finding], true).findings[0].severity !== finding.severity
-    || applySuppressions([finding], memory?.suppressions ?? [], true).suppressed.length > 0 || (staysPreExisting(finding) && !postedWhenPreExisting(finding)) || noTrigger(finding);
+    || (staysPreExisting(finding) && !postedWhenPreExisting(finding)) || noTrigger(finding);
   const kept = mapped.filter(f => f.severity !== 'ignore').length;
   input.onGraded?.({ kept, dropped: mapped.length - kept, merged: findings.length - mapped.length });
   // The suppressions hide findings by grade, so the refuter settles each grade first.

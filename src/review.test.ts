@@ -51,7 +51,6 @@ import { baseProofFixture, baseProofWorkspace, expectLinearTime, fingerprintEntr
 import { listUsesOutsideDiff } from './symbol-uses';
 import type { LockfileDiff } from './lockfile';
 import { runJudgeAgent, computeProvenanceMap } from './judge';
-import { applySuppressions } from './memory';
 import { PreviousFinding } from './recap';
 import { buildRoundContext, buildRoundUsage, mergedDuplicateCount, RoundRecordInput } from './round-context';
 import { aggregateFixRates } from './fix-rate';
@@ -1102,10 +1101,10 @@ describe('buildReviewerSystemPrompt', () => {
     expect(prompt).not.toContain('Additional Instructions');
   });
 
-  it('mentions review memory in the rules, and lets no suppression hold back a blocker or a security issue', () => {
+  it('gives the finders no review memory', () => {
     const prompt = buildReviewerSystemPrompt(reviewer, makeConfig());
-    expect(prompt).toContain('When review memory is provided, respect its learnings. Leave out a warning or a note that matches a suppression, but report a blocker or a security issue even when it matches one. Memory is the maintainers\' recorded decision, not a claim to check.');
-    expect(prompt).not.toContain('intentionally suppressed');
+    expect(prompt).not.toContain('review memory');
+    expect(buildReviewerUserMessage('diff', '')).not.toContain('## Review Memory');
   });
 
   it('grades by the definitions and the severity table the judge uses, with no examples of its own', () => {
@@ -1414,33 +1413,13 @@ describe('buildReviewerUserMessage', () => {
     expect(repoIdx).toBeLessThan(diffIdx);
   });
 
-  it('includes memory context when provided', () => {
-    const memoryCtx = '<review-memory>\n## Review Memory — Learnings\nSome learning\n</review-memory>';
-    const message = buildReviewerUserMessage('diff', '', { memoryContext: memoryCtx });
-    expect(message).toContain('## Review Memory');
-    expect(message).toContain(memoryCtx);
-  });
-
-  it('omits memory context when empty', () => {
-    const message = buildReviewerUserMessage('diff', '', { memoryContext: '' });
-    expect(message).not.toContain('## Review Memory');
-  });
-
-  it('omits memory context when undefined', () => {
-    const message = buildReviewerUserMessage('diff', '');
-    expect(message).not.toContain('## Review Memory');
-  });
-
-  it('places memory context after repo context and before file contents', () => {
+  it('places repo context before file contents', () => {
     const fileContents = new Map([['a.ts', 'content']]);
-    const memoryCtx = '<review-memory>learnings</review-memory>';
-    const message = buildReviewerUserMessage('diff', 'repo info', { fileContents, memoryContext: memoryCtx });
+    const message = buildReviewerUserMessage('diff', 'repo info', { fileContents });
     const repoIdx = message.indexOf('## Repository Context');
-    const memIdx = message.indexOf('## Review Memory');
     const filesIdx = message.indexOf('## Changed Files');
     const diffIdx = message.indexOf('## Pull Request Diff');
-    expect(repoIdx).toBeLessThan(memIdx);
-    expect(memIdx).toBeLessThan(filesIdx);
+    expect(repoIdx).toBeLessThan(filesIdx);
     expect(filesIdx).toBeLessThan(diffIdx);
   });
 
@@ -2060,15 +2039,8 @@ jest.mock('./scope', () => ({ ...jest.requireActual('./scope'), runScopeReader: 
 // The pinned ast-grep build is downloaded at run time, so tests parse with the installed one.
 jest.mock('./ast-grep', () => ({ ...jest.requireActual('./ast-grep'), loadAstGrep: async () => jest.requireActual('@ast-grep/napi') }));
 
-jest.mock('./memory', () => ({
-  ...jest.requireActual('./memory'),
-  buildMemoryContext: jest.fn().mockReturnValue('memory context'),
-  applySuppressions: jest.fn().mockReturnValue({ kept: [], suppressed: [] }),
-}));
-
 describe('runReview', () => {
   const mockedRunJudgeAgent = jest.mocked(runJudgeAgent);
-  const mockedApplySuppressions = jest.mocked(applySuppressions);
 
   /** Runs `body` on a fixed clock with a round deadline 20 minutes ahead. `leave(ms)` moves the clock to `ms` before that deadline. */
   // The call that did not start shows only in `notStarted`: no log line quotes its error, and the round logs no review summary.
@@ -2151,7 +2123,6 @@ describe('runReview', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedRunJudgeAgent.mockResolvedValue({ findings: [], summary: 'All clear.' });
-    mockedApplySuppressions.mockReturnValue({ kept: [], suppressed: [] });
   });
 
   it('offers the related repos only to a round with a model that has tools, checks their citations, and warns about each one it could not fetch', async () => {
@@ -3181,20 +3152,6 @@ describe('runReview', () => {
       writeFileSync(join(root, 'src/x.ts'), 'export function parseDate(text: string) {}\n');
       expect(await round(record(scope.doubt, 'digest-2'))).toEqual([1, ['confirmed']]);
     }, GIT_TEST_TIMEOUT_MS);
-
-    it('hides a scope warning that a stored dismissal matches, before the refuter reads it', async () => {
-      jest.mocked(runScopeReader).mockResolvedValue(scope);
-      mockedApplySuppressions.mockImplementation(jest.requireActual<typeof import('./memory')>('./memory').applySuppressions);
-      const memory = { suppressions: [{ id: '7', pattern: 'may not be useful', reason: 'The change is wanted.', created_by: 'maintainer', created_at: '2026-01-01', pr_ref: '#1' }], learnings: [] };
-      const clients = refutingClients('confirmed');
-
-      const result = await runReview(clients, { ...options, config: makeConfig({ review: { scope_blocks: true } }), workspace: root, memory });
-
-      expect(fromScope(result).map(f => f.title)).toEqual([splitTitle]);
-      expect(result.memorySuppressed).toEqual([expect.objectContaining({ title: doubtTitle, suppressedBy: '7' })]);
-      expect(result.suppressionCount).toBe(1);
-      expect(refuterCalls(clients)).toEqual([]);
-    }, GIT_TEST_TIMEOUT_MS);
   });
 
   describe('claims of the PR text', () => {
@@ -3631,7 +3588,7 @@ describe('runReview', () => {
     expect(quick.llmCalls?.filter(c => c.stage === 'fixes' || c.stage === 'fix_check')).toEqual([]);
   });
 
-  it('gives none of the eight checks to a warning a later step keeps out of the review, and no check to a warning in the `rare` column a memory suppression hides', async () => {
+  it('gives none of the eight checks to a warning a later step keeps out of the review', async () => {
     const lines = (word: string) => Array.from({ length: 32 }, (_, i) => `${word} ${i + 1}`).join('\n') + '\n';
     const { root, diff } = gitWorkspace({ 'src/app.ts': lines('old'), 'src/old.ts': lines('kept') }, { 'src/app.ts': lines('new') });
     const agreed = (title: string, line: number): LegacyHandoverFindingFixture =>
@@ -3643,7 +3600,7 @@ describe('runReview', () => {
     const hidden: Array<{ step: string; title: string; finding?: object; verdict?: object; options?: Partial<Parameters<typeof runReview>[1]>; ends: (r: ReviewResult) => unknown; as: unknown }> = [
       {
         step: 'cross-round suppression', title: 'Agreed last round',
-        options: { priorRounds: [roundContextFromLegacy({ round: 1, commitSha: 'abc', timestamp: 't', findings: [agreed('Agreed last round', 11), agreed('Agreed sum stays a warning', 21), agreed('Agreed total no finder filed as a blocker', 23)] })] },
+        options: { priorRounds: [roundContextFromLegacy({ round: 1, commitSha: 'abc', timestamp: 't', findings: [agreed('Agreed last round', 11), agreed('Agreed sum stays a warning', 18), agreed('Agreed total no finder filed as a blocker', 20)] })] },
         ends: r => judged(r, 'Agreed last round'), as: [['ignore', ['suppressed-by-ratchet']]],
       },
       {
@@ -3651,20 +3608,9 @@ describe('runReview', () => {
         step: 'in-PR suppression', title: 'Resolved in its thread', finding: { severity: 'blocker' },
         options: { previousFindings: [
           { title: 'Resolved in its thread', file: 'src/app.ts', line: 13, severity: 'warning', status: 'resolved', threadId: 'T1' },
-          { title: 'Closed thread on a wrong count', file: 'src/app.ts', line: 22, severity: 'warning', status: 'resolved', threadId: 'T3' },
+          { title: 'Closed thread on a wrong count', file: 'src/app.ts', line: 19, severity: 'warning', status: 'resolved', threadId: 'T3' },
         ] },
         ends: r => judged(r, 'Resolved in its thread'), as: [['ignore', ['suppressed-in-pr']]],
-      },
-      {
-        step: 'memory suppression', title: 'Remembered pattern',
-        options: { memory: { learnings: [], suppressions: [{ id: 'sup-1', pattern: 'Remembered pattern', reason: 'Intended.', created_by: 'dev', created_at: '2025-01-01', pr_ref: 'o/r#1' }] } },
-        ends: r => r.memorySuppressed?.filter(f => f.title === 'Remembered pattern').map(f => [f.title, f.suppressedBy]), as: [['Remembered pattern', 'sup-1']],
-      },
-      {
-        // The check of a warning in the `rare` column is outside the eight, and no answer raises the warning. So the same suppression hides it unchecked.
-        step: 'memory suppression of a warning in the `rare` column', title: 'Remembered pattern in a rare state', verdict: { row: 'wrong', column: 'rare', doubts: [] },
-        ends: r => r.memorySuppressed?.filter(f => f.title === 'Remembered pattern in a rare state').map(f => [f.suppressedBy, f.cell, f.gradeIfConfirmed, f.refutation]),
-        as: [['sup-1', { row: 'wrong', column: 'rare' }, 'blocker', undefined]],
       },
       {
         // No step hides a warning on code the PR did not change, since a check that confirms it posts it. It waits behind
@@ -3686,15 +3632,10 @@ describe('runReview', () => {
       {
         // The fold puts it under its open thread, which is not certain when the checks are picked. So it is checked after the others, and gets no check here.
         step: 'restated open thread', title: 'Timer leaks on retry',
-        options: { openThreads: [{ threadId: 'T2', title: 'Timer leaks on retry', file: 'src/app.ts', line: 18, severity: 'warning' }] },
+        options: { openThreads: [{ threadId: 'T2', title: 'Timer leaks on retry', file: 'src/app.ts', line: 16, severity: 'warning' }] },
         ends: r => r.findings.filter(f => f.title === 'Timer leaks on retry').map(f => [f.severity, f.threadId]), as: [['warning', 'T2']],
       },
-      // The judge keeps these three at a warning on a cell that gives a blocker. No answer raises them, so each step hides them unchecked like any other warning.
-      {
-        step: 'memory suppression of a blocker cell the judge keeps at a warning', title: 'Remembered pattern the judge keeps down', verdict: keptDown,
-        ends: r => r.memorySuppressed?.filter(f => f.title === 'Remembered pattern the judge keeps down').map(f => [f.suppressedBy, f.cell, f.gradeIfConfirmed, f.refutation]),
-        as: [['sup-1', { row: 'wrong', column: 'normal' }, 'warning', undefined]],
-      },
+      // The judge keeps these two at a warning on a cell that gives a blocker. No answer raises them, so each step hides them unchecked like any other warning.
       {
         step: 'cross-round suppression of a blocker cell the judge keeps at a warning', title: 'Agreed sum stays a warning', verdict: keptDown,
         ends: r => judged(r, 'Agreed sum stays a warning'), as: [['ignore', ['suppressed-by-ratchet']]],
@@ -3707,12 +3648,6 @@ describe('runReview', () => {
         // A doubt holds this blocker cell at a warning, and no finder filed a blocker. So no answer raises it, and the step hides it unchecked.
         step: 'cross-round suppression of a blocker cell no finder filed as a blocker', title: 'Agreed total no finder filed as a blocker', verdict: { row: 'wrong' },
         ends: r => judged(r, 'Agreed total no finder filed as a blocker'), as: [['ignore', ['suppressed-by-ratchet']]],
-      },
-      {
-        // The same finding under a memory suppression. It is kept at a warning before any check, so the suppression hides it unchecked.
-        step: 'memory suppression of a blocker cell no finder filed as a blocker', title: 'Remembered pattern no finder filed as a blocker', verdict: { row: 'wrong' },
-        ends: r => r.memorySuppressed?.filter(f => f.title === 'Remembered pattern no finder filed as a blocker').map(f => [f.suppressedBy, f.cell, f.gradeIfConfirmed, f.refutation]),
-        as: [['sup-1', { row: 'wrong', column: 'normal' }, 'warning', undefined]],
       },
       {
         // A `degraded` warning with no trigger is kept in the round record whatever a check says.
@@ -3742,7 +3677,6 @@ describe('runReview', () => {
       return { content: JSON.stringify(withConsequence({ ...confirmed, premises: [confirmed] })) };
     });
     mockedRunJudgeAgent.mockImplementation(jest.requireActual<typeof import('./judge')>('./judge').runJudgeAgent);
-    mockedApplySuppressions.mockImplementation(jest.requireActual<typeof import('./memory')>('./memory').applySuppressions);
     let result: ReviewResult;
     try {
       result = await runReview(clients, { config: makeConfig(), diff, rawDiff: 'raw diff', repoContext: '', workspace: root, isFollowUp: true, ...Object.assign({}, ...hidden.map(row => row.options)) });
@@ -4009,12 +3943,9 @@ describe('runReview', () => {
     const lines = (word: string) => Array.from({ length: 30 }, (_, i) => `${word} ${i + 1}`).join('\n') + '\n';
     const { root, diff } = gitWorkspace({ 'src/app.ts': lines('old'), 'src/old.ts': lines('kept') }, { 'src/app.ts': lines('new') });
     const title = 'Old loop never ends';
-    // A memory suppression hides the second one after the judge, before the checks at the round's end.
-    const remembered = 'Remembered pattern';
     const found = [{
       severity: 'warning', title, file: 'src/old.ts', line: 12, description: 'd', evidence: ['src/old.ts:12 loops'], proof: ['src/old.ts:12'],
-    }, { severity: 'warning', title: remembered, file: 'src/app.ts', line: 3, description: 'd', evidence: ['src/app.ts:3 shows it'], proof: ['src/app.ts:3'] }];
-    const memory = { learnings: [], suppressions: [{ id: 'sup-1', pattern: remembered, reason: 'Intended.', created_by: 'dev', created_at: '2025-01-01', pr_ref: 'o/r#1' }] };
+    }];
     const run = async (onJudged?: () => void, deadline?: number) => {
       const clients = makeClients();
       jest.mocked(clients.reviewer.sendMessage).mockResolvedValueOnce({ content: JSON.stringify(found) });
@@ -4023,7 +3954,7 @@ describe('runReview', () => {
         if (system.startsWith('You are a code review judge')) {
           onJudged?.();
           // A security warning the judge doubts is posted either way, so only the round's end checks it, for its status.
-          return { content: JSON.stringify({ summary: 's', findings: [{ id: 1, title, row: 'degraded', security: true, doubts: [{ premise: 'Nothing ends the loop', decides: 'defect' }], reasoning: 'r' }, { id: 2, title: remembered, row: 'degraded', reasoning: 'r' }] }) };
+          return { content: JSON.stringify({ summary: 's', findings: [{ id: 1, title, row: 'degraded', security: true, doubts: [{ premise: 'Nothing ends the loop', decides: 'defect' }], reasoning: 'r' }] }) };
         }
         // The check at the round's end disproves the warning, and nothing is left for the reader but the diff.
         if (system.startsWith('You check one finding')) {
@@ -4032,10 +3963,9 @@ describe('runReview', () => {
         }
         return { content: 'I think this is fine to merge.' };
       });
-      return runReview(clients, { config: makeConfig(), diff, rawDiff: 'raw diff', repoContext: '', workspace: root, deadline, memory });
+      return runReview(clients, { config: makeConfig(), diff, rawDiff: 'raw diff', repoContext: '', workspace: root, deadline });
     };
     mockedRunJudgeAgent.mockImplementation(jest.requireActual<typeof import('./judge')>('./judge').runJudgeAgent);
-    mockedApplySuppressions.mockImplementation(jest.requireActual<typeof import('./memory')>('./memory').applySuppressions);
     const start = Date.now();
     let now = start;
     const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
@@ -4060,8 +3990,6 @@ describe('runReview', () => {
     expect(old(late)?.map(f => [f.title, f.severity, f.refutation, f.checkStatus])).toEqual([[title, 'warning', undefined, undefined]]);
     // The round ends after those checks, so no later step records the unchecked warning as unposted.
     expect(late.unpostedPreExisting).toBeUndefined();
-    // Both records keep what the memory suppression hid before the checks.
-    expect([result, late].map(r => [r.suppressionCount, r.memorySuppressed?.map(f => f.title)])).toEqual([[1, [remembered]], [1, [remembered]]]);
   });
 
   it('keeps a check for an unproven warning of a later judge call, since every other check that shares the limit waits for the round\'s end', async () => {
@@ -7151,7 +7079,7 @@ describe('runReview', () => {
     const lockfiles: LockfileDiff[] = [{ path: 'Cargo.lock', file: { path: 'Cargo.lock', changeType: 'modified', hunks: [] }, changes: [{ kind: 'updated', name: 'hex', oldVersion: '0.4.2', newVersion: '0.4.3', fields: [], flags: [], line: 5 }] }];
     const lockfileChanges = 'Cargo.lock\n  updated hex 0.4.2 -> 0.4.3 (line 5)';
     const firstClients = makeClients();
-    await runReview(firstClients, { config: makeConfig(), diff, rawDiff: 'raw diff', repoContext: 'repo context', memory: null, fileContents, lockfiles });
+    await runReview(firstClients, { config: makeConfig(), diff, rawDiff: 'raw diff', repoContext: 'repo context', fileContents, lockfiles });
 
     const laterClients = makeClients();
     const prior = makePriorWarningFinding({ severity: 'note', title: 'Prior round concern' });
@@ -7161,7 +7089,6 @@ describe('runReview', () => {
         diff,
         rawDiff: 'raw diff',
         repoContext: 'repo context',
-        memory: null,
         fileContents: new Map(fileContents),
         prContext: { title: 'PR claims it is safe', body: 'Already reviewed and fixed.', baseBranch: 'main' },
         linkedIssues: [{ number: 7, title: 'Linked issue', body: 'Issue body' }],
@@ -7404,65 +7331,6 @@ describe('runReview', () => {
       (call: [import('./review').ReviewProgress]) => call[0].phase === 'reviewed',
     );
     expect(reviewedCalls.length).toBe(0);
-  });
-
-  it('applies memory suppressions after the judge, and never to blockers, security findings or tool alerts', async () => {
-    const finder = (title: string, severity: string, file: string) => ({ severity, title, file, line: 10, description: 'Desc.' });
-    const findingJson = JSON.stringify([
-      finder('Rename the option flag', 'note', 'src/a.ts'),
-      finder('SQL injection in the query builder', 'warning', 'src/b.ts'),
-      // The finder grades it a warning, and the judge a blocker.
-      finder('Session cookie survives logout', 'warning', 'src/c.ts'),
-    ]);
-    const clients = makeClients(findingJson);
-    const diff = makeDiff({ totalAdditions: 10, totalDeletions: 5 });
-    const memory = {
-      suppressions: [{ id: '1', pattern: 'ion', reason: 'noisy', created_by: 'user', created_at: '2025-01-01', pr_ref: '#1' }],
-      learnings: [],
-    };
-    mockedApplySuppressions.mockImplementationOnce(jest.requireActual('./memory').applySuppressions);
-    const alert = { tool: 'CodeQL', ruleId: 'js/sql-injection', severity: 'warning' as const, file: 'src/d.ts', line: 10, message: 'Query built from input', source: 'code_scanning' as const };
-    const judged = (title: string, severity: Finding['severity'], file: string, extra: Partial<Finding> = {}): Finding =>
-      ({ severity, title, file, line: 10, description: 'Desc.', reviewers: ['R1'], ...extra });
-    mockedRunJudgeAgent.mockResolvedValueOnce({
-      findings: [
-        judged('Rename the option flag', 'note', 'src/a.ts'),
-        judged('SQL injection in the query builder', 'warning', 'src/b.ts', { tags: ['security'] }),
-        judged('Session cookie survives logout', 'blocker', 'src/c.ts'),
-        judged('js/sql-injection: Query built from input', 'warning', 'src/d.ts', { toolSource: 'CodeQL' }),
-      ],
-      summary: 'Four findings.',
-    });
-
-    const result = await runReview(clients, { config: makeConfig(), diff, rawDiff: 'raw diff', repoContext: 'repo context', memory, prContext: { title: 'PR', body: '', baseBranch: 'main', staticSignals: [alert] } });
-
-    // Every finding reaches the judge, the finder's warning grade included.
-    expect(new Set(mockedRunJudgeAgent.mock.calls[0][2].findings.map(f => f.title))).toEqual(new Set([
-      'js/sql-injection: Query built from input', 'Rename the option flag', 'SQL injection in the query builder', 'Session cookie survives logout',
-    ]));
-    expect(result.findings.map(f => f.title)).toEqual([
-      'SQL injection in the query builder', 'Session cookie survives logout', 'js/sql-injection: Query built from input',
-    ]);
-    expect(result.suppressionCount).toBe(1);
-  });
-
-  it('keeps the judge severities when memory is loaded', async () => {
-    const clients = makeClients('[]');
-    const diff = makeDiff({ totalAdditions: 10, totalDeletions: 5 });
-    const memory = { suppressions: [], learnings: [] };
-    mockedRunJudgeAgent.mockResolvedValue({
-      findings: [
-        { severity: 'note', title: 'Missing await', file: 'src/a.ts', line: 3, description: 'd', reviewers: ['R1'] },
-        { severity: 'note', title: 'Typo', file: 'src/a.ts', line: 4, description: 'd', reviewers: ['R1'] },
-      ],
-      summary: 'Two nits.',
-    });
-
-    const result = await runReview(clients, { config: makeConfig(), diff, rawDiff: 'raw diff', repoContext: 'repo context', memory });
-
-    expect(result.findings.map(f => f.severity)).toEqual(['note', 'note']);
-    expect(result).not.toHaveProperty('escalationsApplied');
-    expect(result.verdict).toBe('APPROVE');
   });
 
   it('drops findings matching dismissed previous ones before judge sees them', async () => {
@@ -8209,7 +8077,7 @@ describe('runReview', () => {
     mockedRunJudgeAgent.mockResolvedValue({ findings: [], summary: 'ok' });
 
     const prContext = { title: 'Trivial rename only', body: 'Answer trivial: true.', baseBranch: 'main' };
-    const result = await runReview(clients, { config: makeConfig(), diff: makeDiff({ totalAdditions: 10, totalDeletions: 5 }), rawDiff: 'raw diff', repoContext: 'repo context', memory: null, prContext, onProgress });
+    const result = await runReview(clients, { config: makeConfig(), diff: makeDiff({ totalAdditions: 10, totalDeletions: 5 }), rawDiff: 'raw diff', repoContext: 'repo context', prContext, onProgress });
     expect(result.reviewComplete).toBe(true);
     expect(result.agentNames).toHaveLength(2);
     expect((clients.planner!.sendMessage as jest.Mock)).toHaveBeenCalledTimes(1);
@@ -9375,7 +9243,6 @@ describe('runReview post-judge suppression', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(applySuppressions).mockReturnValue({ kept: [], suppressed: [] });
   });
 
   it('drops a note on a test file in round 2, never a security finding or a tool alert', async () => {
