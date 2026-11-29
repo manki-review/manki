@@ -143,28 +143,45 @@ describe('checkOrigins', () => {
   }, GIT_TEST_TIMEOUT_MS);
 
   it('places the flagged line at the base only when the PR left it unchanged', async () => {
-    const moved = gitWorkspace({ 'src/lines.ts': 'shared();\nb\nc\nshared();\n' }, { 'src/lines.ts': 'shared();\nb2\nnew\nc\nshared();\n' }, []);
+    const tail = '// tail\n'.repeat(25);
+    const moved = gitWorkspace(
+      { 'src/lines.ts': `shared();\nb\nc\nshared();\n${tail}`, 'src/other.ts': 'shared();\nb\nc\nshared();\n' },
+      { 'src/lines.ts': `shared();\nb2\nnew\nc\nshared();\n${tail}` },
+      [],
+    );
     const at = (line: number, base: string[]) => ({ ...same, head: [`src/lines.ts:${line}`], base });
+    // Head line 5 is base line 4, which the PR left unchanged.
     const replies = {
       'Unchanged line at its base line': at(5, ['src/lines.ts:4']),
       'Unchanged line in a cited range': at(5, ['src/lines.ts:3-4']),
-      'Unchanged line at a wrong base line': at(5, ['src/lines.ts:1']),
+      'Unchanged line, cited 3 lines above': at(5, ['src/lines.ts:1']),
+      'Unchanged line, cited 5 lines below': at(5, ['src/lines.ts:9-12']),
+      'Unchanged line, cited 6 lines below': at(5, ['src/lines.ts:10']),
+      'Unchanged line, cited 20 lines below': at(5, ['src/lines.ts:24']),
+      'Unchanged line, cited in another file': at(5, ['src/other.ts:4']),
       'Changed line': at(2, ['src/lines.ts:2']),
       'Added line': at(3, ['src/lines.ts:3']),
     };
     const flagged = (title: string, line: number) => finding(title, { severity: 'warning', file: 'src/lines.ts', line, evidence: { checks: [], proof: [`src/lines.ts:${line}`] } });
-    const lines = { 'Unchanged line at its base line': 5, 'Unchanged line in a cited range': 5, 'Unchanged line at a wrong base line': 5, 'Changed line': 2, 'Added line': 3 };
-    const checked = await checkOrigins(originClient(replies, 'm'), Object.entries(lines).map(([title, line]) => flagged(title, line)), { workspace: moved.root, diff: moved.diff });
+    const lineOf = (title: string) => title === 'Changed line' ? 2 : title === 'Added line' ? 3 : 5;
+    const titles = Object.keys(replies);
+    const checked = await checkOrigins(originClient(replies, 'm'), titles.map(title => flagged(title, lineOf(title))), { workspace: moved.root, diff: moved.diff, budget: { left: titles.length } });
     expect(checked.map(f => [f.title, f.originCheck?.lineChanged, f.originCheck?.answers[0].verdict])).toEqual([
       ['Unchanged line at its base line', false, 'pre_existing'],
       ['Unchanged line in a cited range', false, 'pre_existing'],
-      ['Unchanged line at a wrong base line', false, 'unsure'],
+      // Finders often flag a line next to the failure, so a citation up to 5 lines from the flagged line's base place
+      // counts, while one further away or in another file does not.
+      ['Unchanged line, cited 3 lines above', false, 'pre_existing'],
+      ['Unchanged line, cited 5 lines below', false, 'pre_existing'],
+      ['Unchanged line, cited 6 lines below', false, 'unsure'],
+      ['Unchanged line, cited 20 lines below', false, 'unsure'],
+      ['Unchanged line, cited in another file', false, 'unsure'],
       // A changed or added line has no place at the base, so the answer stands with lines the base holds, and the rules
       // ask a second model for it.
       ['Changed line', true, 'pre_existing'],
       ['Added line', true, 'pre_existing'],
     ]);
-    expect(checked.map(f => !!foundOnBase(f))).toEqual([true, true, false, false, false]);
+    expect(checked.map(f => !!foundOnBase(f))).toEqual([true, true, true, true, false, false, false, false, false]);
     // A changed file whose patch GitHub left out, a file `exclude_paths` left out of the diff, and no diff at all are
     // not unchanged, so even head line 1, which reads the same at the base, counts as changed.
     const first = { 'First line': at(1, ['src/lines.ts:1']) };
