@@ -7,8 +7,10 @@ import type { FindingFingerprintEntry, RoundContext } from '../src/types';
 import * as github from '@actions/github';
 import { createHash } from 'crypto';
 
-import { githubLines, GoneCommit, memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
-import type { MergedRecords, ReadLines } from './memory-replay';
+import { githubLines, GoneCommit } from '../src/memory-merge';
+import type { ReadLines } from '../src/memory-merge';
+import { memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
+import type { MergedRecords } from './memory-replay';
 
 // `hashCitedLines` covers two lines around the cited ones, so the cited lines sit away from the ends of the file.
 const A = ['// Parses the input.', '', 'function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}', '', 'export { parse };'];
