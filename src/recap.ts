@@ -6,7 +6,7 @@ import { BOX_ANCHOR, filedIssueOf, tickedIssueBoxes } from './issue-box';
 import { currentFindingLine, findPriorThreadId, stringifyFindingFingerprint } from './finding-fingerprint';
 import { extractJSON } from './json';
 import { isLockfileAlert } from './lockfile';
-import { extractReviewRecords, FIXED_MARKER_OPENER, hasOwnMarker, hasReviewRecord, settledReplyId, settlingDecision, settlingPlaces } from './review-record';
+import { extractReviewRecords, FIXED_MARKER_OPENER, hasOwnMarker, hasReviewRecord, settledAt, settledReplyId, settlingDecision, settlingPlaces } from './review-record';
 import { AuthorClearRole, DISPROVED_TAG, AuthorReplyClass, EarlierAttempt, DuplicateMatchType, Finding, FindingFingerprint, FindingMetadata, FindingSeverity, InPrSuppression, InPrSuppressionReason, isScopeThread, ReclassifiedPrior, migrateLegacySeverity, migrateStoredSeverities, OpenThreadsState, RoundContext, SecurityOverride, SEVERITY_ORDER, SEVERITY_TOKEN_PATTERN, threadBlocks, gradedAbove, isGuardedFinding, isSecurityFinding } from './types';
 import { COMMENT_MARKER, escapeRegExp, ownMarker } from './utils';
 
@@ -246,7 +246,7 @@ const DISMISS_RECORD_OPENER = '<!-- manki-dismiss-record:';
 
 /**
  * Marks Manki's reply that records a dismissal it accepted from `login` and resolved the thread on. On a guarded thread
- * `login` is someone other than the PR author. Only `settlement`, `dismissRecordLogins` and `clearRecordLogin` read it, never as a security override.
+ * `login` is someone other than the PR author. Only `settlement`, `dismissRecordLogin` and `clearRecordLogin` read it, never as a security override.
  */
 function dismissRecordMarker(login: string): string {
   return `${DISMISS_RECORD_OPENER}${login} -->`;
@@ -302,9 +302,14 @@ function clearRecordLogin(bot: BotIdentity, comments: ReadonlyArray<{ body?: str
 /** Returns who Manki recorded a dismissal for in a thread since `recordsSinceOpened`, so a dismissal after a found-again reply is recorded again. */
 function dismissRecordLogins(bot: BotIdentity, comments: ReadonlyArray<{ body?: string | null; author?: { login: string } | null }>): string[] {
   return recordsSinceOpened(bot, comments).flatMap(body => {
-    const login = ownMarker(body, DISMISS_RECORD_OPENER, COMMENT_MARKER)?.match(/^[\w-]+$/)?.[0];
+    const login = dismissRecordLogin(body);
     return login ? [login] : [];
   });
+}
+
+/** Returns who the dismiss record in Manki's comment `body` names, or undefined when `body` holds none. */
+function dismissRecordLogin(body: string): string | undefined {
+  return ownMarker(body, DISMISS_RECORD_OPENER, COMMENT_MARKER)?.match(/^[\w-]+$/)?.[0];
 }
 
 const FIX_CLAIM_OPENER = '<!-- manki-fix-claim:';
@@ -509,6 +514,8 @@ interface PreviousFinding extends FindingMetadata {
    * `Agreed` or `Withdrawn` answer, a dismiss it recorded, or its record of the PR author's clearing. Whoever resolved it.
    */
   waiver?: Waiver;
+  /** With a `dismiss` waiver, who Manki's dismiss record names as having dismissed the finding. */
+  dismissedBy?: string;
   /** On a resolved thread, Manki's latest settling comment since its last reopen is its `Fixed` answer to a reply, whoever resolved it. */
   fixConfirmed?: true;
   /** Manki resolved the thread with `RAISED_MARKER`, since its finding continues in a thread of its own. It carries no later finding. */
@@ -518,6 +525,8 @@ interface PreviousFinding extends FindingMetadata {
    * only when each statement it checked cites one (`settlingPlaces`).
    */
   answerPlaces?: string[];
+  /** For a thread `decidedWithoutFix` by Manki's answer that accepted no fix, when that answer was recorded. Manki read the PR head as it was then. */
+  answeredAt?: string;
   /** For a thread `decidedWithoutFix` by Manki's `Agreed` answer, the issues and PRs that answer names as `#N`. */
   trackingIssues?: number[];
   threadId?: string;
@@ -818,9 +827,11 @@ async function fetchRecapState(
       ...(decided && {
         decidedWithoutFix: true,
         ...(t.settlement!.answerPlaces && { answerPlaces: t.settlement!.answerPlaces }),
+        ...(t.settlement!.answeredAt && { answeredAt: t.settlement!.answeredAt }),
         ...(t.settlement!.trackingIssues && { trackingIssues: t.settlement!.trackingIssues }),
       }),
       ...(t.isResolved && t.settlement?.latestWaiver && { waiver: t.settlement.latestWaiver }),
+      ...(t.isResolved && t.settlement?.dismissedBy && { dismissedBy: t.settlement.dismissedBy }),
       ...(t.isResolved && t.settlement?.fixAccepted && { fixConfirmed: true as const }),
       ...(t.raised && { raised: true as const }),
       threadId: t.threadId,
@@ -948,6 +959,10 @@ interface Settlement {
   latestWaiver?: Waiver;
   /** For an `Agreed` or `Withdrawn` waiver, the lines of the PR that answer cited. */
   answerPlaces?: string[];
+  /** For an `Agreed` or `Withdrawn` waiver, when that answer was recorded. */
+  answeredAt?: string;
+  /** For a `dismiss` waiver, who the dismiss record names. */
+  dismissedBy?: string;
   /** For an `Agreed` waiver, the issues that answer names as tracking the finding (`trackingIssuesNamed`), other than the PR itself. */
   trackingIssues?: number[];
 }
@@ -984,7 +999,8 @@ function settlement(bot: BotIdentity, comments: ThreadCommentNode[], prNumber: n
   return {
     fixAnswered: comments.slice(1).some(c => own(c) && fix(c.body ?? '')),
     ...(latest === 'fix' ? settlingDecision(body!)?.outcome === 'Fixed' && { fixAccepted: true as const } : latest && { latestWaiver: latest }),
-    ...((latest === 'Agreed' || latest === 'Withdrawn') && { answerPlaces: settlingPlaces(body!) }),
+    ...((latest === 'Agreed' || latest === 'Withdrawn') && { answerPlaces: settlingPlaces(body!), answeredAt: settledAt(body!) }),
+    ...(latest === 'dismiss' && { dismissedBy: dismissRecordLogin(body!) }),
     ...(named.length > 0 && { trackingIssues: named }),
   };
 }

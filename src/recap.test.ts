@@ -1636,6 +1636,11 @@ describe('fetchRecapState', () => {
       }
       expect(await placesOf([answer('Agreed')])).toEqual([undefined]);
       expect(await placesOf([`Finding dismissed by \`@alice\`, who has write access to this repository.\n\n<!-- manki -->\n${dismissRecordMarker('alice')}`], dismissed)).toEqual([undefined]);
+      // The settling answer keeps when it was recorded. A dismiss record keeps who it names, also on a thread nobody replied to.
+      expect((await settledOf([cited])).map(f => [f.answeredAt, f.dismissedBy])).toEqual([['2026-11-18T10:00:00Z', undefined]]);
+      const boxDismiss = `Finding dismissed by \`@bob\`, who has write access to this repository.\n\n<!-- manki -->\n${dismissRecordMarker('bob')}`;
+      expect((await settledOf([boxDismiss], [])).map(f => [f.waiver, f.dismissedBy, f.authorReplyLogin, f.answeredAt])).toEqual([['dismiss', 'bob', undefined, undefined]]);
+      expect((await settledOf([boxDismiss], dismissed)).map(f => [f.dismissedBy, f.authorReplyLogin])).toEqual([['bob', 'alice']]);
       // The settling answer also keeps the issues it names as tracking the finding, without the PR itself, a number in
       // code, one it names in passing or one in its hidden record. An earlier answer that a later one replaced names none.
       const tracked = answer('Agreed').replace('The caller checks it.', 'Tracked in #1487, as the reply on #1 says, like #40. `tracked in #12` is code.');

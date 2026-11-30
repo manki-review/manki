@@ -6,7 +6,7 @@ import type { FindingFingerprintEntry, RoundContext } from '../src/types';
 import * as github from '@actions/github';
 import { createHash } from 'crypto';
 
-import { githubLines, memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
+import { githubLines, GoneCommit, memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
 import type { MergedRecords, ReadLines } from './memory-replay';
 
 // `hashCitedLines` covers two lines around the cited ones, so the cited lines sit away from the ends of the file.
@@ -21,7 +21,10 @@ const FILES: Record<string, Record<string, string[]>> = {
   p2c1: { 'src/a.ts': ['// moved down', ...A], 'src/b.ts': B },
   p2c2: { 'src/a.ts': ['function parse(input) {', '  return input?.trim();', '}'], 'src/b.ts': ['export function main(input) {', '  return parse(input);', '}'] },
 };
-const readLines: ReadLines = async (ref, file) => FILES[ref]?.[file];
+const readLines: ReadLines = async (ref, file) => {
+  if (ref === 'gone') throw new GoneCommit('GitHub no longer has commit gone');
+  return FILES[ref]?.[file];
+};
 
 const entry = (title: string, file: string, lineStart: number, lineEnd: number, overrides: Partial<FindingFingerprintEntry> = {}): FindingFingerprintEntry => ({
   ...makeFindingFingerprintEntry({ title, file, lineStart, lineEnd }), ...overrides,
@@ -76,19 +79,25 @@ describe('memory replay', () => {
   });
 
   it.each([
-    ['the round commit, whose lines the merge still has', 'c1', 'src/b.ts:1', 1],
-    ['an earlier commit, whose lines changed before the merge', 'c0', 'src/b.ts:1', 0],
-    ['lines of a file the merge deleted', 'c1', 'src/c.ts:1', 0],
-  ])('anchors the fact of a withdrawal at %s', async (_, commitSha, cited, facts) => {
-    const withdrawn = entry('Main returns null', 'src/b.ts', 2, 2, { threadId: 'T3', severity: 'blocker' });
+    ['the head when it answered, whose lines the merge still has', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 1, false],
+    ['the head when it answered, before a later push changed the lines', 'c1', '2025-01-08T00:00:00Z', 'src/b.ts:1', 0, false],
+    ['lines of a file the merge deleted', 'c1', '2025-01-12T00:00:00Z', 'src/c.ts:1', 0, false],
+    ['a commit GitHub no longer has', 'gone', '2025-01-12T00:00:00Z', 'src/b.ts:1', 0, true],
+  ])('anchors the fact of a withdrawal at %s', async (_, laterHead, answeredAt, cited, facts, readInPart) => {
+    const withdrawn = entry('Main returns null', 'src/b.ts', 2, 2, { threadId: 'T3' });
+    // The round of `c0` raised the finding, and the push of `laterHead` started the next round on 2025-01-09.
+    const rounds = [round(1, 1, 'c0', '2025-01-05T00:00:00Z', [withdrawn], []), round(2, 1, laterHead, '2025-01-10T00:00:00Z', [], [])];
+    rounds[1].usage.wallClockMs = 24 * 3600_000;
     const first = await memoryOf({
-      ...FIRST,
-      posted: [{ entry: withdrawn, commitSha, round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
-      threads: [thread('T3', { file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Withdrawn. Main checks the input.', answerPlaces: [cited] })],
+      ...FIRST, rounds,
+      posted: [{ entry: withdrawn, commitSha: 'c0', round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
+      threads: [thread('T3', {
+        file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Withdrawn. Main checks the input.', answerPlaces: [cited], answeredAt,
+      })],
       writers: new Set(['maintainer']),
     }, readLines);
-    expect(first.decisions).toEqual([]);
     expect(first.facts).toHaveLength(facts);
+    expect(!!first.readInPart).toBe(readInPart);
   });
 
   it('hides only in rounds after the merge, on unchanged lines, and scores what became of the finding', async () => {
@@ -111,6 +120,13 @@ describe('memory replay', () => {
     expect(later.finderFacts).toEqual(prs[0].facts);
     expect(later.judgeFacts).toEqual([]);
     expect(edited).toMatchObject({ pr: 2, round: 2, hidden: [], finderFacts: [], consideredFacts: 1, voidedFacts: 1, voidedDecisions: 1 });
+
+    // A round on a commit GitHub no longer has is left out, and its PR is listed as read in part.
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const gone = { ...prs[1], rounds: [{ ...prs[1].rounds[0], meta: { ...prs[1].rounds[0].meta, commitSha: 'gone' } }, prs[1].rounds[1]] };
+    const withGone = await replay([prs[0], gone], readLines);
+    expect(withGone.rounds.map(r => [r.pr, r.round])).toEqual([[1, 1], [2, 2]]);
+    expect(withGone.readInPart).toEqual([2]);
   });
 
   it.each<[string, ((pairs: unknown[]) => Promise<boolean[]>) | undefined, { hidden: string[]; kept: number; unchecked: number }]>([
@@ -163,8 +179,14 @@ describe('memory replay', () => {
 });
 
 describe('memory replay reads of GitHub', () => {
-  const octokit = (status: number, body: unknown = {}) => github.getOctokit('token', {
-    request: { fetch: async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }) },
+  // Every request gets `status` and `body`, except the lookup of a commit, which gets `commitStatus`.
+  const octokit = (status: number, body: unknown = {}, commitStatus = 200) => github.getOctokit('token', {
+    request: {
+      fetch: async (url: string) => {
+        const commit = url.includes('/git/commits/');
+        return new Response(JSON.stringify(commit ? { sha: 'c1' } : body), { status: commit ? commitStatus : status, headers: { 'content-type': 'application/json' } });
+      },
+    },
   });
   const bytes = Buffer.from('a\nb\n');
   // The contents API returns a file's git blob SHA, which `fetchFileContents` checks the content against.
@@ -172,17 +194,33 @@ describe('memory replay reads of GitHub', () => {
   const file = { type: 'file', encoding: 'base64', size: bytes.length, sha, content: bytes.toString('base64') };
 
   it.each([
-    ['a file it returns', 200, file, ['a', 'b'], false],
-    ['a file that is gone', 404, { message: 'Not Found' }, undefined, false],
-    ['a failed read', 500, { message: 'Server Error' }, 'Could not read src/a.ts', true],
-    ['a rate limit', 403, { message: 'API rate limit exceeded' }, 'Could not read src/a.ts', true],
-  ])('reads %s', async (_, status, body, lines, fails) => {
-    const client = octokit(status, body);
+    ['a file it returns', 200, file, 200, ['a', 'b'], false],
+    ['a file that is gone', 404, { message: 'Not Found' }, 200, undefined, false],
+    ['a commit that is gone', 404, { message: 'No commit found for the ref c1' }, 404, 'GitHub no longer has commit c1', false],
+    ['a failed read', 500, { message: 'Server Error' }, 200, 'Could not read src/a.ts', true],
+    ['a rate limit', 403, { message: 'API rate limit exceeded' }, 200, 'Could not read src/a.ts', true],
+    ['a failed lookup of the commit', 404, { message: 'Not Found' }, 500, 'Unknown error', true],
+  ])('reads %s', async (_, status, body, commitStatus, lines, fails) => {
+    const client = octokit(status, body, commitStatus);
     const failures = watchFailures(client);
     const read = githubLines(client, 'owner', 'repo')('c1', 'src/a.ts');
     if (typeof lines === 'string') await expect(read).rejects.toThrow(lines);
     else await expect(read).resolves.toEqual(lines);
     if (fails) expect(failures).toThrow('1 GitHub requests failed');
+    else expect(failures).not.toThrow();
+  });
+
+  it.each<[string, (client: ReturnType<typeof octokit>) => Promise<unknown>, boolean]>([
+    ['a comparison, which marks the PR read in part', client => client.rest.repos.compareCommits({ owner: 'o', repo: 'r', base: 'a', head: 'b' }), false],
+    ['the reviews that hold round records', client => client.rest.pulls.listReviews({ owner: 'o', repo: 'r', pull_number: 1 }), false],
+    ['the PR comments', client => client.rest.issues.listComments({ owner: 'o', repo: 'r', issue_number: 1 }), false],
+    ['the filed issues', client => client.rest.issues.listForRepo({ owner: 'o', repo: 'r' }), false],
+    ['a write access lookup', client => client.rest.repos.getCollaboratorPermissionLevel({ owner: 'o', repo: 'r', username: 'u' }), true],
+  ])('stops the run on a failure of %s only when no caller reports it', async (_, request, stops) => {
+    const client = octokit(500, { message: 'Server Error' });
+    const failures = watchFailures(client);
+    await expect(request(client)).rejects.toThrow('Server Error');
+    if (stops) expect(failures).toThrow('1 GitHub requests failed');
     else expect(failures).not.toThrow();
   });
 });

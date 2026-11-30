@@ -1,10 +1,10 @@
 import type { PostedOutcome } from './fix-rate';
-import { hashCitedLines } from './memory-entries';
+import { findingRefusal, hashFileLines } from './memory-entries';
 import { isGuarded } from './recap';
 import type { PreviousFinding } from './recap';
 import { parseLocation } from './review';
 import { isSecurityFinding, UNBUILT_TAG, UNPROVEN_TAG } from './types';
-import type { FindingFingerprint, FindingFingerprintEntry } from './types';
+import type { FindingFingerprint, FindingFingerprintEntry, RoundContext } from './types';
 
 /** The most facts a finder prompt carries, and the most tokens they take together. */
 const FINDER_FACTS = { count: 8, tokens: 1200 } as const;
@@ -53,7 +53,7 @@ export interface Fact {
 export interface FactSource {
   sentence: string;
   places: Array<{ file: string; start: number; end: number }>;
-  /** The commit the places refer to: that of the latest round that raised the finding, which the answer or the refuter read. */
+  /** The commit the places refer to: the PR head a withdrawal's answer read, or the round commit a refuter read. */
   commitSha: string;
   source?: string;
 }
@@ -115,15 +115,14 @@ export function anchorOf(file: string, lines: readonly string[], start: number, 
   if (start < 1 || end < start || end > lines.length) return undefined;
   const cited = lines.slice(start - 1, end);
   if (cited.every(line => !line.trim())) return undefined;
-  return { file, line: start, length: cited.length, hash: hashCitedLines(lines.join('\n'), start, end)! };
+  return { file, line: start, length: cited.length, hash: hashFileLines(lines, start, end)! };
 }
 
 /** Returns where the anchored lines are in `lines`, the match nearest to where they were, or nothing when they changed. */
 export function locate(anchor: Anchor, lines: readonly string[]): { start: number; end: number } | undefined {
-  const content = lines.join('\n');
   let best: number | undefined;
   for (let start = 1; start + anchor.length - 1 <= lines.length; start++) {
-    if (hashCitedLines(content, start, start + anchor.length - 1) !== anchor.hash) continue;
+    if (hashFileLines(lines, start, start + anchor.length - 1) !== anchor.hash) continue;
     if (best === undefined || Math.abs(start - anchor.line) < Math.abs(best - anchor.line)) best = start;
   }
   return best === undefined ? undefined : { start: best, end: best + anchor.length - 1 };
@@ -131,13 +130,14 @@ export function locate(anchor: Anchor, lines: readonly string[]): { start: numbe
 
 /** Whether a finding like `entry` can make or meet a decision: a warning or note that is no security finding or tool alert. */
 function decidable(entry: FindingFingerprintEntry): boolean {
-  return (entry.severity === 'warning' || entry.severity === 'note') && !isSecurityFinding(entry.tags, entry.reviewers) && !entry.toolSource;
+  return (entry.severity === 'warning' || entry.severity === 'note') && !findingRefusal(entry);
 }
 
 /**
  * Returns why the posted finding `posted` makes a decision, and who made it, or nothing. It must be a warning or note,
- * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss` or
- * a Withdrawn answer counts only for a reply by someone in `writers`, and a Withdrawn answer only when it cited lines.
+ * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss`
+ * counts only when its record names someone in `writers`, and a Withdrawn answer only for a reply by someone in
+ * `writers` that it answered with cited lines.
  * A resolve counts as `dismissed` only by someone `postedOutcomes` confirmed in `author_clear_role`, which takes write
  * access. Reply text alone never makes a decision.
  */
@@ -145,8 +145,8 @@ export function decisionOf(
   posted: PostedOutcome, thread: PreviousFinding | undefined, writers: ReadonlySet<string>,
 ): { reason: DecisionReason; by: string } | undefined {
   if (posted.outcome !== 'dismissed' || posted.changed !== false || !thread || !decidable(posted.entry)) return undefined;
+  if (thread.waiver === 'dismiss') return thread.dismissedBy && writers.has(thread.dismissedBy) ? { reason: 'dismiss', by: thread.dismissedBy } : undefined;
   const replier = thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? thread.authorReplyLogin : undefined;
-  if (thread.waiver === 'dismiss') return replier ? { reason: 'dismiss', by: replier } : undefined;
   if (thread.waiver === 'Withdrawn') return replier && thread.answerPlaces?.length ? { reason: 'withdrawn', by: replier } : undefined;
   return !thread.waiver && thread.resolvedByLogin ? { reason: 'resolved', by: thread.resolvedByLogin } : undefined;
 }
@@ -154,19 +154,41 @@ export function decisionOf(
 /**
  * Returns the facts the posted findings of a merged pull request give: the reason and the cited lines of a finding
  * Manki withdrew on a reply by someone in `writers`, and the reason and the proof of each refuter's answer that settled
- * a finding. The answer of a reply only counts with the lines it cites, and so does a refuter's answer.
+ * a finding. The answer of a reply only counts with the lines it cites, read at the PR head `headAt` gives for the
+ * answer's time in `rounds`, and a refuter's answer only with the lines it cites. A finding no memory may come from,
+ * as `findingRefusal` says, gives none.
  */
-export function factSources(posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>): FactSource[] {
+export function factSources(
+  posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>, rounds: readonly RoundContext[],
+): FactSource[] {
   const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
-  return posted.flatMap(({ entry, commitSha }) => {
+  return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, commitSha }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
-    const withdrawn = thread?.waiver === 'Withdrawn' && thread.answer
-      && !!thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? [{ sentence: thread.answer, places: places(thread.answerPlaces), commitSha }] : [];
+    const head = thread?.answeredAt && headAt(rounds, thread.answeredAt);
+    const withdrawn = thread?.waiver === 'Withdrawn' && thread.answer && head
+      && !!thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? [{ sentence: thread.answer, places: places(thread.answerPlaces), commitSha: head }] : [];
     const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commitSha }] : []));
     return [...withdrawn, ...refuted].filter(fact => fact.places.length > 0).map(fact => ({
       ...fact, sentence: shortSentence(fact.sentence), ...(thread?.threadUrl && { source: thread.threadUrl }),
     }));
   });
+}
+
+/**
+ * Returns the PR head at `time`: the commit of the latest of `rounds` that started by then, since each push starts a
+ * round. Nothing when no round had started, or when a round without its wall-clock time ended after `time`, since it
+ * may have started before.
+ */
+export function headAt(rounds: readonly RoundContext[], time: string): string | undefined {
+  const at = Date.parse(time);
+  let latest: { start: number; commitSha: string } | undefined;
+  for (const { meta, usage } of rounds) {
+    const end = Date.parse(meta.timestamp);
+    const start = usage?.wallClockMs === undefined ? end : end - usage.wallClockMs;
+    if (usage?.wallClockMs === undefined && end > at) return undefined;
+    if (start <= at && (!latest || start > latest.start)) latest = { start, commitSha: meta.commitSha };
+  }
+  return latest?.commitSha;
 }
 
 /** Returns the first paragraph of `text` on one line, cut to `FACT_CHARS`. */

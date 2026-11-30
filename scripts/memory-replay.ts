@@ -35,8 +35,14 @@ const DEFAULT_LAST = 100;
 
 type Octokit = ReturnType<typeof github.getOctokit>;
 
-/** Returns the lines of `file` at commit `ref`, or nothing when the file is not there. Throws when it cannot be read. */
+/**
+ * Returns the lines of `file` at commit `ref`, or nothing when the file is not there. Throws `GoneCommit` when GitHub no
+ * longer has `ref`, and any other error when the file cannot be read.
+ */
 export type ReadLines = (ref: string, file: string) => Promise<string[] | undefined>;
+
+/** A commit GitHub no longer has, as after a force push, so what its lines were is unknown. */
+export class GoneCommit extends Error {}
 /** Answers for each pair whether both findings describe the same defect. Throws when it cannot tell, as `askSameDefects` does. */
 type SameDefects = (pairs: Parameters<typeof askSameDefects>[0]) => Promise<boolean[]>;
 
@@ -116,8 +122,14 @@ export interface ReplayReport {
  */
 export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise<ReplayPr> {
   const threads = new Map(pr.threads.flatMap(t => (t.threadId ? [[t.threadId, t] as const] : [])));
+  let gone = false;
   const anchorAt = async (ref: string, file: string, start: number, end: number): Promise<Anchor | undefined> => {
-    const [lines, merged] = await Promise.all([readLines(ref, file), readLines(pr.mergedSha, file)]);
+    const read = (at: string) => readLines(at, file).catch((error: unknown) => {
+      if (!(error instanceof GoneCommit)) throw error;
+      gone = true;
+      return undefined;
+    });
+    const [lines, merged] = await Promise.all([read(ref), read(pr.mergedSha)]);
     const anchor = lines && anchorOf(file, lines, start, end);
     const at = anchor && merged && locate(anchor, merged);
     return anchor && at ? { ...anchor, line: at.start } : undefined;
@@ -137,7 +149,7 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
   }
 
   const facts: Fact[] = [];
-  for (const { sentence, places, commitSha, source } of factSources(pr.posted, threads, pr.writers)) {
+  for (const { sentence, places, commitSha, source } of factSources(pr.posted, threads, pr.writers, pr.rounds)) {
     const anchors = await Promise.all(places.map(p => anchorAt(commitSha, p.file, p.start, p.end)));
     if (anchors.every(a => a !== undefined)) facts.push({ sentence, anchors: anchors as Anchor[], ...(source && { source }) });
   }
@@ -145,7 +157,7 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
   return {
     number: pr.number, mergedAt: pr.mergedAt, rounds: pr.rounds,
     posted: new Map(pr.posted.flatMap(p => p.copies.map(fp => [stringifyFindingFingerprint(fp), p] as const))), decisions, facts,
-    ...(pr.readInPart && { readInPart: true as const }),
+    ...((pr.readInPart || gone) && { readInPart: true as const }),
   };
 }
 
@@ -163,74 +175,86 @@ function roundFiles(round: RoundContext): Set<string> {
 export async function replay(prs: ReplayPr[], readLines: ReadLines, sameDefects?: SameDefects): Promise<ReplayReport> {
   const rounds = prs.flatMap(pr => pr.rounds.map(round => ({ pr, round }))).sort((a, b) => a.round.meta.timestamp.localeCompare(b.round.meta.timestamp));
   const replayed: RoundReplay[] = [];
+  const gone = new Set<ReplayPr>();
   for (const { pr, round } of rounds) {
-    const { commitSha, timestamp } = round.meta;
-    const memory = prs.filter(p => p !== pr && p.mergedAt < timestamp).sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
-    const at = async (anchor: Anchor) => {
-      const lines = await readLines(commitSha, anchor.file);
-      return lines && locate(anchor, lines);
-    };
-
-    const files = roundFiles(round);
-    const considered = memory.flatMap(p => p.facts).filter(f => f.anchors.some(a => files.has(a.file)));
-    const live: Fact[] = [];
-    for (const fact of considered) {
-      if ((await Promise.all(fact.anchors.map(at))).every(Boolean)) live.push(fact);
+    try {
+      replayed.push(await replayRound(pr, round, prs, readLines, sameDefects));
+    } catch (error) {
+      if (!(error instanceof GoneCommit)) throw error;
+      console.error(`#${pr.number} round ${round.meta.round} is left out: ${error.message}`);
+      gone.add(pr);
     }
-    const { sent, over } = finderFacts(live);
-    const posted = round.findings.entries.filter(e => !e.unpostedReason);
-
-    const candidates: Array<{ entry: FindingFingerprintEntry; decision: Decision; decidedIn: number; start: number }> = [];
-    let voidedDecisions = 0;
-    const entries = posted.filter(hideable);
-    for (const { decision, decidedIn } of memory.flatMap(p => p.decisions.map(decision => ({ decision, decidedIn: p.number })))) {
-      const onFile = entries.filter(e => e.fingerprint.file === decision.anchor.file);
-      if (onFile.length === 0) continue;
-      const place = await at(decision.anchor);
-      if (!place) voidedDecisions++;
-      else candidates.push(...onFile.filter(e => touchesLines(e.fingerprint, decision.anchor.file, place)).map(entry => ({ entry, decision, decidedIn, start: place.start })));
-    }
-    // A finding that touches several decisions is one candidate, hidden when any of its pairs is the same defect.
-    const byFinding = new Map<FindingFingerprintEntry, typeof candidates>();
-    for (const c of candidates) byFinding.set(c.entry, [...(byFinding.get(c.entry) ?? []), c]);
-    const description = (entry: FindingFingerprintEntry) => round.reviewers.rawFindings?.find(f => f.file === entry.fingerprint.file && f.title === entry.title)?.description;
-    let answers: boolean[] | undefined;
-    let failed = false;
-    if (sameDefects && candidates.length > 0) {
-      try {
-        answers = await sameDefects(candidates.map(({ entry, decision, start }) => [
-          { title: decision.title, file: decision.anchor.file, line: start, ...(decision.description && { description: decision.description }) },
-          { title: entry.title ?? entry.fingerprint.slug, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, ...(description(entry) && { description: description(entry) }) },
-        ]));
-      } catch (error) {
-        console.error(`#${pr.number} round ${round.meta.round}: the same-defect check failed, so its ${byFinding.size} candidates count as unchecked: ${error instanceof Error ? error.message : String(error)}`);
-        failed = true;
-      }
-    }
-    const findingOf = (entry: FindingFingerprintEntry) => pr.posted.get(stringifyFindingFingerprint(entry.fingerprint));
-    const hidden = failed ? [] : [...byFinding].flatMap(([entry, pairs]) => {
-      const yes = pairs.find(c => !answers || answers[candidates.indexOf(c)]);
-      if (!yes) return [];
-      const finding = findingOf(entry);
-      return [{
-        key: `${pr.number}\n${stringifyFindingFingerprint((finding?.entry ?? entry).fingerprint)}`, title: entry.title ?? entry.fingerprint.slug,
-        file: entry.fingerprint.file, line: entry.fingerprint.lineStart, decidedIn: yes.decidedIn, decision: yes.decision,
-        score: scoreHidden(finding?.outcome, confirmedAfter(pr, round.meta.round, finding, findingOf)),
-      }];
-    });
-
-    replayed.push({
-      pr: pr.number, round: round.meta.round, hidden, kept: failed ? 0 : byFinding.size - hidden.length, unchecked: failed ? byFinding.size : 0,
-      finderFacts: sent, overCap: over, judgeFacts: judgeFacts(posted.map(e => e.fingerprint), live),
-      voidedFacts: considered.length - live.length, consideredFacts: considered.length, voidedDecisions,
-    });
   }
   // A finding hidden in several rounds is scored once: `harm` in any round, as when a later round confirmed it, holds for all.
   const harmed = new Set(replayed.flatMap(r => r.hidden.filter(h => h.score === 'harm').map(h => h.key)));
   for (const h of replayed.flatMap(r => r.hidden)) if (harmed.has(h.key)) h.score = 'harm';
   return {
     prs: prs.length, decisions: prs.reduce((n, p) => n + p.decisions.length, 0), facts: prs.reduce((n, p) => n + p.facts.length, 0),
-    checked: !!sameDefects, readInPart: prs.filter(p => p.readInPart).map(p => p.number), rounds: replayed,
+    checked: !!sameDefects, readInPart: prs.filter(p => p.readInPart || gone.has(p)).map(p => p.number), rounds: replayed,
+  };
+}
+
+/** Replays `round` of `pr` with the memory of the other pull requests of `prs` merged before it. */
+async function replayRound(pr: ReplayPr, round: RoundContext, prs: ReplayPr[], readLines: ReadLines, sameDefects?: SameDefects): Promise<RoundReplay> {
+  const { commitSha, timestamp } = round.meta;
+  const memory = prs.filter(p => p !== pr && p.mergedAt < timestamp).sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
+  const at = async (anchor: Anchor) => {
+    const lines = await readLines(commitSha, anchor.file);
+    return lines && locate(anchor, lines);
+  };
+
+  const files = roundFiles(round);
+  const considered = memory.flatMap(p => p.facts).filter(f => f.anchors.some(a => files.has(a.file)));
+  const live: Fact[] = [];
+  for (const fact of considered) {
+    if ((await Promise.all(fact.anchors.map(at))).every(Boolean)) live.push(fact);
+  }
+  const { sent, over } = finderFacts(live);
+  const posted = round.findings.entries.filter(e => !e.unpostedReason);
+
+  const candidates: Array<{ entry: FindingFingerprintEntry; decision: Decision; decidedIn: number; start: number }> = [];
+  let voidedDecisions = 0;
+  const entries = posted.filter(hideable);
+  for (const { decision, decidedIn } of memory.flatMap(p => p.decisions.map(decision => ({ decision, decidedIn: p.number })))) {
+    const onFile = entries.filter(e => e.fingerprint.file === decision.anchor.file);
+    if (onFile.length === 0) continue;
+    const place = await at(decision.anchor);
+    if (!place) voidedDecisions++;
+    else candidates.push(...onFile.filter(e => touchesLines(e.fingerprint, decision.anchor.file, place)).map(entry => ({ entry, decision, decidedIn, start: place.start })));
+  }
+  // A finding that touches several decisions is one candidate, hidden when any of its pairs is the same defect.
+  const byFinding = new Map<FindingFingerprintEntry, typeof candidates>();
+  for (const c of candidates) byFinding.set(c.entry, [...(byFinding.get(c.entry) ?? []), c]);
+  const description = (entry: FindingFingerprintEntry) => round.reviewers.rawFindings?.find(f => f.file === entry.fingerprint.file && f.title === entry.title)?.description;
+  let answers: boolean[] | undefined;
+  let failed = false;
+  if (sameDefects && candidates.length > 0) {
+    try {
+      answers = await sameDefects(candidates.map(({ entry, decision, start }) => [
+        { title: decision.title, file: decision.anchor.file, line: start, ...(decision.description && { description: decision.description }) },
+        { title: entry.title ?? entry.fingerprint.slug, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, ...(description(entry) && { description: description(entry) }) },
+      ]));
+    } catch (error) {
+      console.error(`#${pr.number} round ${round.meta.round}: the same-defect check failed, so its ${byFinding.size} candidates count as unchecked: ${error instanceof Error ? error.message : String(error)}`);
+      failed = true;
+    }
+  }
+  const findingOf = (entry: FindingFingerprintEntry) => pr.posted.get(stringifyFindingFingerprint(entry.fingerprint));
+  const hidden = failed ? [] : [...byFinding].flatMap(([entry, pairs]) => {
+    const yes = pairs.find(c => !answers || answers[candidates.indexOf(c)]);
+    if (!yes) return [];
+    const finding = findingOf(entry);
+    return [{
+      key: `${pr.number}\n${stringifyFindingFingerprint((finding?.entry ?? entry).fingerprint)}`, title: entry.title ?? entry.fingerprint.slug,
+      file: entry.fingerprint.file, line: entry.fingerprint.lineStart, decidedIn: yes.decidedIn, decision: yes.decision,
+      score: scoreHidden(finding?.outcome, confirmedAfter(pr, round.meta.round, finding, findingOf)),
+    }];
+  });
+
+  return {
+    pr: pr.number, round: round.meta.round, hidden, kept: failed ? 0 : byFinding.size - hidden.length, unchecked: failed ? byFinding.size : 0,
+    finderFacts: sent, overCap: over, judgeFacts: judgeFacts(posted.map(e => e.fingerprint), live),
+    voidedFacts: considered.length - live.length, consideredFacts: considered.length, voidedDecisions,
   };
 }
 
@@ -243,8 +267,20 @@ function confirmedAfter(
 }
 
 /**
- * Returns a check that throws once any request of `octokit` failed other than with a 404. The review code reads a failed
- * lookup as no access, no thread or no file, which the replay would count as fewer decisions or changed lines.
+ * The requests whose failure the review code reports, so the replay lists the pull request as read in part: the
+ * comparisons and the extra reads of `postedOutcomes`, and the reviews that hold the round records.
+ */
+const REPORTED_FAILURES: ReadonlySet<string> = new Set([
+  '/repos/{owner}/{repo}/compare/{base}...{head}',
+  '/repos/{owner}/{repo}/issues',
+  '/repos/{owner}/{repo}/issues/{issue_number}/comments',
+  '/repos/{owner}/{repo}/pulls/{pull_number}/reviews',
+]);
+
+/**
+ * Returns a check that throws once any request of `octokit` failed other than with a 404, or as one of
+ * `REPORTED_FAILURES`. The review code reads any other failed lookup as no access, no thread or no file, which the
+ * replay would count as fewer decisions or changed lines.
  */
 export function watchFailures(octokit: Octokit): () => void {
   const failed: string[] = [];
@@ -252,7 +288,7 @@ export function watchFailures(octokit: Octokit): () => void {
     try {
       return await request(options);
     } catch (error) {
-      if ((error as { status?: number }).status !== 404) failed.push(`${options.method} ${options.url}: ${error instanceof Error ? error.message : String(error)}`);
+      if ((error as { status?: number }).status !== 404 && !REPORTED_FAILURES.has(options.url)) failed.push(`${options.method} ${options.url}: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
     }
   });
@@ -263,16 +299,28 @@ export function watchFailures(octokit: Octokit): () => void {
 
 /**
  * Returns a `ReadLines` over the repository's files at each commit that reads each file once. A file GitHub answers 404
- * for has no lines. Any other file it does not return, such as one it failed to read or one too large, throws.
+ * for has no lines, unless the commit is gone too. Any other file it does not return, such as one it failed to read or
+ * one too large, throws.
  */
 export function githubLines(octokit: Octokit, owner: string, repo: string): ReadLines {
   const read = new Map<string, Promise<string[] | undefined>>();
+  const commits = new Map<string, Promise<boolean>>();
+  const hasCommit = (ref: string) => {
+    const known = commits.get(ref) ?? octokit.rest.git.getCommit({ owner, repo, commit_sha: ref }).then(() => true, (error: { status?: number }) => {
+      if (error.status === 404) return false;
+      throw error;
+    });
+    commits.set(ref, known);
+    return known;
+  };
   return (ref, file) => {
     const key = `${ref}\n${file}`;
     const notFound = new Set<string>();
-    const lines = read.get(key) ?? fetchFileLines(octokit, owner, repo, ref, [file], notFound).then(byFile => {
-      if (byFile.has(file) || notFound.has(file)) return byFile.get(file);
-      throw new Error(`Could not read ${file} at ${ref.slice(0, 7)}`);
+    const lines = read.get(key) ?? fetchFileLines(octokit, owner, repo, ref, [file], notFound).then(async byFile => {
+      if (byFile.has(file)) return byFile.get(file);
+      if (!notFound.has(file)) throw new Error(`Could not read ${file} at ${ref.slice(0, 7)}`);
+      if (!await hasCommit(ref)) throw new GoneCommit(`GitHub no longer has commit ${ref.slice(0, 7)}`);
+      return undefined;
     });
     read.set(key, lines);
     return lines;
@@ -388,7 +436,7 @@ async function main(argv: string[]): Promise<number> {
     if (!pr.merge_commit_sha) continue;
     const merged = { number: pr.number, headSha: pr.head.sha, mergedSha: pr.merge_commit_sha, ...(pr.user?.login && { authorLogin: pr.user.login }), clearRole };
     const { recap, posted, partial } = await postedOutcomes(octokit, bot, owner, repo, merged);
-    const repliers = [...new Set(recap.previousFindings.flatMap(t => ((t.waiver === 'dismiss' || t.waiver === 'Withdrawn') && t.authorReplyLogin ? [t.authorReplyLogin] : [])))];
+    const repliers = [...new Set(recap.previousFindings.flatMap(t => (t.waiver === 'dismiss' ? [t.dismissedBy ?? []] : t.waiver === 'Withdrawn' ? [t.authorReplyLogin ?? []] : []).flat()))];
     const writers = new Set((await Promise.all(repliers.map(async login => (await mayWrite(login) ? [login] : [])))).flat());
     failures();
     const readInPart = partial || !!recap.priorRoundsIncomplete;
