@@ -1,3 +1,4 @@
+import { stringifyFindingFingerprint } from '../src/finding-fingerprint';
 import type { PostedOutcome } from '../src/fix-rate';
 import type { PreviousFinding } from '../src/recap';
 import { makeFindingFingerprintEntry, makeRoundContext } from '../src/test-utils';
@@ -45,13 +46,15 @@ const FIRST: MergedRecords = {
 const again = entry('Input still unchecked', 'src/a.ts', 3, 3);
 const blocker = entry('Input crashes parse', 'src/a.ts', 3, 3, { severity: 'blocker' });
 const elsewhere = entry('Trim drops tabs', 'src/a.ts', 5, 5);
+// The second round's copy of `again` sits on another line, and `postedFindings` grouped both copies as one finding.
+const againMoved = entry('Input still unchecked', 'src/a.ts', 2, 2);
 const SECOND: MergedRecords = {
   number: 2, mergedAt: '2025-02-10T00:00:00Z', mergedSha: 'm2', headSha: 'p2c2',
   rounds: [
     round(1, 2, 'p2c1', '2025-02-01T00:00:00Z', [again, blocker, elsewhere], ['src/b.ts']),
-    round(2, 2, 'p2c2', '2025-02-02T00:00:00Z', [again], ['src/b.ts']),
+    round(2, 2, 'p2c2', '2025-02-02T00:00:00Z', [againMoved], ['src/b.ts']),
   ],
-  posted: [{ entry: again, commitSha: 'p2c2', round: 2, copies: [again.fingerprint], outcome: 'fixed', changed: true }],
+  posted: [{ entry: againMoved, commitSha: 'p2c2', round: 2, copies: [again.fingerprint, againMoved.fingerprint], outcome: 'fixed', changed: true }],
   threads: [],
   writers: new Set(),
 };
@@ -64,7 +67,7 @@ describe('memory replay', () => {
       anchor: expect.objectContaining({ file: 'src/a.ts', line: 3, length: 2 }),
     }]);
     expect(first.facts).toEqual([{ sentence: 'Main checks the input before parse.', anchors: [expect.objectContaining({ file: 'src/b.ts', line: 2, length: 1 })] }]);
-    expect(first.outcomes.get(`src/a.ts\n${dismissed.fingerprint.slug}`)).toBe('dismissed');
+    expect(first.posted.get(stringifyFindingFingerprint(dismissed.fingerprint))?.outcome).toBe('dismissed');
   });
 
   it('hides only in rounds after the merge, on unchanged lines, and scores what became of the finding', async () => {

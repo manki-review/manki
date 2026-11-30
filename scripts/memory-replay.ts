@@ -15,6 +15,7 @@
 import * as github from '@actions/github';
 
 import { DEFAULT_CONFIG, resolveModel } from '../src/config';
+import { stringifyFindingFingerprint } from '../src/finding-fingerprint';
 import { postedOutcomes } from '../src/fix-rate';
 import type { PostedOutcome } from '../src/fix-rate';
 import { BOT_LOGIN, fetchFileLines, hasWriteAccess } from '../src/github';
@@ -48,17 +49,22 @@ export interface MergedRecords {
   writers: ReadonlySet<string>;
 }
 
-/** What one merged pull request leaves in memory, with its rounds and the outcome of each posted finding by `findingKey`. */
+/**
+ * What one merged pull request leaves in memory, with its rounds and its posted findings. `posted` holds each finding
+ * as `postedFindings` grouped it, under the `stringifyFindingFingerprint` key of every round's copy.
+ */
 export interface ReplayPr {
   number: number;
   mergedAt: string;
   rounds: RoundContext[];
-  outcomes: ReadonlyMap<string, PostedOutcome['outcome']>;
+  posted: ReadonlyMap<string, PostedOutcome>;
   decisions: Decision[];
   facts: Fact[];
 }
 
 export interface HiddenFinding {
+  /** The key of the finding's latest copy, the same for each round that raised it. */
+  key: string;
   title: string;
   file: string;
   line: number;
@@ -95,10 +101,6 @@ export interface ReplayReport {
   rounds: RoundReplay[];
 }
 
-function findingKey(entry: FindingFingerprintEntry): string {
-  return `${entry.fingerprint.file}\n${entry.fingerprint.slug}`;
-}
-
 /**
  * Returns what the merge of `pr` writes to memory. Each entry's lines are read at the commit they cite and must still
  * be there at the merge commit. Its anchor then points at their place there.
@@ -133,7 +135,7 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
 
   return {
     number: pr.number, mergedAt: pr.mergedAt, rounds: pr.rounds,
-    outcomes: new Map(pr.posted.map(p => [findingKey(p.entry), p.outcome])), decisions, facts,
+    posted: new Map(pr.posted.flatMap(p => p.copies.map(fp => [stringifyFindingFingerprint(fp), p] as const))), decisions, facts,
   };
 }
 
@@ -183,12 +185,16 @@ export async function replay(prs: ReplayPr[], readLines: ReadLines, sameDefects?
       { title: decision.title, file: decision.anchor.file, line: start, ...(decision.description && { description: decision.description }) },
       { title: entry.title ?? entry.fingerprint.slug, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, ...(description(entry) && { description: description(entry) }) },
     ])) : undefined;
-    const confirmedLater = (entry: FindingFingerprintEntry) => pr.rounds.some(r => r.meta.round > round.meta.round
-      && r.findings.entries.some(e => findingKey(e) === findingKey(entry) && [e.refutation, e.pairRefutation].some(x => x?.outcome === 'confirmed')));
-    const hidden = candidates.filter((_, i) => !answers || answers[i]).map(({ entry, decision, decidedIn }) => ({
-      title: entry.title ?? entry.fingerprint.slug, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, decidedIn, decision,
-      score: scoreHidden(pr.outcomes.get(findingKey(entry)), confirmedLater(entry)),
-    }));
+    const findingOf = (entry: FindingFingerprintEntry) => pr.posted.get(stringifyFindingFingerprint(entry.fingerprint));
+    const confirmedLater = (finding: PostedOutcome | undefined) => !!finding && pr.rounds.some(r => r.meta.round > round.meta.round
+      && r.findings.entries.some(e => findingOf(e) === finding && [e.refutation, e.pairRefutation].some(x => x?.outcome === 'confirmed')));
+    const hidden = candidates.filter((_, i) => !answers || answers[i]).map(({ entry, decision, decidedIn }) => {
+      const finding = findingOf(entry);
+      return {
+        key: stringifyFindingFingerprint((finding?.entry ?? entry).fingerprint), title: entry.title ?? entry.fingerprint.slug,
+        file: entry.fingerprint.file, line: entry.fingerprint.lineStart, decidedIn, decision, score: scoreHidden(finding?.outcome, confirmedLater(finding)),
+      };
+    });
 
     replayed.push({
       pr: pr.number, round: round.meta.round, hidden, kept: candidates.length - hidden.length,
@@ -213,7 +219,7 @@ const tokensOf = (facts: Fact[]) => sum(facts.map(factTokens));
  */
 export function renderReplay(report: ReplayReport, repo: string): string {
   const { rounds } = report;
-  const scores = new Map(rounds.flatMap(r => r.hidden.map(h => [`${r.pr}\n${h.file}\n${h.title}`, h.score] as const)));
+  const scores = new Map(rounds.flatMap(r => r.hidden.map(h => [`${r.pr}\n${h.key}`, h.score] as const)));
   const count = (score: HideScore) => [...scores.values()].filter(s => s === score).length;
   const withFacts = rounds.filter(r => r.finderFacts.length > 0 || r.judgeFacts.length > 0);
   const finderTokens = withFacts.map(r => tokensOf(r.finderFacts));
