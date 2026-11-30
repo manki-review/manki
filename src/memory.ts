@@ -9,7 +9,7 @@ type Octokit = ReturnType<typeof github.getOctokit>;
 
 interface StoredFile {
   sha?: string;
-  /** Decoded content, or `null` when the file is missing or too large to read. */
+  /** Decoded content, or `null` when the file is missing or cannot be read. */
   text: string | null;
 }
 
@@ -348,23 +348,32 @@ export async function appendMemoryLine(store: MemoryStore, file: string, entry: 
   await store.append(file, [JSON.stringify(redactSecretsDeep(entry))], commitMessage(message));
 }
 
-/** Reads `path`. A missing file gives no sha and no text, and any other failure throws. */
+/**
+ * Reads `path`. A missing file gives no sha and no text, and any other failure of the read throws. A file over 1 MB,
+ * whose content the contents API leaves out, is read as its blob, and one whose blob fails gives its sha and no text.
+ */
 async function fetchStoredFile(
   octokit: Octokit,
   owner: string,
   repo: string,
   path: string,
 ): Promise<StoredFile> {
+  let data: Awaited<ReturnType<Octokit['rest']['repos']['getContent']>>['data'];
   try {
-    const { data } = await octokit.rest.repos.getContent({ owner, repo, path });
-    if (!('sha' in data)) return { text: null };
-    const text = 'content' in data && data.encoding === 'base64'
-      ? Buffer.from(data.content, 'base64').toString('utf-8')
-      : null;
-    return { sha: data.sha, text };
+    ({ data } = await octokit.rest.repos.getContent({ owner, repo, path }));
   } catch (error: unknown) {
     if ((error as { status?: number }).status === 404) return { text: null };
     throw error;
+  }
+  if (!('sha' in data)) return { text: null };
+  if ('content' in data && data.encoding === 'base64') return { sha: data.sha, text: Buffer.from(data.content, 'base64').toString('utf-8') };
+  if (data.type !== 'file') return { sha: data.sha, text: null };
+  try {
+    const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: data.sha });
+    return { sha: data.sha, text: Buffer.from(blob.data.content, blob.data.encoding === 'base64' ? 'base64' : 'utf-8').toString('utf-8') };
+  } catch (error) {
+    core.info(`Could not read the blob of ${path}: ${error}`);
+    return { sha: data.sha, text: null };
   }
 }
 
