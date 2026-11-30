@@ -136,7 +136,8 @@ describe('renderReport', () => {
       '| o/other | 1 | 1 | 0 | 0 | 100% | 100% |',
       '| o/r | 4 | 2 | 1 | 1 | 50% | 67% |',
     ].join('\n'));
-    expect(report).toContain('| posted | fixed | dismissed | untouched | precision |\n| ---: | ---: | ---: | ---: | ---: |\n| 1 | 1 | 0 | 0 | 100% |');
+    // Only the blocker of the line with `format` counts.
+    expect(report).toContain('| posted | fixed | changed | deferred | dismissed | unanswered | unknown | precision |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n| 1 | 1 | 0 | 0 | 0 | 0 | 0 | 100% |');
     expect(report).toContain('| blocker | 5 | 3 | 1 | 1 |\n| warning | 1 | 1 | 0 | 0 |\n| note | 2 | 1 | 1 | 0 |');
     expect(report).toContain('| line-changed | 5 |\n| reply-withdrawn | 2 |\n| untouched | 1 |');
     expect(report.split('## Missed blockers')[1]).toBe([

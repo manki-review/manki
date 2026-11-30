@@ -41,14 +41,43 @@ interface IssueSource {
   postedIn: 'review thread' | 'review';
 }
 
+/** Returns the issues Manki filed for a finding, each with the finding id its marker names: the open ones, or with `all` the closed ones too. */
+async function filedIssues(octokit: Octokit, bot: BotIdentity, owner: string, repo: string, state: 'open' | 'all'): Promise<Array<{ number: number; id: string; body: string }>> {
+  const filed: Array<{ number: number; id: string; body: string }> = [];
+  for (const creator of bot.logins) {
+    for (const issue of await octokit.paginate(octokit.rest.issues.listForRepo, { owner, repo, creator, state, per_page: 100 })) {
+      const id = issue.pull_request ? undefined : ownMarker(issue.body ?? '', FILED_ISSUE_OPENER);
+      if (id) filed.push({ number: issue.number, id, body: issue.body ?? '' });
+    }
+  }
+  return filed;
+}
+
 /** Returns the open issue Manki already filed for the finding `id`, if any. A closed one tracks nothing, so a tick files a new one. */
 async function findFiledIssue(octokit: Octokit, bot: BotIdentity, owner: string, repo: string, id: string): Promise<number | undefined> {
-  for (const creator of bot.logins) {
-    const issues = await octokit.paginate(octokit.rest.issues.listForRepo, { owner, repo, creator, state: 'open', per_page: 100 });
-    const filed = issues.find(issue => !issue.pull_request && ownMarker(issue.body ?? '', FILED_ISSUE_OPENER) === id);
-    if (filed) return filed.number;
-  }
-  return undefined;
+  return (await filedIssues(octokit, bot, owner, repo, 'open')).find(issue => issue.id === id)?.number;
+}
+
+/** Returns the file and line that the issue box id `id` names. A listed finding has no hidden data for them. */
+function boxPlace(id: string): { file: string; line: number } {
+  const [, encodedFile = '', line = '0'] = id.match(/^(.*):(\d+):[^:]*$/) ?? [];
+  return { file: decodeURIComponent(encodedFile), line: Number(line) };
+}
+
+/**
+ * Returns where the findings sit that Manki filed as issues from a box in a review body of pull request `prNumber`,
+ * open or closed. The issue's own line says which pull request and which kind of message it was filed from.
+ */
+export async function filedFromReviews(octokit: Octokit, bot: BotIdentity, owner: string, repo: string, prNumber: number): Promise<Array<{ file: string; line: number }>> {
+  const source = new RegExp(`^Found by Manki in #${prNumber}[ .].* See the \\[review\\]\\(`);
+  return (await filedIssues(octokit, bot, owner, repo, 'all')).flatMap(issue => {
+    if (!source.test(issue.body.split('\n\n').at(-2) ?? '')) return [];
+    try {
+      return [boxPlace(issue.id)];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /**
@@ -208,9 +237,7 @@ export async function handleReviewBoxTick(
     const sayNotFiled = (text: string): Promise<unknown> => octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber, body: withMarkers(text, BOT_MARKER) })
       .catch((reportError: unknown) => core.warning(`Failed to report the failed filing of ${id}: ${reportError}`));
     const finding = bodyFinding(review.body, id);
-    // The id names the finding's file and line, which a listed finding has no hidden data for.
-    const [, encodedFile = '', line = '0'] = id.match(/^(.*):(\d+):[^:]*$/) ?? [];
-    const file = decodeURIComponent(encodedFile);
+    const { file, line } = boxPlace(id);
     let filed: { number: number; existing: boolean } | undefined;
     if (!finding) {
       core.warning(`Found no finding for the ticked issue box ${id} in review ${review.id}`);
@@ -218,7 +245,7 @@ export async function handleReviewBoxTick(
     } else {
       try {
         filed = await fileOrLink(octokit, bot, owner, repo, prNumber, id, {
-          title: finding.title, text: finding.text, file, line: Number(line), commit: reviewedCommit(review), postedAt: review.html_url, postedIn: 'review',
+          title: finding.title, text: finding.text, file, line, commit: reviewedCommit(review), postedAt: review.html_url, postedIn: 'review',
         }, editor);
         core.info(`${filed.existing ? 'Linked' : 'Filed'} issue #${filed.number} for finding ${id}`);
       } catch (error) {
