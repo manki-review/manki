@@ -144,7 +144,7 @@ function fullyPopulatedContext(): RoundContext {
       crossRoundSuppressed: 0,
     },
     dedup: { staticDropped: 1, llmDropped: 0, durationMs: 200 },
-    memory: { suppressionsApplied: 1 },
+    memory: { loadStatus: 'loaded' },
     findings: {
       count: 3,
       severityCounts: { blocker: 0, warning: 1, note: 2 },

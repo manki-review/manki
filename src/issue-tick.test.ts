@@ -391,15 +391,17 @@ describe('handleReviewBoxTick', () => {
 });
 
 describe('settleTickedBox', () => {
-  const tickedBox = (box: Parameters<typeof messageBox>[0], id?: string) => messageBox(box, id).replace('- [ ]', '- [x]');
+  const tickedBox = (box: Parameters<typeof messageBox>[0]) => messageBox(box).replace('- [ ]', '- [x]');
 
-  it('replaces only the ticked box of the kind and id, in a comment, a review or a review comment, and keeps everything else', async () => {
+  it('replaces only the ticked box of the kind, in a comment, a review or a review comment, and keeps everything else', async () => {
     // A box a model wrote into a fenced fix is no box, ticked or not.
     const fenced = `\`\`\`\n${tickedBox('again')}\n\`\`\``;
-    const body = `Retry with /manki review.\r\n\n${tickedBox('again')}\r\n\n${tickedBox('forget', 'learn-1')}\n\n${tickedBox('forget', 'learn-2')}\n\n${fenced}`;
-    expect(tickedMessageBoxes(body)).toEqual([{ box: 'again' }, { box: 'forget', id: 'learn-1' }, { box: 'forget', id: 'learn-2' }]);
+    const body = `Retry with /manki review.\r\n\n${tickedBox('again')}\r\n\n${tickedBox('check')}\n\n${tickedBox('dismiss')}\n\n${fenced}`;
+    expect(tickedMessageBoxes(body)).toEqual([{ box: 'again' }, { box: 'check' }, { box: 'dismiss' }]);
     // A box counts only right under its anchor, so a ticked line someone pasted elsewhere is no box.
     expect(tickedMessageBoxes('- [x] Review again <!-- manki-box:again -->')).toEqual([]);
+    // A Forget this learning box an older message carries, with the id of its learning, still counts.
+    expect(tickedMessageBoxes('<!-- manki-issue-box -->\n- [x] Forget this learning <!-- manki-box:forget:learn-1 -->')).toEqual([{ box: 'forget' }]);
     // Each box a message names is added once, and a step it does not name adds nothing.
     expect(withMessageBoxes('Text.', ['again', false, undefined, 'again', 'check'])).toBe(`Text.\n\n${messageBox('again')}\n\n${messageBox('check')}`);
     expect(withMessageBoxes('Text.', [false])).toBe('Text.');
@@ -407,40 +409,40 @@ describe('settleTickedBox', () => {
     const comment = { getComment: jest.fn(async () => ({ data: { body } })), updateComment: jest.fn().mockResolvedValue({}) };
     Object.assign(octokit.rest.issues, comment);
 
-    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'comment', id: 3 }, 'again', undefined, 'bob');
+    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'comment', id: 3 }, 'again', 'bob');
     const settled = comment.updateComment.mock.calls[0][0] as { comment_id: number; body: string };
     expect(settled.comment_id).toBe(3);
     expect(settled.body).toBe(body.replace(`${tickedBox('again')}\r`, '<!-- manki-issue-box -->\nReview again requested by `@bob`\r'));
-    expect(tickedMessageBoxes(settled.body)).toEqual([{ box: 'forget', id: 'learn-1' }, { box: 'forget', id: 'learn-2' }]);
+    expect(tickedMessageBoxes(settled.body)).toEqual([{ box: 'check' }, { box: 'dismiss' }]);
 
     // Without an editor the action did not run, so the box is put back unticked for another try.
     octokit.seed(body);
-    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'forget', 'learn-2', undefined);
-    expect(octokit.rest.pulls.updateReview).toHaveBeenCalledWith({ owner: 'o', repo: 'r', pull_number: 5, review_id: 4, body: body.replace(tickedBox('forget', 'learn-2'), messageBox('forget', 'learn-2')) });
+    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'dismiss', undefined);
+    expect(octokit.rest.pulls.updateReview).toHaveBeenCalledWith({ owner: 'o', repo: 'r', pull_number: 5, review_id: 4, body: body.replace(tickedBox('dismiss'), messageBox('dismiss')) });
     octokit.seed(body);
-    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review_comment', id: 6 }, 'forget', 'learn-1', 'bob');
-    expect(octokit.rest.pulls.updateReviewComment).toHaveBeenLastCalledWith({ owner: 'o', repo: 'r', comment_id: 6, body: body.replace(tickedBox('forget', 'learn-1'), '<!-- manki-issue-box -->\nForget this learning requested by `@bob`') });
+    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review_comment', id: 6 }, 'check', 'bob');
+    expect(octokit.rest.pulls.updateReviewComment).toHaveBeenLastCalledWith({ owner: 'o', repo: 'r', comment_id: 6, body: body.replace(tickedBox('check'), '<!-- manki-issue-box -->\nCheck approval requested by `@bob`') });
 
     // A box with a label of its own keeps it, whether it names who asked or is put back.
     const anyway = `Text.\n\n<!-- manki-issue-box -->\n- [x] Review anyway <!-- manki-box:again -->`;
     octokit.seed(anyway);
-    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'again', undefined, 'bob');
+    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'again', 'bob');
     expect(octokit.rest.pulls.updateReview).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'Text.\n\n<!-- manki-issue-box -->\nReview anyway requested by `@bob`' }));
     octokit.seed(anyway);
-    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'again', undefined, undefined);
-    expect(octokit.rest.pulls.updateReview).toHaveBeenLastCalledWith(expect.objectContaining({ body: `Text.\n\n${messageBox('again', undefined, 'Review anyway')}` }));
+    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'again', undefined);
+    expect(octokit.rest.pulls.updateReview).toHaveBeenLastCalledWith(expect.objectContaining({ body: `Text.\n\n${messageBox('again', 'Review anyway')}` }));
 
     // A box no longer ticked, as once another run settled it, leaves the message as it is.
     octokit.rest.pulls.updateReviewComment.mockClear();
     octokit.seed(withMessageBoxes('Text.', ['dismiss']));
-    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review_comment', id: 6 }, 'dismiss', undefined, 'bob');
+    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review_comment', id: 6 }, 'dismiss', 'bob');
     expect(octokit.rest.pulls.updateReviewComment).not.toHaveBeenCalled();
   });
 
   it('logs a failed update and does not throw', async () => {
     const octokit = makeOctokit();
     octokit.rest.pulls.getReview.mockRejectedValueOnce(new Error('GitHub is down'));
-    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'check', undefined, 'bob');
+    await settleTickedBox(octokit as never, 'o', 'r', 5, { kind: 'review', id: 4 }, 'check', 'bob');
     expect(core.warning).toHaveBeenCalledWith('Failed to update the Check approval box of review 4: GitHub is down');
   });
 });

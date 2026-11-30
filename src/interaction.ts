@@ -4,8 +4,6 @@ import * as github from '@actions/github';
 import { assertWritesAllowed } from './abort';
 import { tokenServiceCalls } from './auth';
 import { LLMCall, LLMClient, recordCalls, SendMessageOptions } from './providers';
-import { messageBox } from './issue-box';
-import { MemoryStore, patternMatchesTitle, writeSuppression, writeLearning, removeLearning, removeSuppression, sanitizeMemoryField } from './memory';
 import { BotIdentity, dynamicFence, findingLocation, hasWriteAccess, inline, isBotLogin, isBotUser, MANKI_VERSION, authorClearRole, reactToIssueComment, reactToReviewComment, awaitPushedHead, HeadedPull, readChangesSince, fetchPRDiff, sanitizeMarkdown, TooManyFilesError } from './github';
 import { bodyWarnings, dismissedWarningMarker, fencePrText, truncateDiff } from './review';
 import { closeRawDiff, diffSections, findClosedPattern, parsePRDiff, reviewableDiff } from './diff';
@@ -206,13 +204,13 @@ function staysOpenNote(thread: { isSecurity?: boolean; disprovedBlocker?: boolea
     : `This is a ${kind}, so the thread stays open until ${until}.`) + author;
 }
 
-const FORGET_USAGE = 'Search term too short: it needs at least 3 characters.\n\nUsage:\n- `/manki forget <text>` removes a learning.\n- `/manki forget suppression <pattern>` removes a suppression.';
-
-const DISMISS_USAGE = 'Usage:\n- `/manki dismiss` as a reply in a Manki finding\'s thread dismisses that finding.\n- `/manki dismiss <finding title>` names a finding Manki posted on this PR by part of its title and stores a suppression, so later reviews do not raise findings with that title. A warning listed only in a review body is dismissed on this PR alone, with no suppression.';
+const DISMISS_USAGE = 'Usage:\n- `/manki dismiss` as a reply in a Manki finding\'s thread dismisses that finding.\n- `/manki dismiss <finding title>` names a warning the last review body listed by part of its title, and dismisses it on this PR.';
 
 const DISMISS_NO_FINDING = `Nothing was dismissed, since no finding was named.\n\n${DISMISS_USAGE}`;
 
-const DISMISS_TOO_SHORT = `No suppression was stored, since a finding name needs at least 3 characters.\n\n${DISMISS_USAGE}`;
+const DISMISS_TOO_SHORT = `Nothing was dismissed, since a finding name needs at least 3 characters.\n\n${DISMISS_USAGE}`;
+
+const DISMISS_OUTSIDE_THREAD = `Nothing was dismissed, since this is not the thread of a Manki finding.\n\n${DISMISS_USAGE}`;
 
 const DISMISS_FAILED = 'Could not resolve this thread. The run log has the reason.';
 
@@ -220,9 +218,9 @@ const DISMISS_PR_CLOSED = 'Nothing was dismissed, since this pull request is mer
 
 const DISMISS_LOOKUP_FAILED = 'Could not read the findings Manki posted on this PR, so nothing was dismissed. The run log has the reason.';
 
-const MEMORY_DISABLED = 'Review memory is off for this repo. Add `memory.enabled: true` to `.manki.yml` to turn it on. When it is on already, the run log says why memory was skipped, such as `memory.repo` without `memory_repo_token`.';
+const REMEMBER_REBUILT = 'Nothing was saved, since Manki\'s review memory is being rebuilt.';
 
-const GLOBAL_MEMORY_BY_HAND = 'Nothing was stored. Global memory applies to every repo, so the owner of the memory repository edits `_global/` by hand.';
+const FORGET_REBUILT = 'Nothing was removed, since Manki\'s review memory is being rebuilt and holds no entries.';
 
 const MAX_REPLY_DEPTH = 20;
 
@@ -504,22 +502,6 @@ function fixReviewNote(file: string, evidenceFiles: string[] = []): string {
   return `A review confirms the fix only after a push changes the thread's file ${inline(file)}${cited}.`;
 }
 
-/**
- * Saves the learning a withdrawn finding leaves: on `path`, findings like `title` do not apply, for the reason the
- * developer gave. Returns the sentence that tells the developer what was saved and how to remove it, with the box that removes it.
- */
-async function saveWithdrawnLearning(memory: MemoryStore, owner: string, repo: string, prNumber: number, path: string, title: string, developerReply: string): Promise<string> {
-  const id = `learn-${Date.now()}`;
-  // The developer's own words, never the model's, since PR content the model read could steer what it writes.
-  const reason = sanitizeMemoryField(developerReply.replace(/\s+/g, ' ').trim().slice(0, 300));
-  const content = `Findings like "${sanitizeMemoryField(title.slice(0, 120))}" do not apply on \`${findingLocation({ file: path, line: 0 })}\`: ${reason}`;
-  await writeLearning(memory, {
-    id, content, scope: 'repo', path, source: `${owner}/${repo}#${prNumber}`, created_at: new Date().toISOString().split('T')[0],
-  });
-  core.info(`Saved learning ${id} for ${path}`);
-  return `Saved a learning for \`${findingLocation({ file: path, line: 0 })}\`, so findings like this one are not raised there again. \`/manki forget ${id}\` removes it.\n\n${messageBox('forget', id)}`;
-}
-
 const MAX_UNANSWERED_REASON_CHARS = 200;
 
 /**
@@ -589,9 +571,8 @@ const HEAD_KEPT_MOVING = 'I did not check this reply, since the pull request got
  * as they are now. `checkReply` checks the model's answer in code before anything acts on it, and a statement about the
  * description counts only by its own look at that text. A fix the reply places in another pull request is checked by
  * `checkFixedElsewhere`, and the result only answers the reply and marks it for the dismissal note: it settles nothing.
- * With `config`, a reply in a guarded thread the PR author resolved reopens the thread, and the answer says why. A
- * "Withdrawn." saves a learning in `memory` only once the thread is resolved, and the posted
- * answer is then edited to say so. On a merged or closed PR the reply is answered and nothing else happens. Throws when
+ * With `config`, a reply in a guarded thread the PR author resolved reopens the thread, and the answer says why. On a
+ * merged or closed PR the reply is answered and nothing else happens. Throws when
  * the reply gets no answer, after saying so in a thread that is Manki's. The model reads no file the `closed_paths` of
  * `config` closes: the diff leaves them out, and `loadWorkspace` checks out the head without them. With `closedUnknown`,
  * the thread gets that note and no model is asked. The reply is read on the newest commit of the PR's branch, and once
@@ -605,7 +586,6 @@ export async function handleReviewCommentReply(
   owner: string,
   repo: string,
   prNumber: number,
-  memory?: MemoryStore,
   loadWorkspace?: (commit?: string) => Promise<string | undefined>,
   config?: ReviewConfig,
   closedUnknown?: string,
@@ -764,7 +744,7 @@ export async function handleReviewCommentReply(
     }
     if (now.head !== head) {
       core.info(`The PR head moved from ${head?.slice(0, 7)} to ${now.head?.slice(0, 7)}, reading the reply again`);
-      await handleReviewCommentReply(octokit, bot, client, owner, repo, prNumber, memory, loadWorkspace, config, closedUnknown, true);
+      await handleReviewCommentReply(octokit, bot, client, owner, repo, prNumber, loadWorkspace, config, closedUnknown, true);
       return;
     }
     const fixClaim = elsewhere && !closed ? { pr: checked.fixedIn!, status: 'answer' in elsewhere ? 'confirmed' as const : 'unconfirmed' as const } : undefined;
@@ -853,7 +833,6 @@ export async function handleReviewCommentReply(
     const replaces = roundReply ? [`This answer reads your reply and replaces the verdict of the review of \`${roundReply.commit.slice(0, 7)}\` above.`] : [];
 
     // A thread gets one Manki fix confirmation per head unless a second lifts a hold, but a writer's "Fixed." can still resolve it.
-    let addNote: ((note: string) => Promise<unknown>) | undefined;
     if (!posts) {
       core.info(`Thread ${thread?.id} already confirms the fix on ${head?.slice(0, 7)}, so the reply posts no second one`);
     } else {
@@ -902,27 +881,14 @@ export async function handleReviewCommentReply(
         ...(noted && reopen ? reopen.markers : []),
         ...(settled && thread && mayClear && senderLogin ? [clearRecordMarker(senderLogin)] : []),
       ];
-      const { data: posted } = await octokit.rest.pulls.createReplyForReviewComment({
+      await octokit.rest.pulls.createReplyForReviewComment({
         owner,
         repo,
         pull_number: prNumber,
         comment_id: comment.id,
         body: withMarkers(text.join('\n\n'), ...markers),
       });
-      addNote = note => octokit.rest.pulls.updateReviewComment({ owner, repo, comment_id: posted.id, body: withMarkers([...text, note].join('\n\n'), ...markers) });
       core.info('Posted reply to review comment');
-    }
-
-    // A finding whose thread is not cleared is not settled, so it leaves no learning. A security finding never teaches
-    // the reviewers to skip a pattern, and only a writer's reply can change memory.
-    if (cleared && addNote && settled === 'Withdrawn' && !isSecurity && filePath && memory && await commenterCanWrite(octokit, owner, repo)) {
-      const title = parseFindingData(findingBody)?.title ?? filePath;
-      const saved = await saveWithdrawnLearning(memory, owner, repo, prNumber, filePath, title, comment.body ?? '')
-        .catch((error: unknown) => {
-          core.warning(`Failed to save the learning of a withdrawn finding: ${error}`);
-          return undefined;
-        });
-      if (saved) await addNote(saved).catch((error: unknown) => core.warning(`Saved the learning, but failed to say so in the answer: ${error}`));
     }
   } catch (error) {
     // The first read also says it for the second one, which can fail before it finds the thread.
@@ -945,7 +911,6 @@ export async function handlePRComment(
   owner: string,
   repo: string,
   issueNumber: number,
-  memory?: MemoryStore,
   config?: ReviewConfig,
   configHeld = false,
   closedUnknown?: string,
@@ -991,20 +956,20 @@ export async function handlePRComment(
       break;
     }
     case 'dismiss': {
-      const dismissal = await handleDismiss(octokit, bot, owner, repo, issueNumber, command.args, memory, true);
+      const dismissal = await handleDismiss(octokit, bot, owner, repo, issueNumber, command.args);
       await octokit.rest.issues.createComment({
         owner, repo, issue_number: issueNumber, body: withMarkers(dismissal?.note ?? DISMISS_NO_FINDING, BOT_MARKER, ...(dismissal?.markers ?? [])),
       });
-      if (dismissal?.stored || dismissal?.markers.length) await reactToIssueComment(octokit, owner, repo, commentId, '+1');
+      if (dismissal?.markers.length) await reactToIssueComment(octokit, owner, repo, commentId, '+1');
       break;
     }
     case 'remember':
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
-      await handleRemember(octokit, owner, repo, issueNumber, command.args, memory);
+      await postNote(REMEMBER_REBUILT);
       break;
     case 'forget':
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
-      await handleForget(octokit, owner, repo, issueNumber, command.args, memory);
+      await postNote(FORGET_REBUILT);
       break;
     case 'check':
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
@@ -1095,17 +1060,24 @@ async function listedWarnings(
   octokit: Octokit, bot: BotIdentity, owner: string, repo: string, prNumber: number, pattern: string,
 ): Promise<{ round: number; entries: FindingFingerprintEntry[]; incomplete: boolean }> {
   const { priorRounds, priorRoundsIncomplete } = await fetchPriorRoundContexts(octokit, bot, owner, repo, prNumber);
-  const entries = bodyWarnings(priorRounds).filter(e => e.severity === 'warning' && !isGuardedFinding(e.tags, e.reviewers ?? [e.specialist]) && patternMatchesTitle(pattern, e.title ?? ''));
+  const entries = bodyWarnings(priorRounds).filter(e => e.severity === 'warning' && !isGuardedFinding(e.tags, e.reviewers ?? [e.specialist]) && namesTitle(pattern, e.title ?? ''));
   return { round: priorRounds.at(-1)?.meta.round ?? 0, entries, incomplete: !!priorRoundsIncomplete };
 }
 
 /**
- * Stores a suppression for the finding `findingRef` names. Returns the note to post, and whether the suppression was
- * stored, or `undefined` when `findingRef` names none. A suppression hides findings on every PR, so only text that matches
- * a finding Manki posted on this PR is stored, and nothing on a merged or closed PR. `named` says whether it matched one.
- * With `listed`, the text may also name a warning the last review body listed or carried, by `listedWarnings`. For
- * someone with write access, the answer then ends that warning's carry on this PR with `markers`, and stores no
- * suppression for it.
+ * Whether `text` names the finding titled `title` by part of it. Backticks are ignored, since a command cannot carry
+ * inline code and GitHub shows a title's code without them.
+ */
+function namesTitle(text: string, title: string): boolean {
+  const plain = (value: string) => value.replace(/`/g, '').toLowerCase();
+  const textPlain = plain(text);
+  return textPlain.length >= 3 && plain(title).includes(textPlain);
+}
+
+/**
+ * Dismisses on this PR the warnings that the last review body listed or carried and that `findingRef` names, by
+ * `listedWarnings`. Returns the note to post, with the `markers` that end each warning's carry for someone with write
+ * access, or `undefined` when `findingRef` is empty. Nothing is dismissed on a merged or closed PR.
  */
 async function handleDismiss(
   octokit: Octokit,
@@ -1114,69 +1086,26 @@ async function handleDismiss(
   repo: string,
   prNumber: number,
   findingRef: string,
-  memory?: MemoryStore,
-  listed = false,
-): Promise<{ note: string; named: boolean; stored: boolean; markers: string[] } | undefined> {
-  if (eventPrClosed()) return { note: DISMISS_PR_CLOSED, named: false, stored: false, markers: [] };
+): Promise<{ note: string; markers: string[] } | undefined> {
+  if (eventPrClosed()) return { note: DISMISS_PR_CLOSED, markers: [] };
   if (!findingRef.trim()) return undefined;
   const sanitizedPattern = findingRef
     .replace(/</g, '').replace(/>/g, '')
     .slice(0, 200)
     .trim();
 
-  if (sanitizedPattern.length < 3) return { note: DISMISS_TOO_SHORT, named: false, stored: false, markers: [] };
+  if (sanitizedPattern.length < 3) return { note: DISMISS_TOO_SHORT, markers: [] };
 
-  let threads: ReviewThread[];
-  try {
-    threads = await fetchBotReviewThreads(octokit, bot, owner, repo, prNumber);
-  } catch (error) {
-    core.warning(`Failed to read the findings a dismiss names: ${error}`);
-    return { note: DISMISS_LOOKUP_FAILED, named: false, stored: false, markers: [] };
-  }
-  const warnings = listed ? await listedWarnings(octokit, bot, owner, repo, prNumber, sanitizedPattern) : undefined;
-  const onThread = threads.some(t => patternMatchesTitle(sanitizedPattern, t.findingTitle));
-  if (!onThread && !warnings?.entries.length) {
+  const warnings = await listedWarnings(octokit, bot, owner, repo, prNumber, sanitizedPattern);
+  if (!warnings.entries.length) {
     // A record that could not be read may list the warning the text names.
-    if (warnings?.incomplete) return { note: DISMISS_LOOKUP_FAILED, named: false, stored: false, markers: [] };
-    return { note: `No finding Manki posted on this PR matches ${inline(sanitizedPattern)}, so nothing was dismissed.\n\n${DISMISS_USAGE}`, named: false, stored: false, markers: [] };
+    if (warnings.incomplete) return { note: DISMISS_LOOKUP_FAILED, markers: [] };
+    return { note: `No warning the last review body listed matches ${inline(sanitizedPattern)}, so nothing was dismissed. A finding with its own thread is dismissed by a reply in that thread.\n\n${DISMISS_USAGE}`, markers: [] };
   }
 
   const isTrusted = await commenterCanWrite(octokit, owner, repo);
-  const listedNote = warnings?.entries.length ? listedDismissNote(warnings.entries, isTrusted) : undefined;
-  const markers = isTrusted && warnings ? warnings.entries.map(e => dismissedWarningMarker(warnings.round, stringifyFindingFingerprint(e.fingerprint))) : [];
-  if (!onThread) return { note: listedNote!, named: true, stored: false, markers };
-
-  if (!isTrusted) {
-    core.info('Dismiss from non-collaborator — acknowledging but not persisting suppression');
-  }
-
-  let stored = false;
-  if (isTrusted && memory) {
-    try {
-      await writeSuppression(memory, {
-        id: `supp-${Date.now()}`,
-        pattern: sanitizedPattern,
-        reason: `Dismissed by user on PR #${prNumber}`,
-        created_by: github.context.actor,
-        created_at: new Date().toISOString().split('T')[0],
-        pr_ref: `${owner}/${repo}#${prNumber}`,
-      });
-      stored = true;
-      core.info(`Wrote suppression for "${findingRef}" to memory repo`);
-    } catch (error) {
-      core.warning(`Failed to write suppression: ${error}`);
-    }
-  }
-
-  const pattern = inline(sanitizedPattern);
-  const withListed = (note: string) => [note, ...(listedNote ? [listedNote] : [])].join('\n\n');
-  if (stored) return { note: withListed(`Dismissed: ${pattern}. Stored as a suppression in review memory.`), named: true, stored, markers };
-  const why = !memory
-    ? 'review memory is off or was skipped for this run.'
-    : !isTrusted
-      ? 'only collaborators can store a dismissal in review memory.'
-      : 'the write to review memory failed. The run log has the reason.';
-  return { note: withListed(`Nothing was stored for ${pattern}, since ${why} Later reviews can raise it again.`), named: true, stored, markers };
+  const markers = isTrusted ? warnings.entries.map(e => dismissedWarningMarker(warnings.round, stringifyFindingFingerprint(e.fingerprint))) : [];
+  return { note: listedDismissNote(warnings.entries, isTrusted), markers };
 }
 
 /** Returns the note on a dismiss of the warnings `entries` that a review body listed or carried, by someone `trusted` with write access or not. */
@@ -1186,7 +1115,7 @@ function listedDismissNote(entries: FindingFingerprintEntry[], trusted: boolean)
   if (!trusted) return `Only someone with write access can dismiss a warning listed in a review body, so ${titles} ${one ? 'stays' : 'stay'} listed.`;
   const holding = entries.filter(e => e.holds).map(e => inline(e.title ?? ''));
   const hold = holding.length ? ` ${holding.join(', ')} still ${holding.length === 1 ? 'holds' : 'hold'} the approval until the next review, which a push or the Review again box starts.` : '';
-  return `Dismissed on this PR: ${titles}. Later reviews of this PR no longer list ${one ? 'it as an earlier warning' : 'them as earlier warnings'}.${hold} No suppression is stored, so other PRs can still raise ${one ? 'it' : 'them'}.`;
+  return `Dismissed on this PR: ${titles}. Later reviews of this PR no longer list ${one ? 'it as an earlier warning' : 'them as earlier warnings'}.${hold} Other PRs can still raise ${one ? 'it' : 'them'}.`;
 }
 
 /**
@@ -1242,180 +1171,8 @@ async function handleHelp(
     owner,
     repo,
     issue_number: prNumber,
-    body: withMarkers(`| Command | What it does |\n|---|---|\n| \`/manki review\` | Reviews the head commit unless Manki's newest review of it is complete, and otherwise checks whether it can approve. Tick the review box in the settings block to review it again |\n| \`/manki explain [topic]\` | Explains something about this PR |\n| \`/manki check\` | Checks for open blocking threads and approves when there are none |\n| \`/manki dismiss [finding]\` | Dismisses a finding |\n| \`/manki remember <instruction>\` | Stores an instruction for future reviews |\n| \`/manki forget <text>\` | Removes a learning or suppression |\n| \`/manki allow @<login>\` | Lets an account without write access use Manki in this repository. Needs the \`maintain\` or \`admin\` role |\n| \`/manki disallow @<login>\` | Takes that back. Needs the \`maintain\` or \`admin\` role |\n| \`/manki allowed\` | Lists the accounts allowed to use Manki here, for anyone with write access or on that list |\n| \`/manki help\` | Shows this message |\n\n\`@manki-review\` works as the prefix too. A reply to a Manki review comment gets an answer in its thread.`, BOT_MARKER),
+    body: withMarkers(`| Command | What it does |\n|---|---|\n| \`/manki review\` | Reviews the head commit unless Manki's newest review of it is complete, and otherwise checks whether it can approve. Tick the review box in the settings block to review it again |\n| \`/manki explain [topic]\` | Explains something about this PR |\n| \`/manki check\` | Checks for open blocking threads and approves when there are none |\n| \`/manki dismiss [finding]\` | Dismisses a finding |\n| \`/manki remember <instruction>\` | Saves nothing while review memory is being rebuilt |\n| \`/manki forget <text>\` | Removes nothing while review memory is being rebuilt |\n| \`/manki allow @<login>\` | Lets an account without write access use Manki in this repository. Needs the \`maintain\` or \`admin\` role |\n| \`/manki disallow @<login>\` | Takes that back. Needs the \`maintain\` or \`admin\` role |\n| \`/manki allowed\` | Lists the accounts allowed to use Manki here, for anyone with write access or on that list |\n| \`/manki help\` | Shows this message |\n\n\`@manki-review\` works as the prefix too. A reply to a Manki review comment gets an answer in its thread.`, BOT_MARKER),
   });
-}
-
-async function handleRemember(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  prNumber: number,
-  instruction: string,
-  memory?: MemoryStore,
-): Promise<void> {
-  const isTrusted = await commenterCanWrite(octokit, owner, repo);
-
-  if (!isTrusted) {
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: prNumber,
-      body: withMarkers('Only repo collaborators can add to review memory.', BOT_MARKER),
-    });
-    return;
-  }
-
-  if (!instruction || instruction.trim().length < 10) {
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: prNumber,
-      body: withMarkers(`Too short to store: an instruction needs at least 10 characters, for example \`/manki remember always check for SQL injection in query builders\`.`, BOT_MARKER),
-    });
-    return;
-  }
-
-  if (instruction.trim().toLowerCase().startsWith('global:')) {
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: prNumber,
-      body: withMarkers(GLOBAL_MEMORY_BY_HAND, BOT_MARKER),
-    });
-    return;
-  }
-
-  if (!memory) {
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: prNumber,
-      body: withMarkers(MEMORY_DISABLED, BOT_MARKER),
-    });
-    return;
-  }
-
-  const sanitized = sanitizeMemoryField(instruction.trim());
-
-  try {
-    await writeLearning(memory, {
-      id: `learn-${Date.now()}`,
-      content: sanitized,
-      scope: 'repo',
-      source: `${owner}/${repo}#${prNumber}`,
-      created_at: new Date().toISOString().split('T')[0],
-    });
-
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: prNumber,
-      body: withMarkers(`Stored for future reviews: ${inline(sanitized)}`, BOT_MARKER),
-    });
-
-    core.info(`Stored learning: "${sanitized}"`);
-  } catch (error) {
-    core.warning(`Failed to store learning: ${error}`);
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: prNumber,
-      body: withMarkers('Could not store it. The run log has the reason.', BOT_MARKER),
-    });
-  }
-}
-
-async function handleForget(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  issueNumber: number,
-  args: string,
-  memory?: MemoryStore,
-): Promise<boolean> {
-  const isTrusted = await commenterCanWrite(octokit, owner, repo);
-
-  if (!isTrusted) {
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: issueNumber,
-      body: withMarkers('Only repo collaborators can change review memory.', BOT_MARKER),
-    });
-    return false;
-  }
-
-  if (!args || args.trim().length < 3) {
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: issueNumber,
-      body: withMarkers(FORGET_USAGE, BOT_MARKER),
-    });
-    return false;
-  }
-
-  if (!memory) {
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: issueNumber,
-      body: withMarkers(MEMORY_DISABLED, BOT_MARKER),
-    });
-    return false;
-  }
-
-  const trimmed = args.trim();
-
-  try {
-    if (trimmed.toLowerCase().startsWith('suppression ')) {
-      const searchPattern = trimmed.slice('suppression '.length).trim();
-      if (searchPattern.length < 3) {
-        await octokit.rest.issues.createComment({
-          owner, repo,
-          issue_number: issueNumber,
-          body: withMarkers(FORGET_USAGE, BOT_MARKER),
-        });
-        return false;
-      }
-
-      const { removed, remaining } = await removeSuppression(memory, searchPattern);
-
-      if (removed) {
-        await octokit.rest.issues.createComment({
-          owner, repo,
-          issue_number: issueNumber,
-          body: withMarkers(`Removed suppression: ${inline(removed.pattern)} (${remaining} remaining)`, BOT_MARKER),
-        });
-        core.info(`Removed suppression: "${removed.pattern}"`);
-        return true;
-      } else {
-        await octokit.rest.issues.createComment({
-          owner, repo,
-          issue_number: issueNumber,
-          body: withMarkers(`No suppression matches ${inline(searchPattern)}.`, BOT_MARKER),
-        });
-      }
-    } else {
-      const { removed, remaining } = await removeLearning(memory, trimmed);
-
-      if (removed) {
-        await octokit.rest.issues.createComment({
-          owner, repo,
-          issue_number: issueNumber,
-          body: withMarkers(`Removed learning: ${inline(removed.content)} (${remaining} remaining)`, BOT_MARKER),
-        });
-        core.info(`Removed learning: "${removed.content}"`);
-        return true;
-      } else {
-        await octokit.rest.issues.createComment({
-          owner, repo,
-          issue_number: issueNumber,
-          body: withMarkers(`No learning matches ${inline(trimmed)}.`, BOT_MARKER),
-        });
-      }
-    }
-  } catch (error) {
-    core.warning(`Failed to remove memory: ${error}`);
-    await octokit.rest.issues.createComment({
-      owner, repo,
-      issue_number: issueNumber,
-      body: withMarkers('Could not remove it. The run log has the reason.', BOT_MARKER),
-    });
-  }
-  return false;
 }
 
 /** The answer to a check while the base branch's config cannot be read or loaded, since it says whether Manki may approve. */
@@ -1593,7 +1350,6 @@ export async function handleReviewCommentCommand(
   prNumber: number,
   commentId: number,
   command: ParsedCommand,
-  memory?: MemoryStore,
   clearRole?: AuthorClearRole,
 ): Promise<void> {
   const prOnlyCommands = new Set(['check', 'explain']);
@@ -1608,28 +1364,23 @@ export async function handleReviewCommentCommand(
 
   switch (command.type) {
     case 'dismiss': {
-      const dismissal = await handleDismiss(octokit, bot, owner, repo, prNumber, command.args, memory);
       const thread = await resolveDismissedThread(octokit, bot, owner, repo, prNumber, clearRole, github.context.payload.comment?.in_reply_to_id);
-      // A resolved thread needs no note unless it still holds the approval, and outside a Manki finding's thread only a named finding can be dismissed.
-      // Once the thread is resolved, text that named no posted finding was a remark, not a failed dismiss.
-      const threadNote = thread ? thread.note : dismissal ? undefined : DISMISS_NO_FINDING;
-      const dismissalNote = thread?.resolved && !dismissal?.named ? undefined : dismissal?.note;
-      const notes = [dismissalNote, threadNote].filter((note): note is string => !!note);
-      if (notes.length > 0) {
+      // A resolved thread needs no note unless it still holds the approval.
+      const note = thread ? thread.note : eventPrClosed() ? DISMISS_PR_CLOSED : DISMISS_OUTSIDE_THREAD;
+      if (note) {
         await octokit.rest.pulls.createReplyForReviewComment({
-          owner, repo, pull_number: prNumber, comment_id: commentId, body: withMarkers(notes.join('\n\n'), BOT_MARKER),
+          owner, repo, pull_number: prNumber, comment_id: commentId, body: withMarkers(note, BOT_MARKER),
         });
       }
-      if (dismissal?.stored || thread?.resolved) await reactToReviewComment(octokit, owner, repo, commentId, '+1');
+      if (thread?.resolved) await reactToReviewComment(octokit, owner, repo, commentId, '+1');
       break;
     }
     case 'remember':
-      await reactToReviewComment(octokit, owner, repo, commentId, 'eyes');
-      await handleRemember(octokit, owner, repo, prNumber, command.args, memory);
-      break;
     case 'forget':
       await reactToReviewComment(octokit, owner, repo, commentId, 'eyes');
-      await handleForget(octokit, owner, repo, prNumber, command.args, memory);
+      await octokit.rest.issues.createComment({
+        owner, repo, issue_number: prNumber, body: withMarkers(command.type === 'remember' ? REMEMBER_REBUILT : FORGET_REBUILT, BOT_MARKER),
+      });
       break;
     case 'help':
       await reactToReviewComment(octokit, owner, repo, commentId, '+1');
@@ -1650,18 +1401,16 @@ function boxDismissRecord(prNumber: number): string {
  * Runs the command that the ticked `box` stands for, as the event's sender, who ticked it. Each command checks the
  * sender as it does for a comment, and answers as it does there. The Dismiss box sits in the review comment
  * `commentId`, which starts the thread it dismisses, and a note goes into that thread. `configHeld` says that the base
- * branch's config could not be read or loaded. Returns whether the command acted: it ran the approval check, removed
- * the learning, or resolved the thread.
+ * branch's config could not be read or loaded. Returns whether the command acted: it ran the approval check, or
+ * resolved the thread.
  */
 export async function handleBoxCommand(
-  octokit: Octokit, bot: BotIdentity, owner: string, repo: string, prNumber: number, box: Exclude<MessageBox, 'again'>, id: string | undefined,
-  { memory, config, configHeld, commentId }: { memory?: MemoryStore; config: ReviewConfig; configHeld: boolean; commentId?: number },
+  octokit: Octokit, bot: BotIdentity, owner: string, repo: string, prNumber: number, box: Exclude<MessageBox, 'again'>,
+  { config, configHeld, commentId }: { config: ReviewConfig; configHeld: boolean; commentId?: number },
 ): Promise<boolean> {
   switch (box) {
     case 'check':
       return answerOrSayWhy(octokit, owner, repo, prNumber, () => handleCheck(octokit, bot, owner, repo, prNumber, config, configHeld));
-    case 'forget':
-      return handleForget(octokit, owner, repo, prNumber, id ?? '', memory);
     case 'dismiss': {
       // The note that records the dismissal is the only one. On a suggestion thread it also carries the reply record of
       // an accepted answer, which the fix rate reads as a dismissal. That record would lift a warning's hold, so a thread
@@ -1672,6 +1421,9 @@ export async function handleBoxCommand(
       }
       return !!thread?.changed;
     }
+    case 'forget':
+      await octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber, body: withMarkers(FORGET_REBUILT, BOT_MARKER) });
+      return true;
   }
 }
 

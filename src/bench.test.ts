@@ -14,7 +14,7 @@ import { NAMED_AGAIN_REASON, UNCONFIRMED_FIX_ENDING, WORKAROUND_REASON } from '.
 import { buildLLMClient } from './review-clients';
 import { expectLinearTime, GIT_TEST_TIMEOUT_MS } from './test-utils';
 import { PRE_EXISTING_TAG, SCOPE_READER_NAME, VERDICT_READER_NAME } from './types';
-import type { Doubt, Finding, FindingFingerprintEntry, FindingSeverity, GradeChange, Refutation, RoundContext, RoundDedup, RoundFix, RoundJudge, RoundLead, RoundMemory, RoundOutcome, RoundRawFinding, VoteCitation } from './types';
+import type { Doubt, Finding, FindingFingerprintEntry, FindingSeverity, GradeChange, Refutation, RoundContext, RoundDedup, RoundFix, RoundJudge, RoundLead, RoundOutcome, RoundRawFinding, VoteCitation } from './types';
 
 jest.mock('@actions/core');
 jest.mock('./review-clients', () => {
@@ -136,7 +136,7 @@ function makeFinding(overrides: Partial<Finding>): Finding {
  * Returns a round record of `raw`, the findings the finders reported, and of what became of them: the `posted` findings,
  * the `unposted` ones and the record's other lists in `parts`.
  */
-function rawRecord(raw: Array<Partial<RoundRawFinding>>, posted: Finding[], parts: { unposted?: Finding[]; judge?: Partial<RoundJudge>; memory?: RoundMemory; dedup?: RoundDedup; leads?: RoundLead[] } = {}): Partial<RoundContext> {
+function rawRecord(raw: Array<Partial<RoundRawFinding>>, posted: Finding[], parts: { unposted?: Finding[]; judge?: Partial<RoundJudge>; dedup?: RoundDedup; leads?: RoundLead[] } = {}): Partial<RoundContext> {
   const entry = (f: Finding): FindingFingerprintEntry => ({
     fingerprint: { file: f.file, lineStart: f.line, lineEnd: f.line, slug: '' }, title: f.title, severity: f.severity, reviewers: f.reviewers,
     ...(f.tags && { tags: f.tags }), ...(f.unpostedReason && { unpostedReason: f.unpostedReason }),
@@ -145,7 +145,7 @@ function rawRecord(raw: Array<Partial<RoundRawFinding>>, posted: Finding[], part
     reviewers: { agents: ['finder-a', 'finder-b'], rawFindings: raw.map(f => ({ severity: 'warning', title: 'A finding', file: 'src/other.rs', line: 1, description: 'Something.', reviewers: ['finder-a'], ...f })) },
     findings: { count: posted.length, severityCounts: {}, entries: posted.map(entry), ...(parts.unposted && { unposted: parts.unposted.map(entry) }) },
     judge: { summary: '', mergedDuplicates: 0, ...parts.judge },
-    memory: parts.memory ?? {},
+    memory: {},
     dedup: parts.dedup ?? {},
     ...(parts.leads && { leads: parts.leads }),
   };
@@ -652,7 +652,7 @@ describe('scoreRun', () => {
       { title: 'Posted', file: 'src/read.rs', ...later },
       { title: 'Unproven' }, { title: 'Old code' }, { title: 'Over the cap' },
       { title: 'Judged', description: 'Calls `unlock` early.', reviewers: ['finder-b'] }, { title: 'Disproved' }, { title: 'Resolved before' }, { title: 'No step' },
-      { title: 'Hidden' }, { title: 'Lead' }, { title: 'Seen before' },
+      { title: 'Lead' }, { title: 'Seen before' },
       { title: 'Merged', description: 'Drops the lock in `unlock`.' },
       // Two findings at one place with one title are one finding to the record, so it cannot tell which became of which.
       { title: 'Twin', description: 'One text.' }, { title: 'Twin', description: 'Another text.' },
@@ -665,7 +665,6 @@ describe('scoreRun', () => {
         // One of the twins went into the other, and 'Merged' into another finding.
         mergedDuplicates: 2,
       },
-      memory: { suppressed: [{ ...place('Hidden'), severity: 'warning', suppressionId: 'S1' }] },
       dedup: { duplicateMatches: [{ droppedTitle: 'Seen before', matchedTitle: 'Seen in round 1', matchType: 'exact' }] },
       leads: [{ ...place('Lead'), severity: 'warning', reviewers: [], description: '', lead: { checked: '', left: '' }, outcome: 'not_checked', since: 1 }],
     };
@@ -682,14 +681,14 @@ describe('scoreRun', () => {
     expect(score.raw!.findings.map(f => [f.title, f.exit])).toEqual([
       ['Posted', 'posted'], ['Unproven', 'unproven'], ['Old code', 'pre_existing'], ['Over the cap', 'note_cap'],
       ['Judged', 'judge'], ['Disproved', 'refuter'], ['Resolved before', 'earlier_round'], ['No step', 'unknown'],
-      ['Hidden', 'memory_suppression'], ['Lead', 'open_lead'], ['Seen before', 'dedup'], ['Merged', 'merged'], ['Twin', 'unknown'], ['Twin', 'unknown'],
+      ['Lead', 'open_lead'], ['Seen before', 'dedup'], ['Merged', 'merged'], ['Twin', 'unknown'], ['Twin', 'unknown'],
     ]);
     expect(score.raw!.findings[4]).toEqual({ severity: 'warning', title: 'Judged', file: 'src/other.rs', line: 1, description: 'Calls `unlock` early.', reviewers: ['finder-b'], exit: 'judge' });
     expect(score.raw!.findings[0]).toEqual({ severity: 'warning', title: 'Posted', file: 'src/read.rs', line: 1, description: 'Something.', ...later, reviewers: ['finder-a'], exit: 'posted' });
     expect(score.replay).toEqual({ planner: null, finders: ['reviewer'] });
     expect(score.raw!.matches).toEqual([
       { item: 'K1', verdict: 'MATCH', findings: [0], severity: 'warning', reason: 'same' },
-      { item: 'K2', verdict: 'MATCH', findings: [4, 11], severity: 'warning', reason: 'same' },
+      { item: 'K2', verdict: 'MATCH', findings: [4, 10], severity: 'warning', reason: 'same' },
     ]);
     // The raw scoring asks about the must-catch items only, and its cost is counted apart from the posted findings' scoring.
     expect(score.raw!.caught).toEqual([
@@ -701,12 +700,12 @@ describe('scoreRun', () => {
 
     // A finding no stage names is merged only when no step that drops findings without naming them ran, and the judge merged
     // every finding no stage names, the twin the record holds once among them.
-    expect((await exits({ dedup: { ...parts.dedup, testNitSuppressedCount: 1 } }))[11]).toBe('unknown');
-    expect((await exits({ judge: { ...parts.judge, mergedDuplicates: 1 } }))[11]).toBe('unknown');
+    expect((await exits({ dedup: { ...parts.dedup, testNitSuppressedCount: 1 } }))[10]).toBe('unknown');
+    expect((await exits({ judge: { ...parts.judge, mergedDuplicates: 1 } }))[10]).toBe('unknown');
     // A lead no stage names may be one the sweep's judge left unsettled, which the record keeps nowhere.
     const unnamedLead = rawRecord([{ title: 'Sweep lead', lead: { checked: '', left: '' } }], [], { judge: { mergedDuplicates: 1 } });
     expect((await scoreRun(benchCase, makeReview('READY', [], true, unnamedLead), matcher)).raw!.findings.map(f => f.exit)).toEqual(['unknown']);
-    const readerFold = rawRecord(raw.slice(11, 12), [...posted, makeFinding({ title: 'Reader blocker', reviewers: [VERDICT_READER_NAME, 'finder-a'] })], { judge: { mergedDuplicates: 1 } });
+    const readerFold = rawRecord(raw.slice(10, 11), [...posted, makeFinding({ title: 'Reader blocker', reviewers: [VERDICT_READER_NAME, 'finder-a'] })], { judge: { mergedDuplicates: 1 } });
     expect((await scoreRun(benchCase, makeReview('ADDRESS_FIRST', posted, true, readerFold), matcher)).raw!.findings.map(f => f.exit)).toEqual(['unknown']);
     // The dedup names only the title it dropped, so it counts only while it dropped as many findings with that title as no later stage names.
     // The finding of the two the dedup did not drop left unnamed too, so a merge the judge made counts for it and not for another finding.

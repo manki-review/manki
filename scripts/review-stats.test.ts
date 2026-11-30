@@ -252,7 +252,7 @@ describe('review stats', () => {
       '- Rounds that started a sweep: 29% (2 of 7)',
       '- Sweeps: 2 answered, 1 too_specific, 1 failed, 1 cut',
       '- Sweeps that reported another place: 50% (1 of 2) of those answered, 2 places in all',
-      '- Findings of a sweep: 1 posted (1 warning), 1 recorded without posting, 1 dropped by the judge. A place that restates another finding, one a memory suppression hid and one the judge left as an open lead count in none of the three.',
+      '- Findings of a sweep: 1 posted (1 warning), 1 recorded without posting, 1 dropped by the judge. A place that restates another finding and one the judge left as an open lead count in none of the three.',
       '- Cost of the sweep calls and of the dedup, judge and refuter calls that ran only for what they reported: 0.36 USD, 21% of the cost of all rounds',
       '',
       '| raised by | posted | fixed | dismissed | untouched | fixed % | dismissed % |',
@@ -478,7 +478,6 @@ describe('review stats', () => {
       },
       dedup: { testNitSuppressedCount: 5, staticSignalMatches: [{ droppedTitle: 't', file: 'a', line: 1, tool: 'eslint', ruleId: 'r' }] },
       diff: { lines: 1, additions: 1, deletions: 0, filesReviewed: 1, fileTypes: {}, changedSinceLastRound: 3 },
-      memory: { loaded: { learnings: 4, suppressions: 2 }, suppressed: [{ title: 't', file: 'a', line: 1, severity: 'note', suppressionId: 'sup-1' }] },
       slicing: { files: [2, 1], reader: [{ verdict: 'READY', blockers: 0 }, { verdict: 'ADDRESS_FIRST', blockers: 1 }] },
       approval: { held: 'conflict' },
       secondReads: { reads: [{ reviewer: 'Second read 1', finder: 'f', status: 'answered', findings: 2, added: 1 }, { reviewer: 'Second read 2', finder: 'g', status: 'failed', error: 'e' }], stop: 'failed' },
@@ -522,9 +521,8 @@ describe('review stats', () => {
       'Pre-existing claims (how each was checked)': { pre_existing: 1, touches_diff: 1 },
       // Posted, recorded without posting and dropped by the judge, and a record from before the judge answered.
       'Rule findings (the judge\'s answer and the grade)': { 'confirmed, warning': 1, 'no_requirement, note': 1, 'not_broken, dropped': 1, 'not judged, dropped': 1 },
-      'Memory suppressions (findings hidden per suppression)': { 'sup-1': 1 },
       'Findings recorded without posting (per reason and severity)': {
-        'memory_suppression, note': 1, 'pre_existing, note': 1, 'no reason recorded, note': 1,
+        'pre_existing, note': 1, 'no reason recorded, note': 1,
         'reviewed_code, note': 1, 'listed_earlier, note': 1, 'note_cap, note': 1,
         'unsettled_check, warning': 1, 'not_checked, warning': 2, 'no_proof, warning': 1,
         'in_pr_suppression, warning': 1, 'ratchet, warning': 1, 'ratchet, severity not recorded': 1, 'resolved_thread, severity not recorded': 3,
@@ -540,7 +538,7 @@ describe('review stats', () => {
       'State check approvals': { 'approved: all blocking threads are resolved': 1, 'held: conflict': 1 },
       'Token service calls': { 'token ok': 1, 'state failed: 429': 1, 'resolve failed: no OIDC token': 1 },
     });
-    expect(stats).toMatchObject({ learningsLoaded: [4], suppressionsLoaded: [2], slicesPerRound: [2], changedSinceLastRound: [3], fixClaims: [2] });
+    expect(stats).toMatchObject({ slicesPerRound: [2], changedSinceLastRound: [3], fixClaims: [2] });
 
     const report = renderStats(stats);
     expect(report).toContain('### Pause causes\n\n| value | count |\n| --- | ---: |\n| repeated | 1 |');

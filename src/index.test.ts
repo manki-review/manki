@@ -153,7 +153,6 @@ jest.mock('./issue-tick', () => ({
 }));
 
 jest.mock('./memory', () => ({
-  loadMemory: jest.fn().mockResolvedValue(null),
   openMemoryStore: jest.fn().mockResolvedValue({}),
   MemoryRefusedError: jest.requireActual('./memory').MemoryRefusedError,
 }));
@@ -784,7 +783,7 @@ describe('run', () => {
 
       expect(jest.mocked(interaction.handlePRComment)).toHaveBeenCalledWith(
         expect.anything(), TEST_BOT, null, 'test-owner', 'test-repo', 10,
-        undefined, expect.anything(), false,
+        expect.anything(), false,
       );
     });
   });
@@ -991,11 +990,11 @@ describe('run', () => {
       // The handler fetches the head only once it knows the thread is Manki's.
       expect(fetchWorkspace).not.toHaveBeenCalled();
       const call = jest.mocked(interaction.handleReviewCommentReply).mock.calls.at(-1);
-      expect(call?.[8]).toBe(jest.mocked(configModule.loadConfig).mock.results.at(-1)?.value);
+      expect(call?.[7]).toBe(jest.mocked(configModule.loadConfig).mock.results.at(-1)?.value);
       // The reply's config, and with it the related repos its tools may fetch, comes from the base branch alone, so a PR cannot add a repo.
       expect(jest.mocked(ghUtils.readConfigFile).mock.calls.map(c => c[3])).toEqual(['release-2']);
       expect(jest.mocked(configModule.loadConfig).mock.calls.at(-1)?.[0]).toBe(configAt['release-2']);
-      const loadWorkspace = call?.[7] as () => Promise<string | undefined>;
+      const loadWorkspace = call?.[6] as () => Promise<string | undefined>;
       const reviewable = jest.mocked(diffModule.reviewableDiff).getMockImplementation()!;
       jest.mocked(diffModule.reviewableDiff).mockImplementationOnce((raw, exclude, closed) => ({ ...reviewable(raw, exclude, closed), closedPaths: [...closed ?? [], '/src/case.yml'] }));
       expect(await loadWorkspace()).toBe('/work/head');
@@ -1621,7 +1620,7 @@ describe('hasBotReviewOnCommit head-SHA dedupe gate', () => {
 
     expect(jest.mocked(ghUtils.hasBotReviewOnCommit)).not.toHaveBeenCalled();
     expect(jest.mocked(interaction.handleReviewCommentCommand)).toHaveBeenCalledWith(
-      expect.anything(), expect.anything(), 'test-owner', 'test-repo', 7, 99, { type: 'help', args: '' }, undefined, 'write',
+      expect.anything(), expect.anything(), 'test-owner', 'test-repo', 7, 99, { type: 'help', args: '' }, 'write',
     );
     const skipCalls = mockOctokitInstance.rest.issues.createComment.mock.calls.filter(
       (c: [{ body: string }]) => c[0].body.includes('Review skipped'),
@@ -2464,8 +2463,6 @@ describe('runFullReview orchestration', () => {
     jest.mocked(ghUtils.dismissPreviousReviews).mockResolvedValue({ dismissed: 0, failed: false, kept: 0 });
     jest.mocked(ghUtils.updateProgressComment).mockResolvedValue(undefined);
     jest.mocked(ghUtils.updateProgressDashboard).mockResolvedValue(undefined);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue(null as any);
   });
 
   const baseArgs = {
@@ -3632,12 +3629,12 @@ describe('runFullReview orchestration', () => {
     const unsettledLead = { severity: 'warning' as const, title: 'Token may not read the repo', file: 'src/app.ts', line: 3, description: 'd', reviewers: ['general'], lead: { checked: 'read it', left: 'check the repo' } };
     // The judge kept these, and a later step took each out without posting it.
     const later = (title: string, line: number) => ({ severity: 'note' as const, title, file: 'src/old.ts', line, description: 'd', reviewers: ['general'] });
-    const [oldCode, hidden, toolLine, testNit, folded] = [later('Old helper name', 4), later('Hidden by memory', 5), later('Tool reports it', 6), later('Test nit', 7), later('Folded into a reader blocker', 8)];
+    const [oldCode, toolLine, testNit, folded] = [later('Old helper name', 4), later('Tool reports it', 6), later('Test nit', 7), later('Folded into a reader blocker', 8)];
     const disproved: Finding = { ...later('Disproved', 9), severity: 'ignore', gradePath: [{ from: 'warning', to: 'ignore', by: 'refutation' }] };
     const allJudged = [
       ...findings,
       { severity: 'ignore' as const, reviewerSeverity: 'note' as const, title: 'Dropped', file: 'src/app.ts', line: 2, description: 'dropped', reviewers: ['security'], judgeNotes: 'not relevant' },
-      unsettledLead, oldCode, hidden, toolLine, testNit, folded, disproved,
+      unsettledLead, oldCode, toolLine, testNit, folded, disproved,
     ];
     const rawFindings = [
       ...findings,
@@ -3650,7 +3647,7 @@ describe('runFullReview orchestration', () => {
       findings: findings.map(f => ({ ...f })),
       highlights: [],
       reviewComplete: true,
-      rawFindingCount: 13,
+      rawFindingCount: 12,
       agentNames: ['security', 'general'],
       agentModels: new Map([['security', 'gpt-5.5'], ['general', 'claude-opus-5-5']]),
       allJudgedFindings: allJudged,
@@ -3658,7 +3655,6 @@ describe('runFullReview orchestration', () => {
       rawFindings,
       verdictReason: 'required_present',
       unpostedPreExisting: [{ ...oldCode, tags: ['pre-existing'], originCheck }],
-      memorySuppressed: [hidden],
       staticSignalMatches: [{ droppedTitle: toolLine.title, file: toolLine.file, line: toolLine.line, tool: 'eslint', ruleId: 'no-shadow' }],
       testNitSuppressedCount: 1,
     });
@@ -3703,20 +3699,20 @@ describe('runFullReview orchestration', () => {
     // kept, and the posted section says where it went.
     const dashboardArg = jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)![4];
     expect(dashboardArg).toMatchObject({
-      graded: { kept: 10, dropped: 1, merged: 2 }, droppedSeverities: { note: 1 }, postedSeverities: { blocker: 1, note: 2 },
-      recordOnly: { pre_existing: 1, memory_suppression: 1, static_signal_match: 1, refutation: 1 },
+      graded: { kept: 9, dropped: 1, merged: 2 }, droppedSeverities: { note: 1 }, postedSeverities: { blocker: 1, note: 2 },
+      recordOnly: { pre_existing: 1, static_signal_match: 1, refutation: 1 },
       unsettledLeadCount: 1, openLeadCount: 0, repeatCount: 1, testNitSuppressedCount: 1, addedAfterJudgeCount: 0,
     });
     // The counts add up: the judge graded what it kept, dropped and merged, and what it kept, with what was added after
     // it, is posted, in the round record only, not finished checking, a repeat or a test note.
     const { graded, postedSeverities, recordOnly } = dashboardArg;
     const sum = (counts: object | undefined) => Object.values(counts ?? {}).reduce((n: number, count: number) => n + count, 0);
-    expect(graded!.kept + graded!.dropped + graded!.merged).toBe(13);
+    expect(graded!.kept + graded!.dropped + graded!.merged).toBe(12);
     expect(graded!.kept + dashboardArg.addedAfterJudgeCount!).toBe(sum(postedSeverities) + sum(recordOnly) + dashboardArg.unsettledLeadCount! + dashboardArg.repeatCount! + dashboardArg.testNitSuppressedCount!);
     const decisions = jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)?.[5]?.judgeDecisions;
     // A finding a later step took out says which step, and one the judge dropped says none. A test file nit is only counted, so it has no reason.
     expect(decisions?.filter(d => !d.kept && !d.listed).map(d => [d.title, d.unpostedReason])).toEqual([
-      ['Dropped', undefined], ['Old helper name', 'pre_existing'], ['Hidden by memory', 'memory_suppression'], ['Tool reports it', 'static_signal_match'], ['Test nit', undefined],
+      ['Dropped', undefined], ['Old helper name', 'pre_existing'], ['Tool reports it', 'static_signal_match'], ['Test nit', undefined],
       ['Folded into a reader blocker', undefined], ['Disproved', undefined],
     ]);
     expect(decisions?.find(d => d.title === 'Token may not read the repo')).toEqual(expect.objectContaining({ kept: false, listed: true }));
@@ -3778,51 +3774,6 @@ describe('runFullReview orchestration', () => {
       expect.objectContaining({ name: 'security', findingsRaw: 2, findingsKept: 1 }),
       expect.objectContaining({ name: 'general', findingsRaw: 3, findingsKept: 0 }),
     ]);
-  });
-
-  it('counts memory-suppressed findings as judged in mergedDuplicates metric', async () => {
-    const testFiles = [
-      { path: 'src/app.ts', changeType: 'modified' as const, hunks: [{ oldStart: 1, oldLines: 5, newStart: 1, newLines: 10, content: 'code' }] },
-    ];
-    jest.mocked(diffModule.parsePRDiff).mockReturnValue({
-      files: testFiles, totalAdditions: 20, totalDeletions: 5,
-    });
-    jest.mocked(diffModule.filterFilesWithAttribution).mockReturnValue({ included: testFiles, excluded: [] });
-
-    const findings = [
-      { severity: 'blocker' as const, title: 'Bug', file: 'src/app.ts', line: 5, description: 'desc', reviewers: ['security'] },
-    ];
-    const rawFindings = [
-      { severity: 'blocker' as const, title: 'Bug', file: 'src/app.ts', line: 5, description: 'desc', reviewers: ['security'] },
-      { severity: 'note' as const, title: 'Suppressed1', file: 'src/app.ts', line: 6, description: 'desc', reviewers: ['security'] },
-      { severity: 'note' as const, title: 'Suppressed2', file: 'src/app.ts', line: 7, description: 'desc', reviewers: ['general'] },
-      { severity: 'note' as const, title: 'Judge-merged', file: 'src/app.ts', line: 8, description: 'desc', reviewers: ['general'] },
-    ];
-    // Memory suppressions run after the judge, so the judge saw both suppressed findings.
-    const allJudged = [...findings, rawFindings[1], rawFindings[2]];
-
-    jest.mocked(reviewModule.runReview).mockResolvedValue({
-      verdict: 'REQUEST_CHANGES', outcome: 'ADDRESS_FIRST' as const, summary: 'Issues found',
-      findings,
-      highlights: [],
-      reviewComplete: true,
-      rawFindingCount: 4,
-      agentNames: ['security', 'general'],
-      allJudgedFindings: allJudged,
-      rawFindings,
-      staticDedupCount: 0,
-      llmDedupCount: 0,
-      suppressionCount: 2,
-    });
-    jest.mocked(recapModule.deduplicateFindings).mockReturnValue({ unique: findings, duplicates: [] });
-
-    await callRunFullReview();
-
-    const statsArg = jest.mocked(ghUtils.postReview).mock.calls[0][7];
-    expect(statsArg).toBeDefined();
-
-    // 4 raw - 0 - 0 - 3 judged = 1
-    expect(statsArg!.judge.mergedDuplicates).toBe(1);
   });
 
   it('surfaces the crossRoundSuppressed count in judgeMetrics', async () => {
@@ -4399,9 +4350,6 @@ describe('runFullReview orchestration', () => {
       memory: { enabled: true, repo: 'owner/memory' },
     });
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-      learnings: [], suppressions: [],
-    });
 
     const priorRounds = [{
       round: 1,
@@ -4584,9 +4532,6 @@ describe('runFullReview orchestration', () => {
         memory: { enabled: true, repo: 'owner/memory' },
       });
       jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-      jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-        learnings: [], suppressions: [],
-      });
 
       const priorRounds: LegacyHandoverRoundFixture[] = [
         { round: 1, commitSha: 'sha1', timestamp: '2025-01-01T00:00:00Z', findings: [] },
@@ -4796,7 +4741,6 @@ describe('runFullReview orchestration', () => {
           { droppedTitle: 'Dup B', matchedTitle: 'Prior B', matchType: 'llm' },
         ],
         rawFindingCount: 5,
-        suppressionCount: 0,
         testNitSuppressedCount: 2,
         staticSignalMatches: [{ droppedTitle: 'Unused import', file: 'src/app.ts', line: 3, tool: 'lint', ruleId: 'no-unused-vars' }],
         toolAlertCount: 1,
@@ -4897,7 +4841,7 @@ describe('runFullReview orchestration', () => {
       }, 'private_repo', 'this repo is private.'],
       ['the token service refuses the read', () => {
         jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-        jest.mocked(memoryModule.loadMemory).mockRejectedValue(new memoryModule.MemoryRefusedError('read'));
+        jest.mocked(fixRateModule.readFixRateHistory).mockRejectedValueOnce(new memoryModule.MemoryRefusedError('read'));
       }, 'refused', expect.stringContaining('the token service refused memory for this run')],
     ])('records the skip reason and shows it in the review body when %s', async (_case, arrange, reason, message) => {
       jest.mocked(configModule.loadConfig).mockReturnValue({
@@ -4928,7 +4872,6 @@ describe('runFullReview orchestration', () => {
         memory: { enabled: true, repo: '' },
       });
       jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-      jest.mocked(memoryModule.loadMemory).mockResolvedValue({ learnings: [], suppressions: [] });
       jest.mocked(fixRateModule.readFixRateHistory).mockResolvedValueOnce(fixRateModule.aggregateFixRates([
         JSON.stringify({ pr: 1, counts: [{ severity: 'warning', specialist: 'GPT 6.2 Sol · high', posted: 40, fixed: 10 }] }),
       ]));
@@ -4949,12 +4892,12 @@ describe('runFullReview orchestration', () => {
       expect(core.info).toHaveBeenCalledWith('Fix-rate calibration: 1 of 1 calibrated findings would be lowered, nothing changed');
     });
 
-    it('records why the round paused, the prompt versions, what memory loaded and hid, the related repos and work, the sibling comparisons, the claims of the PR text, the scope answer and the token service calls', async () => {
+    it('records why the round paused, the prompt versions, the related repos and work, the sibling comparisons, the claims of the PR text, the scope answer and the token service calls', async () => {
       const blocker = { file: 'src/app.ts', line: 5, title: 'Bug', fingerprint: 'k' };
       const call = (stage: string, promptDigest: string, extra: Partial<LLMCall> = {}): LLMCall => ({
         stage, attempt: 1, promptDigest, durationMs: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, ...extra,
       });
-      const hidden = { severity: 'note' as const, title: 'Rename the helper', file: 'src/app.ts', line: 9, description: 'd', reviewers: ['general'], suppressedBy: 'sup-1' };
+      const hidden = { severity: 'note' as const, title: 'Rename the helper', file: 'src/app.ts', line: 9, description: 'd', reviewers: ['general'] };
       const limit = { account: 'Claude subscription', window: 'weekly', usedPercent: 81 };
       const comparisons = [
         { kind: 'field' as const, reviewer: 'Sibling field: utxos vs spent', at: ['src/app.ts:5'], status: 'answered' as const, findings: 0 },
@@ -5000,8 +4943,6 @@ describe('runFullReview orchestration', () => {
           ],
           skipped: ['issue search: rate limited or not permitted'],
         },
-        memoryLoaded: { learnings: 4, suppressions: 2 },
-        memorySuppressed: [hidden],
         allJudgedFindings: [{
           ...hidden, severity: 'ignore', gradePath: [{ from: 'note', to: 'ignore', by: 'refutation', reason: 'r' }],
           refutation: { outcome: 'unsettled', reason: 'Could not tell.', files: ['src/app.ts'], codeDigest: 'a' },
@@ -5013,7 +4954,7 @@ describe('runFullReview orchestration', () => {
         slicing: { files: [3, 2], reader: [{ verdict: 'READY', blockers: 0 }, { verdict: 'ADDRESS_FIRST', blockers: 1 }] },
         changedSinceLastRoundCount: 2,
         fixClaimedThreadIds: ['T1'],
-        unpostedPreExisting: [{ ...hidden, suppressedBy: undefined, preExisting: 'The helper was long before this PR.', preExistingCheck: 'pre_existing' }],
+        unpostedPreExisting: [{ ...hidden, preExisting: 'The helper was long before this PR.', preExistingCheck: 'pre_existing' }],
       });
       const tokenService = [
         { endpoint: 'token' as const, error: 'TypeError: fetch failed', durationMs: 3 },
@@ -5040,10 +4981,6 @@ describe('runFullReview orchestration', () => {
       expect(rc.usage.closedCalls).toBe(3);
       expect(rc.usage.llmCalls?.[3]).not.toHaveProperty('limits');
       expect(jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)![5]?.limits).toEqual([limit]);
-      expect(rc.memory).toMatchObject({
-        loaded: { learnings: 4, suppressions: 2 },
-        suppressed: [{ title: 'Rename the helper', file: 'src/app.ts', line: 9, severity: 'note', suppressionId: 'sup-1' }],
-      });
       expect(rc.tokenService).toEqual(tokenService);
       expect(rc.judge.dropped).toEqual([expect.objectContaining({
         gradePath: [{ from: 'note', to: 'ignore', by: 'refutation', reason: 'r' }],
@@ -5127,9 +5064,6 @@ describe('runFullReview orchestration', () => {
       });
       jest.mocked(diffModule.filterFilesWithAttribution).mockReturnValue({ included: [pinTestFile], excluded: [] });
       jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-      jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-        learnings: [], suppressions: [],
-      });
       jest.mocked(configModule.loadConfig).mockReturnValue({
         auto_review: true, auto_approve: false, exclude_paths: [], max_diff_lines: 10000,
         instructions: '',
@@ -5462,7 +5396,7 @@ describe('runFullReview orchestration', () => {
 
     await callRunFullReview();
 
-    expect(jest.mocked(memoryModule.loadMemory)).not.toHaveBeenCalled();
+    expect(memoryModule.openMemoryStore).not.toHaveBeenCalled();
     const runReviewCall = jest.mocked(reviewModule.runReview).mock.calls[0][1];
     // Consumers read prior rounds from `RecapState.priorRounds`, which is
     // always an array (empty when recap finds no prior context blocks).
@@ -5486,9 +5420,6 @@ describe('runFullReview orchestration', () => {
     });
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
 
-    const memory = { learnings: [], suppressions: [] };
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue(memory);
-
     const blocker = { severity: 'blocker' as const, title: 'Bug', file: 'src/app.ts', line: 5, description: 'desc', reviewers: ['general'] };
     jest.mocked(reviewModule.runReview).mockResolvedValue({
       verdict: 'REQUEST_CHANGES', outcome: 'ADDRESS_FIRST' as const, verdictReason: 'required_present', summary: 'Blocker',
@@ -5499,7 +5430,6 @@ describe('runFullReview orchestration', () => {
 
     await callRunFullReview();
 
-    expect(jest.mocked(reviewModule.runReview).mock.calls[0][1].memory).toBe(memory);
     const statsArg = jest.mocked(ghUtils.postReview).mock.calls[0][7];
     expect(statsArg?.judge.verdictReason).toBe('required_present');
     const reviewResultArg = jest.mocked(ghUtils.postReview).mock.calls[0][5];
@@ -5875,7 +5805,7 @@ describe('runFullReview orchestration', () => {
 
   it('shows judging progress at the next live edit', async () => {
     jest.useFakeTimers();
-    const hidden: Finding = { severity: 'note', title: 'Hidden by memory', file: 'src/app.ts', line: 2, description: 'd', reviewers: ['general'] };
+    const oldCode: Finding = { severity: 'note', title: 'Old helper name', file: 'src/app.ts', line: 2, description: 'd', reviewers: ['general'] };
     const testFile = {
       path: 'src/app.ts', changeType: 'modified' as const,
       hunks: [{ oldStart: 1, oldLines: 5, newStart: 1, newLines: 10, content: 'code' }],
@@ -5905,7 +5835,7 @@ describe('runFullReview orchestration', () => {
         return {
           verdict: 'APPROVE', outcome: 'READY', summary: 'ok', findings: [],
           highlights: [], reviewComplete: true,
-          agentNames: [], suppressionCount: 1, allJudgedFindings: [hidden], memorySuppressed: [hidden],
+          agentNames: [], allJudgedFindings: [oldCode], unpostedPreExisting: [oldCode],
         };
       },
     );
@@ -5921,7 +5851,7 @@ describe('runFullReview orchestration', () => {
     expect(lastDashboard.judgeInputCount).toBe(3);
     expect(lastDashboard.agentProgress).toBeDefined();
     expect(jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)?.[4])
-      .toMatchObject({ phase: 'complete', graded: { kept: 1, dropped: 0 }, recordOnly: { memory_suppression: 1 }, staticDedupCount: 1, llmDedupCount: 0 });
+      .toMatchObject({ phase: 'complete', graded: { kept: 1, dropped: 0 }, recordOnly: { pre_existing: 1 }, staticDedupCount: 1, llmDedupCount: 0 });
     expect(jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)?.[4].judgeDurationMs).toEqual(expect.any(Number));
 
     // A round with nothing to judge shows the judge as skipped, and neither the dashboard nor the record gives it a duration.
@@ -5986,7 +5916,7 @@ describe('runFullReview orchestration', () => {
     jest.useRealTimers();
   });
 
-  it('reflects suppression-reduced judgeInputCount in dashboard', async () => {
+  it('reflects a dedup-reduced judgeInputCount in dashboard', async () => {
     const testFile = {
       path: 'src/app.ts', changeType: 'modified' as const,
       hunks: [{ oldStart: 1, oldLines: 5, newStart: 1, newLines: 10, content: 'code' }],
@@ -5995,23 +5925,6 @@ describe('runFullReview orchestration', () => {
       files: [testFile], totalAdditions: 10, totalDeletions: 5,
     });
     jest.mocked(diffModule.filterFilesWithAttribution).mockReturnValue({ included: [testFile], excluded: [] });
-
-    jest.mocked(configModule.loadConfig).mockReturnValue({
-      auto_review: true, auto_approve: false, max_diff_lines: 5000,
-      exclude_paths: [],
-      instructions: '',
-      memory: { enabled: true, repo: 'owner/memory' },
-    });
-    jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-
-    const memory = {
-      learnings: [],
-      suppressions: [{
-        id: 's1', pattern: 'Noise', reason: 'false positive',
-        created_by: 'tester', created_at: '2024-01-01', pr_ref: 'test-owner/test-repo#1',
-      }],
-    };
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue(memory);
 
     const finding1 = { severity: 'note' as const, title: 'Real issue', file: 'src/app.ts', line: 3, description: 'desc', reviewers: ['general'] };
     const finding2 = { severity: 'note' as const, title: 'Noise', file: 'src/app.ts', line: 7, description: 'desc', reviewers: ['general'] };
@@ -6503,9 +6416,6 @@ describe('runFullReview orchestration', () => {
       memory: { enabled: true, repo: 'owner/memory' },
     });
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-      learnings: [], suppressions: [],
-    });
     seedPriorRounds([{
       round: 1, commitSha: 'prior-sha', timestamp: '2025-01-01T00:00:00Z', findings: [],
     }]);
@@ -6567,9 +6477,6 @@ describe('runFullReview orchestration', () => {
       memory: { enabled: true, repo: 'owner/memory' },
     });
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-      learnings: [], suppressions: [],
-    });
     // Prior round commit equals the current commitSha (`baseArgs.commitSha`).
     seedPriorRounds([{
       round: 1, commitSha: baseArgs.commitSha, timestamp: '2025-01-01T00:00:00Z', findings: [],
@@ -6618,9 +6525,6 @@ describe('runFullReview orchestration', () => {
       memory: { enabled: true, repo: 'owner/memory' },
     });
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-      learnings: [], suppressions: [],
-    });
     seedPriorRounds([{
       round: 1, commitSha: 'prior-sha', timestamp: '2025-01-01T00:00:00Z', findings: [],
     }]);
@@ -6807,9 +6711,6 @@ describe('runFullReview orchestration', () => {
       memory: { enabled: true, repo: 'owner/memory' },
     });
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-      learnings: [], suppressions: [],
-    });
     seedPriorRounds(
       [{ round: 1, commitSha: baseArgs.commitSha, timestamp: '2025-01-01T00:00:00Z', findings: [] }],
       [{ title: 'Bug A', file: 'src/app.ts', line: 1, severity: 'warning' as const, status: 'open' as const, threadId: 'PRRT_override' }],
@@ -6867,9 +6768,6 @@ describe('runFullReview orchestration', () => {
       memory: { enabled: true, repo: 'owner/memory' },
     });
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-    jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-      learnings: [], suppressions: [],
-    });
     seedPriorRounds(
       [{
         round: 1, commitSha: 'prior-sha', timestamp: '2025-01-01T00:00:00Z',
@@ -7570,9 +7468,6 @@ describe('runFullReview orchestration', () => {
 
     beforeEach(() => {
       jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-      jest.mocked(memoryModule.loadMemory).mockResolvedValue({
-        learnings: [], suppressions: [],
-      });
       jest.mocked(diffModule.parsePRDiff).mockReturnValue({
         files: [reviewableFile], totalAdditions: 5, totalDeletions: 5,
       });
@@ -8453,7 +8348,6 @@ describe('handleInteraction', () => {
       TEST_BOT,
       expect.anything(),  // claude client
       'test-owner', 'test-repo', 7,
-      undefined,          // memory (not enabled)
       expect.anything(),  // config
       false,              // the config was read
       undefined,          // the config says which paths it closes
@@ -8466,10 +8360,10 @@ describe('handleInteraction', () => {
     await handleInteraction();
 
     const [call] = jest.mocked(interaction.handlePRComment).mock.calls;
-    expect(call[7]?.author_clear_role).toBe('admin');
-    expect(call[8]).toBe(true);
+    expect(call[6]?.author_clear_role).toBe('admin');
+    expect(call[7]).toBe(true);
     // Nor can it say which paths it closes, so the handler gets the note to post instead of asking a model.
-    expect(call[9]).toBe("The base branch's `.manki.yml` could not be read, so Manki cannot tell which paths `closed_paths` keeps from every model, and reads no code until it is fixed.");
+    expect(call[8]).toBe("The base branch's `.manki.yml` could not be read, so Manki cannot tell which paths `closed_paths` keeps from every model, and reads no code until it is fixed.");
   });
 
   it('calls setFailed when parseModelSpec throws for an unknown model', async () => {
@@ -8728,12 +8622,12 @@ describe('handleIssueInteraction', () => {
       TEST_BOT,
       null,               // no claude client for issue interactions
       'test-owner', 'test-repo', 15,
-      undefined, expect.anything(), false,
+      expect.anything(), false,
     );
   });
 
   it('reads the config from the default branch, and fails the command when the event names none', async () => {
-    // An issue has no base branch, so `remember` uses the memory settings of the default branch's `.manki.yml`.
+    // An issue has no base branch, so a command reads the default branch's `.manki.yml`.
     jest.mocked(configModule.loadConfig).mockImplementationOnce(jest.requireActual('./config').loadConfig);
     jest.mocked(ghUtils.readConfigFile).mockImplementationOnce(async (_octokit, _owner, _repo, ref) => (ref === 'trunk' ? 'memory:\n  enabled: true\n' : null));
     const comment = { body: '@manki remember use `Result` for errors', user: { type: 'User' } };
@@ -8742,8 +8636,9 @@ describe('handleIssueInteraction', () => {
     await handleIssueInteraction();
 
     expect(jest.mocked(ghUtils.readConfigFile).mock.calls.map(call => call[3])).toEqual(['trunk']);
-    expect(jest.mocked(memoryModule.openMemoryStore)).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ enabled: true }), 'test-owner', 'test-repo', 15);
-    expect(jest.mocked(interaction.handlePRComment).mock.calls[0][7]?.memory.enabled).toBe(true);
+    // A command saves nothing to review memory, so it never opens the store.
+    expect(memoryModule.openMemoryStore).not.toHaveBeenCalled();
+    expect(jest.mocked(interaction.handlePRComment).mock.calls[0][6]?.memory?.enabled).toBe(true);
 
     jest.mocked(interaction.handlePRComment).mockClear();
     setContext({ eventName: 'issue_comment', payload: { action: 'created', comment, issue: { number: 15 } } });
@@ -8902,9 +8797,9 @@ describe('handleReviewCommentInteraction auto-approve', () => {
     await handleReviewCommentInteraction();
 
     const [reply] = jest.mocked(interaction.handleReviewCommentReply).mock.calls;
-    expect(reply[8]).toEqual(jest.requireActual<typeof import('./config')>('./config').fallbackConfig());
-    expect(reply[8]?.author_clear_role).toBe('admin');
-    expect(reply[9]).toContain('could not be read, so Manki cannot tell which paths `closed_paths` keeps from every model');
+    expect(reply[7]).toEqual(jest.requireActual<typeof import('./config')>('./config').fallbackConfig());
+    expect(reply[7]?.author_clear_role).toBe('admin');
+    expect(reply[8]).toContain('could not be read, so Manki cannot tell which paths `closed_paths` keeps from every model');
     expect(jest.mocked(stateModule.checkAndAutoApprove)).not.toHaveBeenCalled();
   });
 
@@ -9069,10 +8964,10 @@ describe('settings box tick', () => {
     };
 
     // A writer's tick with the mode reviews, and the box names who asked for the review.
-    expect(await tick('alice', ['again'])).toEqual({ reviewed: true, settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 1, { kind, id: 42 }, 'again', undefined, 'alice']] });
+    expect(await tick('alice', ['again'])).toEqual({ reviewed: true, settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 1, { kind, id: 42 }, 'again', 'alice']] });
     expect(jest.mocked(ghUtils.postReview).mock.calls.at(-1)?.[7]?.meta.trigger).toEqual({ event: `${eventName}:edited:box:again`, sender: 'alice' });
     // A tick the coordinator queued no review for starts none, and the box is put back.
-    expect(await tick('alice', [])).toEqual({ reviewed: false, settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 1, { kind, id: 42 }, 'again', undefined, undefined]] });
+    expect(await tick('alice', [])).toEqual({ reviewed: false, settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 1, { kind, id: 42 }, 'again', undefined]] });
     // An editor without write access starts nothing and changes nothing, before the coordinator is even asked.
     expect(await tick('reader', ['again'])).toEqual({ reviewed: false, settled: [] });
     expect(authModule.fetchPrState).not.toHaveBeenCalled();
@@ -9092,7 +8987,7 @@ describe('settings box tick', () => {
     const body = 'Text.\n\n<!-- manki-issue-box -->\n- [x] Review again <!-- manki-box:again -->\n\n<!-- manki -->';
     setContext({ eventName: 'pull_request_review', payload: { action: 'edited', sender: { login: 'alice', type: 'User' }, pull_request: { number: 5, base: { ref: 'main' }, head: { sha: 'abc123' } }, review: { id: 77, body, user: { login: ghUtils.BOT_LOGIN, type: 'Bot' } } } });
     await expect(run()).rejects.toThrow('token service is down');
-    expect(jest.mocked(issueTick.settleTickedBox).mock.calls).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind: 'review', id: 77 }, 'again', undefined, undefined]]);
+    expect(jest.mocked(issueTick.settleTickedBox).mock.calls).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind: 'review', id: 77 }, 'again', undefined]]);
   });
 
   it('runs the issue box and the other boxes of a tick independently, then rethrows the first failure', async () => {
@@ -9106,7 +9001,7 @@ describe('settings box tick', () => {
     await expect(run()).rejects.toThrow('issue filing failed');
     expect(jest.mocked(issueTick.handleIssueBoxTick)).toHaveBeenCalledTimes(1);
     expect(jest.mocked(interaction.handleBoxCommand)).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(issueTick.settleTickedBox).mock.calls).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind: 'review_comment', id: 77 }, 'dismiss', undefined, 'alice']]);
+    expect(jest.mocked(issueTick.settleTickedBox).mock.calls).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind: 'review_comment', id: 77 }, 'dismiss', 'alice']]);
     // When both fail, the first failure is thrown and the second is logged.
     jest.mocked(issueTick.handleIssueBoxTick).mockRejectedValueOnce(new Error('issue filing failed'));
     jest.mocked(interaction.handleBoxCommand).mockRejectedValueOnce(new Error('dismiss failed'));
@@ -9115,11 +9010,11 @@ describe('settings box tick', () => {
   });
 
   it.each([
-    ['Check approval in a review', 'pull_request_review', 'check', undefined, 'review'],
-    ['Forget this learning in a thread reply', 'pull_request_review_comment', 'forget', 'learn-1700000000000', 'review_comment'],
-    ['Dismiss this finding in a thread', 'pull_request_review_comment', 'dismiss', undefined, 'review_comment'],
-  ] as const)('runs the command of %s for a writer\'s tick only, then settles the box', async (_case, eventName, box, id, kind) => {
-    const object = { id: 77, body: `Text.\n\n<!-- manki-issue-box -->\n- [x] Label <!-- manki-box:${box}${id ? `:${id}` : ''} -->\n\n<!-- manki -->`, user: { login: ghUtils.BOT_LOGIN, type: 'Bot' } };
+    ['Check approval in a review', 'pull_request_review', 'check', 'review'],
+    ['Forget this learning of an older reply', 'pull_request_review_comment', 'forget', 'review_comment'],
+    ['Dismiss this finding in a thread', 'pull_request_review_comment', 'dismiss', 'review_comment'],
+  ] as const)('runs the command of %s for a writer\'s tick only, then settles the box', async (_case, eventName, box, kind) => {
+    const object = { id: 77, body: `Text.\n\n<!-- manki-issue-box -->\n- [x] Label <!-- manki-box:${box}${box === 'forget' ? ':learn-1700000000000' : ''} -->\n\n<!-- manki -->`, user: { login: ghUtils.BOT_LOGIN, type: 'Bot' } };
     const pullRequest = { number: 5, base: { ref: 'main' } };
     const tick = async (sender: string, outcome: 'acted' | 'nothing' | 'fails' | 'setup fails' = 'acted') => {
       jest.clearAllMocks();
@@ -9136,16 +9031,16 @@ describe('settings box tick', () => {
       return { ran: jest.mocked(interaction.handleBoxCommand).mock.calls, settled: jest.mocked(issueTick.settleTickedBox).mock.calls };
     };
 
-    const ran = [[mockOctokitInstance, TEST_BOT, 'test-owner', 'test-repo', 5, box, id, expect.objectContaining({ configHeld: false, ...(kind === 'review_comment' && { commentId: 77 }) })]];
-    expect(await tick('alice')).toEqual({ ran, settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, id, 'alice']] });
+    const ran = [[mockOctokitInstance, TEST_BOT, 'test-owner', 'test-repo', 5, box, expect.objectContaining({ configHeld: false, ...(kind === 'review_comment' && { commentId: 77 }) })]];
+    expect(await tick('alice')).toEqual({ ran, settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, 'alice']] });
     // Only a dismiss can resolve the last thread that blocks, so only it runs the approval check after.
     expect(jest.mocked(stateModule.checkAndAutoApprove).mock.calls).toHaveLength(box === 'dismiss' ? 1 : 0);
     // A command that did nothing, such as a dismiss of a thread already resolved, names no one and puts the box back.
-    expect((await tick('alice', 'nothing')).settled).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, id, undefined]]);
+    expect((await tick('alice', 'nothing')).settled).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, undefined]]);
     // So does a command that fails, so the box can be ticked again.
-    expect((await tick('alice', 'fails')).settled).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, id, undefined]]);
+    expect((await tick('alice', 'fails')).settled).toEqual([[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, undefined]]);
     // So does a failure before the command, in the setup of the step.
-    expect(await tick('alice', 'setup fails')).toEqual({ ran: [], settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, id, undefined]] });
+    expect(await tick('alice', 'setup fails')).toEqual({ ran: [], settled: [[mockOctokitInstance, 'test-owner', 'test-repo', 5, { kind, id: 77 }, box, undefined]] });
     expect(await tick('reader')).toEqual({ ran: [], settled: [] });
     jest.mocked(configModule.loadConfig).mockReturnValue({ auto_review: true, max_diff_lines: 5000, exclude_paths: [], instructions: '', memory: { enabled: false, repo: '' } } as never);
   });

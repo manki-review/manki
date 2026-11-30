@@ -197,7 +197,6 @@ function withoutSection(key: 'relatedWork' | 'sweeps' | 'staticAnalysis' | 'depe
 const RECORD_CUTS: RecordCut[] = [
   ['usage.llmCalls', c => c.usage.llmCalls && { ...c, usage: { ...c.usage, llmCalls: undefined } }],
   ['findings.entries.judgeNotes', c => withoutEntryField(c, 'judgeNotes')],
-  ['memory.suppressed', c => c.memory.suppressed && { ...c, memory: { ...c.memory, suppressed: undefined } }],
   ...(['relatedWork', 'sweeps', 'staticAnalysis', 'dependencySources', 'instructions', 'slicing', 'tokenService', 'runner', 'notStarted', 'recap', 'output'] as const).map(withoutSection),
   ['findings.unposted', c => c.findings.unposted && { ...c, findings: { ...c.findings, unposted: undefined } }],
   ...(['comparisons', 'prClaims', 'fixes', 'secondReads', 'relatedRepos'] as const).map(withoutSection),

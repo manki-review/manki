@@ -83,14 +83,14 @@ export function replaceIssueBox(body: string, id: string, text: string): string 
 
 const MESSAGE_BOXES: readonly string[] = ['again', 'check', 'forget', 'dismiss'] satisfies MessageBox[];
 
-/** Returns the unticked line of `box`. `id` names what the box acts on, such as a learning. */
-export function messageBoxLine(box: MessageBox, id?: string, label = boxLabel(box)): string {
-  return `- [ ] ${label} <!-- manki-box:${box}${id ? `:${id}` : ''} -->`;
+/** Returns the unticked line of `box`. */
+export function messageBoxLine(box: MessageBox, label = boxLabel(box)): string {
+  return `- [ ] ${label} <!-- manki-box:${box} -->`;
 }
 
 /** Returns the unticked `box` for a message, after its anchor. */
-export function messageBox(box: MessageBox, id?: string, label?: string): string {
-  return `${BOX_ANCHOR}\n${messageBoxLine(box, id, label)}`;
+export function messageBox(box: MessageBox, label?: string): string {
+  return `${BOX_ANCHOR}\n${messageBoxLine(box, label)}`;
 }
 
 /** Returns `text` followed by each distinct box of `boxes`, in their order. */
@@ -99,17 +99,16 @@ export function withMessageBoxes(text: string, boxes: ReadonlyArray<MessageBox |
   return [text, ...kept.map(box => messageBox(box))].join('\n\n');
 }
 
-/** Returns the message boxes ticked in `body`, each with its id when it has one. */
-export function tickedMessageBoxes(body: string): Array<{ box: MessageBox; id?: string }> {
-  return anchoredBoxes(body.split('\n')).flatMap(({ kind, id, ticked }) =>
-    (ticked && MESSAGE_BOXES.includes(kind) ? [{ box: kind as MessageBox, ...(id !== undefined && { id }) }] : []));
+/** Returns the message boxes ticked in `body`. */
+export function tickedMessageBoxes(body: string): Array<{ box: MessageBox }> {
+  return anchoredBoxes(body.split('\n')).flatMap(({ kind, ticked }) => (ticked && MESSAGE_BOXES.includes(kind) ? [{ box: kind as MessageBox }] : []));
 }
 
-/** Returns `body` with the ticked line of `box` with `id` replaced by `text` of its label, and every other line as it was. */
-export function replaceMessageBox(body: string, box: MessageBox, id: string | undefined, text: (label: string) => string): string {
+/** Returns `body` with the ticked line of `box` replaced by `text` of its label, and every other line as it was. */
+export function replaceMessageBox(body: string, box: MessageBox, text: (label: string) => string): string {
   const lines = body.split('\n');
   for (const found of anchoredBoxes(lines)) {
-    if (found.kind === box && found.id === id && found.ticked) lines[found.line] = `${text(found.label)}${lines[found.line].endsWith('\r') ? '\r' : ''}`;
+    if (found.kind === box && found.ticked) lines[found.line] = `${text(found.label)}${lines[found.line].endsWith('\r') ? '\r' : ''}`;
   }
   return lines.join('\n');
 }

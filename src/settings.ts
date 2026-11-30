@@ -3,7 +3,7 @@ export const SETTINGS_MARKER = '<!-- manki-settings -->';
 
 export type SettingsBox = 'pause' | 'again' | 'deeper' | 'cancel' | 'draft' | 'auto';
 
-/** A box a message carries for the next step it names, which also has a command. */
+/** A box a message carries for the next step it names, which also has a command. Manki posts no new `forget` box. */
 export type MessageBox = 'again' | 'check' | 'forget' | 'dismiss';
 
 /** The label of each box. The settings boxes come first, in the order the block lists them. */

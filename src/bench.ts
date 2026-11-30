@@ -541,7 +541,6 @@ const RAW_EXITS: Record<RawExit, string> = {
   earlier_round: 'suppressed by an earlier round',
   unproven: 'left out as an unproven warning',
   pre_existing: UNPOSTED_REASONS.pre_existing,
-  memory_suppression: UNPOSTED_REASONS.memory_suppression,
   static_signal_match: UNPOSTED_REASONS.static_signal_match,
   no_trigger: UNPOSTED_REASONS.no_trigger,
   rare_trigger: UNPOSTED_REASONS.rare_trigger,
@@ -853,7 +852,7 @@ function entryPlace(entry: FindingFingerprintEntry): RecordedPlace {
 
 /** Returns the exit of the finding at `f` that a stage after the dedup recorded in `context`, or none when no such stage lists it. */
 function laterExit(f: RecordedPlace, context: RoundContext): RawExit | undefined {
-  const { findings, judge, memory, dedup, leads } = context;
+  const { findings, judge, dedup, leads } = context;
   if (findings.entries.some(e => !e.relisted && samePlace(entryPlace(e), f))) return 'posted';
   const left = findings.unposted?.find(e => samePlace(entryPlace(e), f));
   if (left?.unpostedReason) return leftOutUnproven(left) ? 'unproven' : left.unpostedReason as Exclude<UnpostedReason, UnprovenReason>;
@@ -863,7 +862,6 @@ function laterExit(f: RecordedPlace, context: RoundContext): RawExit | undefined
     const step = dropped.gradePath?.filter(s => s.to === 'ignore').at(-1);
     return (step && IGNORED_BY[step.by]) ?? 'unknown';
   }
-  if (memory.suppressed?.some(s => samePlace(s, f))) return 'memory_suppression';
   if (dedup.staticSignalMatches?.some(m => samePlace({ title: m.droppedTitle, file: m.file, line: m.line }, f))) return 'static_signal_match';
   if (leads?.some(l => samePlace(l, f) && !l.posted && (l.outcome === 'not_checked' || l.outcome === 'unsettled'))) return 'open_lead';
   return undefined;

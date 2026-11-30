@@ -169,7 +169,6 @@ const DECISIONS = [
   'Grade changes',
   'Pre-existing claims (how each was checked)',
   'Rule findings (the judge\'s answer and the grade)',
-  'Memory suppressions (findings hidden per suppression)',
   'Findings recorded without posting (per reason and severity)',
   'Warnings carried from an earlier review body (listed again per rounds since first listed, ended per reason)',
   'Verdict reader per slice',
@@ -226,9 +225,6 @@ export interface ReviewStats {
   interRoundDiffCutOrUnknown: number;
   /** How often each value of each decision occurred. */
   decisions: Map<Decision, Map<string, number>>;
-  /** Per round that loaded memory, the learnings and the suppressions it loaded. */
-  learningsLoaded: number[];
-  suppressionsLoaded: number[];
   /** Per round read in slices, the slice count. */
   slicesPerRound: number[];
   /** Per follow-up round, the changed files the push since the last round touched. */
@@ -346,7 +342,7 @@ export function computeStats(prs: PrRecords[], fixRateLines: string[] = []): Rev
     refutations: new Map(), pairRefutations: new Map(), pairRefutationCalls: [],
     sweeps: { rounds: 0, statuses: { answered: 0, too_specific: 0, failed: 0, cut: 0 }, withPlaces: 0, places: 0, posted: new Map(), unposted: 0, dropped: 0, calls: [] },
     costPerPr: [], costPerRound: [], followUpRounds: 0, interRoundDiffCutOrUnknown: 0,
-    decisions: new Map(), learningsLoaded: [], suppressionsLoaded: [], slicesPerRound: [], changedSinceLastRound: [], fixClaims: [],
+    decisions: new Map(), slicesPerRound: [], changedSinceLastRound: [], fixClaims: [],
     relatedRepos: new Map(), limits: new Map(),
   };
   for (const pr of prs) {
@@ -621,14 +617,6 @@ function tallyRound(stats: ReviewStats, round: RoundContext, numbered: boolean):
   for (const { rule, severity } of [...entries, ...(round.judge?.dropped ?? []).map(drop => ({ ...drop, severity: 'dropped' }))]) {
     if (rule) tally(stats, 'Rule findings (the judge\'s answer and the grade)', `${rule.verdict ?? 'not judged'}, ${severity}`);
   }
-  if (round.memory?.loaded) {
-    stats.learningsLoaded.push(round.memory.loaded.learnings);
-    stats.suppressionsLoaded.push(round.memory.loaded.suppressions);
-  }
-  for (const hidden of round.memory?.suppressed ?? []) {
-    tally(stats, 'Memory suppressions (findings hidden per suppression)', hidden.suppressionId);
-    tally(stats, 'Findings recorded without posting (per reason and severity)', `memory_suppression, ${hidden.severity}`);
-  }
   for (const entry of round.findings?.unposted ?? []) {
     tally(stats, 'Findings recorded without posting (per reason and severity)', `${entry.unpostedReason ?? entry.preExisting?.check ?? 'no reason recorded'}, ${entry.severity}`);
   }
@@ -760,7 +748,7 @@ function sweepLines({ sweeps, rounds, fixRate, costPerRound }: ReviewStats): str
     `- Rounds that started a sweep: ${share(sweeps.rounds, rounds)}`,
     `- Sweeps: ${SWEEP_STATUSES.map(status => `${sweeps.statuses[status]} ${status}`).join(', ')}`,
     `- Sweeps that reported another place: ${share(sweeps.withPlaces, sweeps.statuses.answered)} of those answered, ${sweeps.places} places in all`,
-    `- Findings of a sweep: ${posted} posted${bySeverity.length > 0 ? ` (${bySeverity.join(', ')})` : ''}, ${sweeps.unposted} recorded without posting, ${sweeps.dropped} dropped by the judge. A place that restates another finding, one a memory suppression hid and one the judge left as an open lead count in none of the three.`,
+    `- Findings of a sweep: ${posted} posted${bySeverity.length > 0 ? ` (${bySeverity.join(', ')})` : ''}, ${sweeps.unposted} recorded without posting, ${sweeps.dropped} dropped by the judge. A place that restates another finding and one the judge left as an open lead count in none of the three.`,
     `- Cost of the sweep calls and of the dedup, judge and refuter calls that ran only for what they reported: ${cost.text}${total > 0 ? `, ${Math.round((cost.usd / total) * 100)}% of the cost of all rounds` : ''}`,
     '',
     ...renderTable('raised by', fates),
@@ -910,7 +898,6 @@ export function renderStats(stats: ReviewStats, repo?: string): string {
     `- Follow-up rounds whose inter-round diff was cut or unknown: ${share(stats.interRoundDiffCutOrUnknown, stats.followUpRounds)}`,
     `- Files changed since the last round, per follow-up round: ${summary(stats.changedSinceLastRound)}`,
     `- Threads with a fix claim, per round: ${summary(stats.fixClaims)}`,
-    `- Memory loaded per round: learnings ${summary(stats.learningsLoaded)}, suppressions ${summary(stats.suppressionsLoaded)}`,
     `- Slices per round read in slices: ${summary(stats.slicesPerRound)}`,
     '',
     '## Related repositories',

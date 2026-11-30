@@ -240,22 +240,17 @@ export function aggregateFixRates(lines: string[]): FixRateHistory {
   return history;
 }
 
-/** Reads the newest `HISTORY_LINES` lines of the repo's fix-rate history. Returns nothing, and only logs, when the file is missing or cannot be read. */
+/** Reads the newest `HISTORY_LINES` lines of the repo's fix-rate history. Returns nothing when the file is missing, and throws when it cannot be read. */
 export async function readFixRateHistory(memory: MemoryStore): Promise<FixRateHistory | undefined> {
-  try {
-    const { text } = await memory.read(FIX_RATE_FILE);
-    if (text === null) {
-      core.info(`No fix-rate history in ${memory.name}, no calibration is recorded`);
-      return undefined;
-    }
-    const lines = text.split('\n').filter(line => line.trim()).slice(-HISTORY_LINES);
-    const history = aggregateFixRates(lines);
-    core.info(`Read ${lines.length} fix-rate lines from ${memory.name}`);
-    return history;
-  } catch (error) {
-    core.info(`Failed to read the fix-rate history from ${memory.name}, no calibration is recorded: ${sanitizeTokens(String(error))}`);
+  const { text } = await memory.read(FIX_RATE_FILE);
+  if (text === null) {
+    core.info(`No fix-rate history in ${memory.name}, no calibration is recorded`);
     return undefined;
   }
+  const lines = text.split('\n').filter(line => line.trim()).slice(-HISTORY_LINES);
+  const history = aggregateFixRates(lines);
+  core.info(`Read ${lines.length} fix-rate lines from ${memory.name}`);
+  return history;
 }
 
 /**

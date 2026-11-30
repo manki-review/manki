@@ -1178,7 +1178,6 @@ const RECORD_ONLY_NAMES: Record<RecordOnlyReason, string> = {
   listed_earlier: 'listed by an earlier round',
   note_cap: 'over the `review.notes` limit',
   caught_by_test: 'already caught by a test',
-  memory_suppression: 'suppressed by memory',
   static_signal_match: 'reported by a CI tool',
   no_trigger: 'no realistic trigger',
   rare_trigger: 'rare trigger',

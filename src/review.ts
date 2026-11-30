@@ -4,7 +4,6 @@ import { TRIVIAL_VERIFIER_AGENT, buildFinderAgent } from './agents';
 import { addUsage, LLMCall, LLMClient, LLMUsage, modelDisplayName, QuotaError, quotaResetTime, recordCalls, SendMessageOptions, TimeoutError, UnreachableError, withModelFallback, withSignal, wrapClientForUsage, ZERO_USAGE, sanitizeLogOutput, NotStartedError } from './providers';
 import { appendTo, COMMENT_MARKER, digestOf, escapeRegExp, formatDuration, jsonOnlyReply, linesBelow, mapWithConcurrency, parseRetryNote } from './utils';
 import { capUnconfirmedBuildClaim, carriedToJudge, cutFilesNote, cutInterRoundDiff, interRoundDiffFirst, MAX_INTER_ROUND_DIFF_CHARS, runJudgeAgent, JudgeInput, PriorFinding, collectPriorBlockers, computeProvenanceMap, foldInto } from './judge';
-import { RepoMemory, applySuppressions, buildMemoryContext } from './memory';
 import { AFTER_PUSH_LINE, BotIdentity, cachedFileLines, dynamicFence, fenceText, formatResetTime, InstructionFile, isBotLogin, LeftOutFile, LinkedIssue, MANKI_VERSION, RepoFiles, sanitizeFilePath, titleToSlug } from './github';
 import { blockersToRecheck, collectGuardedThreadIds, collectInPrSuppressions, collectResolvedThreadIds, deduplicateFindings, isGuarded, judgeAddressedThreadIds, llmDeduplicateFindings, llmSameDefects, PreviousFinding, pushTouchesThread, replyClassOf, titleOverlapType, dropWaivedRestatements } from './recap';
 import { isGuardedFinding, isImportance, canLeaveOut, countedReporters, CheckProgress, UnpostedReason, foundOnBase, disproof, GradedCounts, RefutationOutcome, SideCheckKind, findingKey, Importance, gradedAbove, isBlockingSeverity, isRareClaim, staysWarningIfConfirmed, wouldBlockIfTrue, CarriedEnd, CarriedEndReason, cellGrade, FOLLOW_UP_TAG, UNPOSTED_REASONS, leftOutUnproven, gradeStep, isGradeCell, isSecurityFinding, leadText, LeadOutcome, RoundLead, PRE_EXISTING_TAG, PreExistingCheck, SECURITY_TAG, SEVERITY_ORDER, threadBlocks, threadWarns, ReviewConfig, RulesMode, RoundSlicing, RoundSweep, ReviewerAgent, Finding, FindingEvidence, FinderReplay, isSweepName, VERDICT_READER_NAME, FindingFingerprintEntry, FindingSeverity, NeedsHuman, OpenThread, ReviewResult, ReviewVerdict, RoundOutcome, VerdictReason, VerdictReport, ParsedDiff, PrClaim, GroupReviewer, ReviewGroup, TeamRoster, TeamRouting, PrContext, PlannerResult, RoundAgentMetric, RoundComparison, RoundContext, RoundDedupDuplicateMatch, RoundFix, RoundModelFallback, RoundNotStarted, RoundPlannerSource, RoundPrClaim, RoundRawFinding, RoundRelatedRepo, RoundReusedFrom, RoundStaticSignalMatch, RoundUnitLine, RoundUses, EarlierAttempt, DiffHunk, EffortLevel, Finder, FinderError, RelatedRepoTools, RelatedWork, SCOPE_DOUBT_TITLE, SCOPE_READER_NAME, Triage, ThreadEvaluation, ThreadGrade, VerdictTrace, VerdictTraceEntry, MAX_AGENT_RETRIES, VALID_PR_TYPES, ValidPrType, secondReadName, RoundSecondReads } from './types';
@@ -1022,7 +1021,6 @@ export interface ReviewOptions {
   repoContext: string;
   /** The instruction files in `repoContext`. A rule a finder quotes is looked up in them. */
   instructionFiles?: readonly InstructionFile[];
-  memory?: RepoMemory | null;
   fileContents?: Map<string, string>;
   /** The changed files `fileContents` leaves out for their size. */
   leftOutFiles?: readonly LeftOutFile[];
@@ -1080,7 +1078,7 @@ export async function runReview(
   options: ReviewOptions,
 ): Promise<ReviewResult & { outcome: RoundOutcome }> {
   const {
-    config, diff, rawDiff, repoContext, memory, fileContents, leftOutFiles, prContext, linkedIssues, onProgress, checkpoint, signal, deadline,
+    config, diff, rawDiff, repoContext, fileContents, leftOutFiles, prContext, linkedIssues, onProgress, checkpoint, signal, deadline,
     isFollowUp, openThreads, previousFindings, priorRounds, prAuthorLogin, interRoundDiff, workspace, lockfiles = [], automaticRetry = false, replay, answers,
   } = options;
   const overlong = overlongChangedLines(diff);
@@ -1215,7 +1213,6 @@ export async function runReview(
   // What the round has produced so far. A round that ends incomplete keeps it all in its record.
   const recorded: Partial<ReviewResult> = {
     plannerResult: plannerResult ?? undefined, ...(plannerAnswer !== plannerResult && { plannerAnswer: plannerAnswer! }), judgeEffort, plannerDurationMs,
-    ...(memory && { memoryLoaded: { learnings: memory.learnings.length, suppressions: memory.suppressions.length } }),
   };
   const { trivial, subtle, paired } = team.triage;
   core.info(`Triage (${plannerSource}): trivial=${trivial}, subtle=${subtle}, paired=${paired}${team.sensitivePaths ? ', security-sensitive paths' : ''}${team.ciOrDependencyPaths ? ', CI or dependency paths' : ''}${team.trivialOverridden ? ', planner trivial answer overridden by the changed files' : ''}`);
@@ -1239,7 +1236,6 @@ export async function runReview(
     });
   }
 
-  const memoryContext = memory ? buildMemoryContext(memory, new Set(diff.files.map(f => f.path))) : '';
   for (const finder of team.finders) addReader(modelIdentity(finder.model), 1);
   // Two reads by one model are weaker than the group, so a limit moves a finder only to a model that reads for no finder of the round.
   // The model is held from the moment the finder is sent there, so two finders that reach a limit at once never both get it.
@@ -1446,7 +1442,7 @@ export async function runReview(
       finder.model, finder.effort, finder.steps, tools, tools && offeredRepos(relatedTools), !!shown.openListed, rawDiff, [...changeMap.values()],
       buildReviewerSystemPrompt(finder.prompt, config, plannerResult?.language, tools),
       buildReviewerUserMessage(rawDiff, repoContext, {
-        ...finderFiles(tools, fileContents, { leftOutFiles, codeWindows }), prContext, memoryContext, linkedIssues, changedSinceLastRound, interRoundDiff: finderInterRoundDiff, earlierBlockers,
+        ...finderFiles(tools, fileContents, { leftOutFiles, codeWindows }), prContext, linkedIssues, changedSinceLastRound, interRoundDiff: finderInterRoundDiff, earlierBlockers,
         usesOutsideDiff: shown.usesOutsideDiff, lockfileChanges, unitsSection: unitsSection(dealt?.byFinder.get(finder.name) ?? []), codeWindows: tools && !!codeWindows,
       }),
     ]);
@@ -1538,7 +1534,7 @@ export async function runReview(
     core.info(`${finder.name} ${reasons.join(' and ')}, so it is asked once more${sliced ? ` on ${asks.length} of its ${slices.length} slices` : ''}`);
     const startedAt = Date.now();
     // Each slice's ask settles on its own, so one that fails keeps the answers of the others.
-    const settled = await mapWithConcurrency(asks, MAX_PARALLEL_SLICES, ask => runReviewerAgent(finderClients.get(finder.name)!, config, finder, rawDiff, repoContext, fileContents, prContext, memoryContext, linkedIssues,
+    const settled = await mapWithConcurrency(asks, MAX_PARALLEL_SLICES, ask => runReviewerAgent(finderClients.get(finder.name)!, config, finder, rawDiff, repoContext, fileContents, prContext, linkedIssues,
       finderOptions(finder, askAgainNote(ask.files, ask.units.map(unit => unit.id), sliced), ask.index)).then(result => ({ result }), (error: unknown) => ({ error })));
     const succeeded = settled.flatMap(s => ('result' in s ? [s.result] : []));
     for (const s of settled) {
@@ -1571,7 +1567,7 @@ export async function runReview(
   const startFinder = (agent: Finder): Promise<Finding[]> => {
     const startTime = Date.now();
     onProgress?.({ phase: 'agent-start', agentName: agent.name });
-    return runReviewerAgent(finderClients.get(agent.name)!, config, agent, rawDiff, repoContext, fileContents, prContext, memoryContext, linkedIssues, finderOptions(agent))
+    return runReviewerAgent(finderClients.get(agent.name)!, config, agent, rawDiff, repoContext, fileContents, prContext, linkedIssues, finderOptions(agent))
       .then(first => askAgain(agent, first))
       .then(agentResult => {
         completedCount++;
@@ -1696,7 +1692,7 @@ export async function runReview(
     const retryPromises = agentsToRetry.map(agent => {
       const startTime = Date.now();
       onProgress?.({ phase: 'agent-start', agentName: agent.name });
-      return runReviewerAgent(finderClients.get(agent.name)!, config, agent, rawDiff, repoContext, fileContents, prContext, memoryContext, linkedIssues, finderOptions(agent, takeRetryNote(agent.name)))
+      return runReviewerAgent(finderClients.get(agent.name)!, config, agent, rawDiff, repoContext, fileContents, prContext, linkedIssues, finderOptions(agent, takeRetryNote(agent.name)))
         .then(first => askAgain(agent, first))
         .then(agentResult => ({ agent, agentResult, durationMs: Date.now() - startTime, error: null as unknown }))
         .catch(error => ({ agent, agentResult: null as AgentResult | null, durationMs: Date.now() - startTime, error: error as unknown }));
@@ -1823,7 +1819,7 @@ export async function runReview(
       try {
         // No fallback model, so every read runs on a model of the group.
         const client = withFallback({ client: pickReviewerClient(clients, finder.model).client }, 'reviewer', reviewer, undefined, finderDeadline);
-        const { findings } = await runReviewerAgent(client, config, { ...finder, name: reviewer }, rawDiff, repoContext, fileContents, prContext, memoryContext, linkedIssues,
+        const { findings } = await runReviewerAgent(client, config, { ...finder, name: reviewer }, rawDiff, repoContext, fileContents, prContext, linkedIssues,
           { ...finderOptions(finder, secondReadNote(shown)), onToolStep: undefined });
         const added = findings.filter(f => (f.severity === 'blocker' || f.severity === 'warning') && !f.lead && !shown.some(s => mayRestate(s, f))).length;
         allFindings.push(...findings);
@@ -2001,7 +1997,6 @@ export async function runReview(
     lockfiles,
     excludedPaths: options.excludedPaths,
     rawDiff,
-    memory: memory ?? undefined,
     repoContext,
     prContext,
     linkedIssues,
@@ -2167,17 +2162,6 @@ export async function runReview(
     finalFindings = restated.unique;
   }
 
-  // Memory suppressions apply after the judge, so the judge's severity and security tag decide what they may hide.
-  let suppressionCount = 0;
-  let memorySuppressed: Finding[] = [];
-  if (memory?.suppressions && memory.suppressions.length > 0) {
-    const { kept, suppressed } = applySuppressions(finalFindings, memory.suppressions);
-    if (suppressed.length > 0) core.info(`Suppressed ${suppressed.length} findings by memory after the judge`);
-    finalFindings = kept;
-    suppressionCount = suppressed.length;
-    memorySuppressed = suppressed;
-    Object.assign(recorded, { ...(suppressionCount > 0 && { suppressionCount }), ...(memorySuppressed.length > 0 && { memorySuppressed }) });
-  }
   // Each judge call checked the warnings on changed code that nothing proves. Every other check that shares the limit waits until here, so none takes a check from a later judge call.
   const earlierForChecks = earlierFindings(priorRounds ?? [], openThreads ?? [], judgeThreadEvaluations);
   if (refutation) {
@@ -2212,7 +2196,6 @@ export async function runReview(
     const after = new Map(kept.map((f, i) => [f, finalFindings[i]]));
     allJudgedFindings = allJudgedFindings?.map(f => after.get(f) ?? f);
   }
-  // After the suppressions, so a blocker the PR did not cause keeps their blocker guard.
   const preExisting = markPreExisting(finalFindings, unchangedCheck, { rules: config.review?.rules });
   finalFindings = preExisting.posted;
   let unpostedPreExisting = preExisting.unposted;
@@ -2263,10 +2246,6 @@ export async function runReview(
       // Listed as a drop, but no repeat in `staticDedupCount`, since the warning was never among `rawFindingCount`.
       duplicateMatches.push({ droppedTitle: warning.title, matchedTitle: warning.title, matchType: 'exact' });
     }
-    // Added after the round's suppression step, so it runs on them here, before a refuter call is spent on a dismissed doubt.
-    const suppression = memory?.suppressions?.length ? applySuppressions(unique, memory.suppressions) : { kept: unique, suppressed: [] };
-    suppressionCount += suppression.suppressed.length;
-    memorySuppressed = [...memorySuppressed, ...suppression.suppressed];
     const doubtCheck = refutation && {
       refute: (findings: Finding[]) => refuteBlockers(refutation.client, findings, {
         workspace: refutation.workspace, related: refutation.related, pair: refutation.pair, doubtBudget: refutation.doubtBudget, progress: refutation.progress, priorRounds, effort: judgeEffort, diff: diffWithLockfiles, usesOutsideDiff,
@@ -2275,7 +2254,7 @@ export async function runReview(
       workspace: refutation.workspace, pair: !!refutation.pair, changeDigest: options.changeDigest, cited: scope.cited, priorRounds: priorRounds ?? [],
     };
     const posted: Finding[] = [];
-    for (const warning of suppression.kept) {
+    for (const warning of unique) {
       const kept = warning.title === SCOPE_DOUBT_TITLE ? await confirmDoubt(warning, doubtCheck) : warning;
       if (!('reason' in kept)) {
         posted.push(kept);
@@ -2520,12 +2499,9 @@ export async function runReview(
     staticDedupCount,
     llmDedupCount,
     ...(duplicateMatches.length > 0 && { duplicateMatches }),
-    ...(suppressionCount > 0 && { suppressionCount }),
-    ...(memorySuppressed.length > 0 && { memorySuppressed }),
     ...(slicing && { slicing }),
     ...(changedSinceLastRound && { changedSinceLastRoundCount: changedSinceLastRound.length }),
     fixClaimedThreadIds: [...fixClaimed],
-    ...(memory && { memoryLoaded: { learnings: memory.learnings.length, suppressions: memory.suppressions.length } }),
     ...(unpostedPreExisting.length > 0 && { unpostedPreExisting }),
     ...(unposted.length > 0 && { unposted }),
     ...(inPrSuppressedCount > 0 && { inPrSuppressedCount }),
@@ -2634,7 +2610,6 @@ export interface BuildReviewerUserMessageOptions {
   /** The changed files whose content `fileContents` leaves out for its size, from `fetchFileContents`. */
   leftOutFiles?: readonly LeftOutFile[];
   prContext?: PrContext;
-  memoryContext?: string;
   linkedIssues?: LinkedIssue[];
   /** The files of the diff the author changed since the last reviewed round, listed first. Unset on a first round. */
   changedSinceLastRound?: string[];
@@ -2803,15 +2778,14 @@ async function runReviewerAgent(
   repoContext: string,
   fileContents?: Map<string, string>,
   prContext?: PrContext,
-  memoryContext?: string,
   linkedIssues?: LinkedIssue[],
   options: RunReviewerAgentOptions = {},
 ): Promise<AgentResult> {
   const files = finderFiles(!!options.workspace && !!client.repoTools, fileContents, options);
   const slices = diffSlices(rawDiff);
-  if (slices.length <= 1) return runReviewerOnSlice(client, config, finder, slices[0]?.raw ?? rawDiff, repoContext, files.fileContents, prContext, memoryContext, linkedIssues, { ...options, leftOutFiles: files.leftOutFiles });
+  if (slices.length <= 1) return runReviewerOnSlice(client, config, finder, slices[0]?.raw ?? rawDiff, repoContext, files.fileContents, prContext, linkedIssues, { ...options, leftOutFiles: files.leftOutFiles });
   const readSlice = ({ raw, paths, index }: { raw: string; paths?: Set<string>; index: number }) =>
-    runReviewerOnSlice(client, config, finder, raw, repoContext, files.fileContents && filesIn(files.fileContents, paths, slices), prContext, memoryContext, linkedIssues,
+    runReviewerOnSlice(client, config, finder, raw, repoContext, files.fileContents && filesIn(files.fileContents, paths, slices), prContext, linkedIssues,
       {
         ...options, changedSinceLastRound: pathsIn(options.changedSinceLastRound, paths, slices), interRoundDiff: interRoundDiffIn(options.interRoundDiff, paths, slices),
         leftOutFiles: files.leftOutFiles?.filter(f => !paths || paths.has(f.path)),
@@ -2859,7 +2833,6 @@ async function runReviewerOnSlice(
   repoContext: string,
   fileContents?: Map<string, string>,
   prContext?: PrContext,
-  memoryContext?: string,
   linkedIssues?: LinkedIssue[],
   options: RunReviewerAgentOptions = {},
   sliceNote?: string,
@@ -2868,7 +2841,7 @@ async function runReviewerOnSlice(
   const tools = !!workspace && !!client.repoTools;
   const systemPrompt = buildReviewerSystemPrompt(finder.prompt, config, language, tools);
   const message = buildReviewerUserMessage(rawDiff, repoContext, {
-    fileContents, leftOutFiles, prContext, memoryContext, linkedIssues, changedSinceLastRound, interRoundDiff, earlierBlockers, sliceNote, usesOutsideDiff, lockfileChanges,
+    fileContents, leftOutFiles, prContext, linkedIssues, changedSinceLastRound, interRoundDiff, earlierBlockers, sliceNote, usesOutsideDiff, lockfileChanges,
     unitsSection: unitsSection(units), codeWindows: tools && !!codeWindows,
   });
   const userMessage = retryNote ? `${message}\n\n${retryNote}` : message;
@@ -3004,7 +2977,6 @@ ${repositoryRules && `\n${repositoryRules}\n`}
 - Keep descriptions concrete and actionable. Never write "consider as a follow-up": a problem in this PR's own code is fixed in this PR.
 - If you find NO issues, respond with an empty array: []
 - When file contents or code windows are provided, use them to follow the paths the change affects: variable definitions, imports, callers and surrounding logic.
-- When review memory is provided, respect its learnings. Leave out a warning or a note that matches a suppression, but report a blocker or a security issue even when it matches one. Memory is the maintainers' recorded decision, not a claim to check.
 - ${tools ? SPLIT_RULE : NO_SPLIT_RULE}
 
 ${WRITING_RULES}`;
@@ -3051,7 +3023,7 @@ export function buildReviewerUserMessage(
   repoContext: string,
   options: BuildReviewerUserMessageOptions = {},
 ): string {
-  const { fileContents, leftOutFiles, prContext, memoryContext, linkedIssues, changedSinceLastRound, interRoundDiff, earlierBlockers, sliceNote, usesOutsideDiff, lockfileChanges, unitsSection: units, codeWindows } = options;
+  const { fileContents, leftOutFiles, prContext, linkedIssues, changedSinceLastRound, interRoundDiff, earlierBlockers, sliceNote, usesOutsideDiff, lockfileChanges, unitsSection: units, codeWindows } = options;
   let message = sliceNote ?? '';
 
   if (changedSinceLastRound?.length) {
@@ -3099,10 +3071,6 @@ export function buildReviewerUserMessage(
 
   if (repoContext) {
     message += `## Repository Context\n\n${repoContext}\n\n`;
-  }
-
-  if (memoryContext) {
-    message += `## Review Memory\n\n${memoryContext}\n\n`;
   }
 
   if (leftOutFiles?.length) {
