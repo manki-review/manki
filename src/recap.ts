@@ -6,7 +6,7 @@ import { BOX_ANCHOR, filedIssueOf, tickedIssueBoxes } from './issue-box';
 import { currentFindingLine, findPriorThreadId, stringifyFindingFingerprint } from './finding-fingerprint';
 import { extractJSON } from './json';
 import { isLockfileAlert } from './lockfile';
-import { extractReviewRecords, FIXED_MARKER_OPENER, hasOwnMarker, hasReviewRecord, settledReplyId, settlingDecision, settlingPlaces } from './review-record';
+import { extractReviewRecords, FIXED_MARKER_OPENER, hasOwnMarker, hasReviewRecord, settledHead, settledReplyId, settlingDecision, settlingPlaces } from './review-record';
 import { AuthorClearRole, DISPROVED_TAG, AuthorReplyClass, EarlierAttempt, DuplicateMatchType, Finding, FindingFingerprint, FindingMetadata, FindingSeverity, InPrSuppression, InPrSuppressionReason, isScopeThread, ReclassifiedPrior, migrateLegacySeverity, migrateStoredSeverities, OpenThreadsState, RoundContext, SecurityOverride, SEVERITY_ORDER, SEVERITY_TOKEN_PATTERN, threadBlocks, gradedAbove, isGuardedFinding, isSecurityFinding } from './types';
 import { COMMENT_MARKER, escapeRegExp, ownMarker } from './utils';
 
@@ -216,6 +216,10 @@ interface Withdrawal {
   places: string[];
   /** Who wrote the reply the answer settled. */
   repliedBy: string;
+  /** The text of that reply. */
+  reply: string;
+  /** The PR head the answer read, which its record names since Manki started keeping it. */
+  head?: string;
 }
 
 /** Returns the `Withdrawal` of `body`, Manki's settling `Withdrawn` answer in a thread with `comments`, or nothing when its record does not tie it to a person's reply there or cites no lines. */
@@ -224,7 +228,8 @@ function withdrawalOf(bot: BotIdentity, body: string, comments: readonly ThreadC
   const reply = replyId === undefined ? undefined : comments.find(c => c.databaseId === replyId);
   const repliedBy = reply?.author?.login;
   const places = settlingPlaces(body);
-  return repliedBy && !isBotLogin(bot, repliedBy) && places ? { answer: answerText(body), places, repliedBy } : undefined;
+  const head = settledHead(body);
+  return repliedBy && !isBotLogin(bot, repliedBy) && places ? { answer: answerText(body), places, repliedBy, reply: reply.body ?? '', ...(head && { head }) } : undefined;
 }
 
 /** Returns the issue of Manki's latest `filedIssueReply` since `sinceLastRaise`, which a later answer in the thread does not replace. */

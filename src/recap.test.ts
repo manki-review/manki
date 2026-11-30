@@ -1641,9 +1641,9 @@ describe('fetchRecapState', () => {
       expect((await settledOf([boxDismiss], [])).map(f => [f.waiver, f.dismissedBy, f.authorReplyLogin, f.withdrawal])).toEqual([['dismiss', 'bob', undefined, undefined]]);
       // A Withdrawn answer keeps its text, cited lines and time, and the author of the reply its record answered, all
       // from that one answer, whoever commented or answered after it. Without a reply it ties to, it keeps none.
-      const withdrawnTo = (answers?: number) => `**Withdrawn.** The caller checks it.\n\n<!-- manki -->\n${formatReplyRecord({
+      const withdrawnTo = (answers?: number, head?: string) => `**Withdrawn.** The caller checks it.\n\n<!-- manki -->\n${formatReplyRecord({
         kind: 'thread-reply', prNumber: 1, timestamp: '2026-11-18T10:00:00Z', mankiVersion: '7.7.0', usage: {}, decision: { outcome: 'Withdrawn', thread: 'resolves' },
-        ...(answers && { answers }), statements: [{ status: 'confirmed', places: ['src/a.ts:40-42'] }],
+        ...(answers && { answers }), ...(head && { head }), statements: [{ status: 'confirmed', places: ['src/a.ts:40-42'] }],
       })}`;
       const withdrawalIn = async (nodes: Array<[string, string, number?]>) => {
         const answered = thread('T_BOT', files.bot, BOT_LOGIN);
@@ -1652,12 +1652,16 @@ describe('fetchRecapState', () => {
         const [found] = (await fetchRecapState(withWriter(mockOctokit([answered], [{ id: 100, body: htmlCommentBlock(ctx), user: { login: BOT_LOGIN } }])), TEST_BOT, 'owner', 'repo', 1, 'author')).previousFindings;
         return { withdrawal: found.withdrawal, answer: found.answer, latest: found.authorReplyLogin };
       };
-      const fromCarol = { answer: '**Withdrawn.** The caller checks it.', places: ['src/a.ts:40-42'], repliedBy: 'carol' };
+      const fromCarol = { answer: '**Withdrawn.** The caller checks it.', places: ['src/a.ts:40-42'], repliedBy: 'carol', reply: 'The caller checks this.' };
       expect(await withdrawalIn([['carol', 'The caller checks this.', 11], [BOT_LOGIN, withdrawnTo(11)], ['alice', 'Agreed with carol.', 12]]))
         .toEqual({ withdrawal: fromCarol, answer: '**Withdrawn.** The caller checks it.', latest: 'alice' });
       const kept = '**Kept.** The other caller does not check it.\n\n<!-- manki -->';
       expect(await withdrawalIn([['carol', 'The caller checks this.', 11], [BOT_LOGIN, withdrawnTo(11)], ['carol', 'And the other caller too.', 12], [BOT_LOGIN, kept]]))
         .toEqual({ withdrawal: fromCarol, answer: '**Kept.** The other caller does not check it.', latest: 'carol' });
+      // The head the answer read comes from its record, and a value that is no commit sha is left out.
+      const head = 'a'.repeat(40);
+      expect((await withdrawalIn([['carol', 'The caller checks this.', 11], [BOT_LOGIN, withdrawnTo(11, head)]])).withdrawal).toEqual({ ...fromCarol, head });
+      expect((await withdrawalIn([['carol', 'The caller checks this.', 11], [BOT_LOGIN, withdrawnTo(11, 'main')]])).withdrawal).toEqual(fromCarol);
       expect((await withdrawalIn([['carol', 'The caller checks this.', 11], [BOT_LOGIN, withdrawnTo(99)]])).withdrawal).toBeUndefined();
       expect((await withdrawalIn([['carol', 'The caller checks this.', 11], [BOT_LOGIN, withdrawnTo()]])).withdrawal).toBeUndefined();
       expect((await settledOf([boxDismiss], dismissed)).map(f => [f.dismissedBy, f.authorReplyLogin])).toEqual([['bob', 'alice']]);

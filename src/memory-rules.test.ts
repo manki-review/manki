@@ -25,7 +25,7 @@ const fact = (sentence: string, file = 'src/a.ts'): Fact => ({ sentence, anchors
 /** A thread posted on `c1` that Manki resolved with a `Withdrawn` answer to a reply by `repliedBy`. */
 const withdrawnOn = (repliedBy: string, overrides: Partial<PreviousFinding> = {}): PreviousFinding => thread({
   decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: repliedBy, answerPlaces: ['src/main.ts:4-5'], originalCommit: 'c1',
-  withdrawal: { answer: 'Withdrawn. The caller checks the input.\n\nMore detail.', places: ['src/main.ts:4-5'], repliedBy },
+  withdrawal: { answer: 'Withdrawn. The caller checks the input.\n\nMore detail.', places: ['src/main.ts:4-5'], repliedBy, reply: 'The caller checks it.' },
   ...overrides,
 });
 
@@ -116,6 +116,9 @@ describe('factSources', () => {
       { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commits: ['c2'] },
       { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commits: ['c2'] },
     ]);
+    // An answer whose record names the head it read cites lines of that head only, also without the PR's commits.
+    const onHead = withdrawnOn('maintainer', { withdrawal: { ...withdrawn.withdrawal!, head: 'c2' } });
+    expect(factsOf([posted()], new Map([['T1', onHead]]), undefined).map(f => f.commits)).toEqual([['c2']]);
   });
 
   it('takes a refuter answer from any round\'s copy of a finding, at that round\'s commit, once', () => {

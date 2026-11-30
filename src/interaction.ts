@@ -381,6 +381,12 @@ async function resolvePermission(
 
 type ReplyChecks = Pick<ReplyRecord, 'statements' | 'uncheckedStatements' | 'droppedStatements' | 'modelAnswer'>;
 
+/** The developer's comment a thread reply answers, and the PR head it read, unset when the event named none. */
+interface Answered {
+  comment: number;
+  head?: string;
+}
+
 /**
  * Asks `client` once, and returns the answer with the hidden usage record to post along with it. The record says how
  * each repo of `related` fared, when the call's tools could read them. A further call through `recorded` counts in the
@@ -394,16 +400,16 @@ async function askWithRecord(
   userMessage: string,
   options?: SendMessageOptions,
   related?: RelatedRepoTools,
-): Promise<{ content: string; record: (decision?: ReplyDecision, checks?: ReplyChecks, answers?: number) => string; recorded: LLMClient }> {
+): Promise<{ content: string; record: (decision?: ReplyDecision, checks?: ReplyChecks, answered?: Answered) => string; recorded: LLMClient }> {
   const calls: LLMCall[] = [];
   const recorded = recordCalls(client, { stage: 'reply' }, calls);
   const response = await recorded.sendMessage(systemPrompt, userMessage, { timeoutMs: REPLY_TIMEOUT_MS, ...options });
   const tokenService = tokenServiceCalls();
   const relatedRepos = related && relatedRepoOutcomes(related.repos, related.stateDir, related.guides, related.asOf, related.locks).map(repo => withReads(repo, calls));
-  const record = (decision?: ReplyDecision, checks?: ReplyChecks, answers?: number) => formatReplyRecord({
+  const record = (decision?: ReplyDecision, checks?: ReplyChecks, answered?: Answered) => formatReplyRecord({
     kind, prNumber, timestamp: new Date().toISOString(), mankiVersion: MANKI_VERSION, usage: buildRoundUsage(calls),
     ...(tokenService.length > 0 && { tokenService }), ...(relatedRepos && { relatedRepos }), ...(decision && { decision }), ...checks,
-    ...(answers !== undefined && { answers }),
+    ...(answered && { answers: answered.comment }), ...(answered?.head && { head: answered.head }),
   });
   return { content: response.content, record, recorded };
 }
@@ -799,7 +805,7 @@ export async function handleReviewCommentReply(
         owner, repo, pull_number: prNumber, comment_id: comment.id,
         body: withMarkers(
           [roundPointer(confirmed.commit, confirmed.evaluation), ...statementFold(checked, false)].join('\n\n'),
-          BOT_MARKER, response.record({ outcome: 'Fixed', thread: 'confirmed_by_round' }, replyChecks(checked), comment.id),
+          BOT_MARKER, response.record({ outcome: 'Fixed', thread: 'confirmed_by_round' }, replyChecks(checked), { comment: comment.id, head }),
         ),
       });
       core.info(`Pointed the reply at the review of ${confirmed.commit.slice(0, 7)}, which confirmed the fix`);
@@ -873,7 +879,7 @@ export async function handleReviewCommentReply(
       ];
       const text = [answer, ...checks, ...notes];
       const markers = [
-        BOT_MARKER, response.record(decision, replyChecks(checked), comment.id),
+        BOT_MARKER, response.record(decision, replyChecks(checked), { comment: comment.id, head }),
         ...(settled === 'Fixed' && head && !closed ? [fixedMarker(head)] : []),
         ...(fixClaim ? [fixClaimMarker(fixClaim)] : []),
         ...(unsettled || (leftOpen && !settled) ? [UNSETTLED_ANSWER_MARKER] : []),

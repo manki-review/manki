@@ -3463,6 +3463,8 @@ export interface ReplyRecord {
   decision?: ReplyDecision;
   /** The id of the developer's comment a thread reply answers, so a later reply in the thread never counts as answered by it. */
   answers?: number;
+  /** The PR head a thread reply read, which the lines it cites refer to. */
+  head?: string;
   /** The statements of the developer's reply that a thread reply checked, in the order it lists them. */
   statements?: ReplyStatementRecord[];
   /** How many statements a thread reply left unchecked because the developer's reply held more than it checks. */

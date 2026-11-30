@@ -1124,8 +1124,8 @@ describe('handleReviewCommentReply', () => {
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     const fate = allowed ? 'resolves' : kind === 'warning' ? 'no_permission' : 'stays_open';
     expect(extractReplyRecords(body).map(r => (JSON.parse(r) as ReplyRecord).decision)).toEqual([{ outcome: 'Agreed', thread: fate }]);
-    // The record names the reply it answers, so a later reply never reads as settled by it.
-    expect(extractReplyRecords(body).map(r => (JSON.parse(r) as ReplyRecord).answers)).toEqual([1]);
+    // The record names the reply it answers, so a later reply never reads as settled by it, and the head it read.
+    expect(extractReplyRecords(body).map(r => { const { answers, head } = JSON.parse(r) as ReplyRecord; return { answers, head }; })).toEqual([{ answers: 1, head: 'a'.repeat(40) }]);
     expect(accessQuestions()).toEqual([{ owner: 'test-owner', repo: 'test-repo', user_id: 31 }]);
   });
 
