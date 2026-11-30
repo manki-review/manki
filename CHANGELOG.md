@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.9.0] - 2026-11-30
+
+Manki 7.9 is mostly about review threads, replies and later rounds: a restated finding stays with its earlier thread, a thread shows on GitHub the state Manki counts for it, a warning listed only in the review body can be dismissed, and each answer in a thread starts with what happens to the thread. A single review also grades some findings differently, mainly through the other finder's vote, and nothing breaks on the upgrade.
+
+### Review loop and verdicts
+
+- `/manki dismiss <part of a title>` in a PR comment also matches the warnings the last review listed or carried only in its body. When someone with write access sends it, later rounds of this PR no longer list the warning under "Earlier warnings, not fixed". It adds no suppression for other PRs, and a blocker or security finding never matches ([#2123](https://github.com/manki-review/manki/pull/2123)).
+- A warning restated under another title stays in the thread of its first restatement, instead of getting a second thread in a later round. That thread says an earlier round listed the warning in its review body ([#2115](https://github.com/manki-review/manki/pull/2115)).
+- A finding that a review body left out for lack of room no longer hides a later finding that restates it, since no reader saw the first one. A cut blocker, or a cut warning the next round carries, still counts, so the defect shows once ([#2109](https://github.com/manki-review/manki/pull/2109)).
+- A blocker or security thread that Manki resolved without a record of a confirmed fix or of a maintainer who cleared it is reopened, with a note on why it still blocks. Before, it looked done on GitHub while it held the PR ([#2111](https://github.com/manki-review/manki/pull/2111)).
+- A warning thread that a later finding raised to a blocker stays settled in later rounds, also when a round record cannot be read. A raise into an earlier thread of the same grade now closes the warning thread too, so it stops holding the approval ([#2116](https://github.com/manki-review/manki/pull/2116)).
+- A thread agreed as deferred stays quiet only for the issue Manki's answer names as tracking it, such as "Tracked in #N", and no longer for an issue mentioned in passing ([#2110](https://github.com/manki-review/manki/pull/2110)).
+- A "Kept." answer needs a code line the finding did not cite. A web address, a host with a port or a time no longer counts as one, and a line the finding already linked is not new ([#2130](https://github.com/manki-review/manki/pull/2130)).
+- The judge's summary is left out when code kept a thread open against what the judge read, so a review that blocks on an earlier thread no longer says "Nothing blocks merge." The summary stays when the verdict reader's finding absorbed the judge's ([#2131](https://github.com/manki-review/manki/pull/2131), [#2130](https://github.com/manki-review/manki/pull/2130)).
+- A review whose PR was closed or merged while it ran posts nothing, changes no thread and completes the `Manki` check as neutral with "PR closed, review stopped". Before, a new PR on the same commit could show the closed PR's verdict ([#2133](https://github.com/manki-review/manki/pull/2133)).
+- A proposed split may hold a PR of renamed files only, and code replaced by a test counts as source code. A split whose PR needs a later PR, or whose needs form a cycle, is left out ([#2112](https://github.com/manki-review/manki/pull/2112)).
+
+### Grading
+
+- The other finder's vote backs a finding only when it cites a trigger line, where normal use reaches the failure, and a result line, where the wrong result shows. That is the standard the refuter already uses. The vote's quote is found anywhere in the diff hunk of the named line and across line breaks, so a miscounted line number no longer declines a real finding ([#2030](https://github.com/manki-review/manki/pull/2030), [#2117](https://github.com/manki-review/manki/pull/2117)).
+- A vote that cannot see the code it needs, or times out twice, gives no vote instead of a decline. A timed out vote is asked once more, and the vote no longer moves to a fallback model, which could be the model that reported the finding. A declined warning becomes a note also when the judge held it in a blocker cell ([#2043](https://github.com/manki-review/manki/pull/2043)).
+- A blocker that only a second read or a sweep reported comes from one model, so it is held and voted on like a blocker one finder alone reported ([#2121](https://github.com/manki-review/manki/pull/2121), [#2043](https://github.com/manki-review/manki/pull/2043)).
+- A blocker the judge dropped comes back on a disproved premise about an outside program only when a cited line states how that program behaves ([#2118](https://github.com/manki-review/manki/pull/2118)).
+- With two refuters, a check that confirms only that normal use reaches the code no longer saves a finding the other refuter disproved ([#2130](https://github.com/manki-review/manki/pull/2130)).
+- A check that a finding is older than the PR may cite base lines within 5 lines of the flagged line, when the PR left that line unchanged. Before, a correct answer that cited the failing lines next to a flagged brace or signature counted as unsure, and an older defect was posted as the PR's own ([#2138](https://github.com/manki-review/manki/pull/2138)).
+- When the PR title declares a break with a Conventional Commits `!`, such as `fix(api)!:`, or the description says the public API breaks, a finding that a downstream consumer breaks is dropped. A break wider than the declared one keeps its warning, and the dropped finding stays in the progress comment and the round record ([#2136](https://github.com/manki-review/manki/pull/2136)).
+
+### Review format
+
+- Manki's answers to a thread reply open with a bold line on the thread's state, such as "**Not settled yet: a maintainer should decide and resolve this thread.**" or "**Deferral accepted, the thread stays open until a maintainer closes it.**", and the model's text follows it ([#2125](https://github.com/manki-review/manki/pull/2125)).
+- A review round's reply in a thread puts the effect on the approval in its bold first line, such as "**Partly fixed: what remains is a warning, so this thread no longer blocks.**" ([#2128](https://github.com/manki-review/manki/pull/2128)).
+
+### Reviewer groups and models
+
+- A finder with repository tools gets the code 20 lines around each hunk and each open thread's line instead of whole changed files, and reads more with its tools. On the last 40 commits merged to `main`, the median file text a finder gets fell from 213 KB to 74 KB. Finders without tools and the verdict reader still get whole files ([#2129](https://github.com/manki-review/manki/pull/2129)).
+- Finders are told which changed files their prompt leaves out and why. When the budget is full, source files go in before test files, and smaller files before larger ones ([#2126](https://github.com/manki-review/manki/pull/2126)).
+
+### Reliability
+
+- Without a lockfile, a check no longer reads the newest crate version when a committed Cargo config sets a minimum publish age or the lowest versions. It also refuses one that states a Rust version when edition 2024 or resolver 3 picks by the compiler's version ([#2119](https://github.com/manki-review/manki/pull/2119)).
+- Manki looks up the permission of a thread's resolver only when it decides whether the thread is cleared, so the job log no longer warns about a `github-actions` resolver on every run ([#2120](https://github.com/manki-review/manki/pull/2120)).
+
+### Review records and statistics
+
+- `npm run review-stats` counts a finding as late only when its code was already there at round 1, and splits the late share by PR size. The round record names the build commit as `meta.mankiCommit` when Manki reviews a PR with that PR's own build ([#2124](https://github.com/manki-review/manki/pull/2124)).
+- The round record and the benchmark report count the replies cut at the Claude CLI's output limit, per call and stage, and whether the parts were joined ([#2122](https://github.com/manki-review/manki/pull/2122)).
+
+### Internal
+
+- The benchmark names the finders of each posted finding, and its summary and gate tables show blockers above key grade and key blockers posted lower, which decide nothing. Four new tuning cases cover proposed splits and restated findings ([#2114](https://github.com/manki-review/manki/pull/2114), [#2127](https://github.com/manki-review/manki/pull/2127)).
+
 ## [7.8.2] - 2026-11-26
 
 Manki 7.8.2 proposes only splits worth making and shows what each proposed PR holds. Answers to a fix claim also say first whether they settle the thread.

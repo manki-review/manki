@@ -1,6 +1,6 @@
 {
   "name": "manki",
-  "version": "7.8.2",
+  "version": "7.9.0",
   "description": "Multi-agent AI code review GitHub Action",
   "main": "dist/index.js",
   "bin": {
