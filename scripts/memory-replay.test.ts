@@ -9,7 +9,8 @@ import { createHash } from 'crypto';
 import { githubLines, memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
 import type { MergedRecords, ReadLines } from './memory-replay';
 
-const A = ['function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}'];
+// `hashCitedLines` covers two lines around the cited ones, so the cited lines sit away from the ends of the file.
+const A = ['// Parses the input.', '', 'function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}', '', 'export { parse };'];
 const B = ['export function main(input) {', '  return input ? parse(input) : null;', '}'];
 
 /** The files at each commit: the first PR's round and merge, then the second PR's two rounds, which edit both files. */
@@ -34,7 +35,7 @@ const thread = (threadId: string, overrides: Partial<PreviousFinding>): Previous
   title: 'Input is not checked', file: 'src/a.ts', line: 2, severity: 'warning', status: 'resolved', threadId, threadUrl: `https://example.test/${threadId}`, ...overrides,
 });
 
-const dismissed = entry('Input is not checked', 'src/a.ts', 2, 3, { threadId: 'T1' });
+const dismissed = entry('Input is not checked', 'src/a.ts', 4, 5, { threadId: 'T1' });
 const refuted = entry('Main skips the check', 'src/b.ts', 2, 2, {
   refutation: { outcome: 'disproved', reason: 'Main checks the input before parse.', proof: ['src/b.ts:2'], files: ['src/b.ts'], codeDigest: 'd' },
 });
@@ -47,9 +48,9 @@ const FIRST: MergedRecords = {
   writers: new Set(),
 };
 
-const again = entry('Input still unchecked', 'src/a.ts', 3, 3);
-const blocker = entry('Input crashes parse', 'src/a.ts', 3, 3, { severity: 'blocker' });
-const elsewhere = entry('Trim drops tabs', 'src/a.ts', 5, 5);
+const again = entry('Input still unchecked', 'src/a.ts', 6, 6);
+const blocker = entry('Input crashes parse', 'src/a.ts', 6, 6, { severity: 'blocker' });
+const elsewhere = entry('Trim drops tabs', 'src/a.ts', 8, 8);
 // The second round's copy of `again` sits on another line, and `postedFindings` grouped both copies as one finding.
 const againMoved = entry('Input still unchecked', 'src/a.ts', 2, 2);
 const SECOND: MergedRecords = {
@@ -68,7 +69,7 @@ describe('memory replay', () => {
     const first = await memoryOf(FIRST, readLines);
     expect(first.decisions).toEqual([{
       reason: 'resolved', by: 'maintainer', title: 'Input is not checked', description: 'The input is used unchecked.', source: 'https://example.test/T1',
-      anchor: expect.objectContaining({ file: 'src/a.ts', line: 3, length: 2 }),
+      anchor: expect.objectContaining({ file: 'src/a.ts', line: 5, length: 2 }),
     }]);
     expect(first.facts).toEqual([{ sentence: 'Main checks the input before parse.', anchors: [expect.objectContaining({ file: 'src/b.ts', line: 2, length: 1 })] }]);
     expect(first.posted.get(stringifyFindingFingerprint(dismissed.fingerprint))?.outcome).toBe('dismissed');
@@ -98,14 +99,14 @@ describe('memory replay', () => {
     expect(report).toMatchObject({ prs: 2, decisions: 1, facts: 1, checked: true });
     expect(sameDefects).toHaveBeenCalledTimes(1);
     expect(sameDefects.mock.calls[0][0]).toEqual([[
-      { title: 'Input is not checked', file: 'src/a.ts', line: 3, description: 'The input is used unchecked.' },
-      { title: 'Input still unchecked', file: 'src/a.ts', line: 3 },
+      { title: 'Input is not checked', file: 'src/a.ts', line: 5, description: 'The input is used unchecked.' },
+      { title: 'Input still unchecked', file: 'src/a.ts', line: 6 },
     ]]);
     const [own, later, edited] = report.rounds;
     expect(own).toMatchObject({ pr: 1, hidden: [], finderFacts: [], consideredFacts: 0, voidedDecisions: 0 });
     expect(later).toMatchObject({
       pr: 2, round: 1, kept: 0, overCap: 0, consideredFacts: 1, voidedFacts: 0, voidedDecisions: 0,
-      hidden: [{ title: 'Input still unchecked', file: 'src/a.ts', line: 3, decidedIn: 1, score: 'harm' }],
+      hidden: [{ title: 'Input still unchecked', file: 'src/a.ts', line: 6, decidedIn: 1, score: 'harm' }],
     });
     expect(later.finderFacts).toEqual(prs[0].facts);
     expect(later.judgeFacts).toEqual([]);
@@ -150,7 +151,7 @@ describe('memory replay', () => {
     expect(text).toContain('- Decision checks voided by changed lines: 1');
     expect(text).toContain('- Rounds that would carry facts: 1 of 3');
     expect(text).toContain('- Facts whose lines changed before use: 1 of 2 considered');
-    expect(text).toContain('  - may hide "Input still unchecked" (src/a.ts:3), harm. Decision: resolved without a fix by maintainer in #1 https://example.test/T1');
+    expect(text).toContain('  - may hide "Input still unchecked" (src/a.ts:6), harm. Decision: resolved without a fix by maintainer in #1 https://example.test/T1');
     expect(text).toContain('- Finder facts: 1 in total, 12 tokens in total, 12 tokens at most in one round');
     expect(text).toContain('  - fact: Main checks the input before parse. (src/b.ts:2)');
     expect(text).not.toContain('#1 round 1');

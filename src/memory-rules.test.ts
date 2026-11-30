@@ -26,12 +26,13 @@ const fact = (sentence: string, file = 'src/a.ts'): Fact => ({ sentence, anchors
 describe('anchorOf and locate', () => {
   const anchor = anchorOf('src/parse.ts', FILE, 2, 3)!;
 
-  it('finds the cited lines after a reformat or a move, and nothing after an edit', () => {
+  it('finds the cited lines after a reformat or a move, and nothing after an edit of them or the line next to them', () => {
     expect(anchor).toMatchObject({ file: 'src/parse.ts', line: 2, length: 2 });
     expect(locate(anchor, FILE)).toEqual({ start: 2, end: 3 });
     expect(locate(anchor, ['function parse(input) {', '    if (!input)   return null;', '\treturn input.trim();', '}'])).toEqual({ start: 2, end: 3 });
     expect(locate(anchor, ['// a comment', '', ...FILE])).toEqual({ start: 4, end: 5 });
     expect(locate(anchor, ['function parse(input) {', '  if (!input) return undefined;', '  return input.trim();', '}'])).toBeUndefined();
+    expect(locate(anchor, ['function parse(raw) {', ...FILE.slice(1)])).toBeUndefined();
     expect(locate(anchor, [])).toBeUndefined();
   });
 

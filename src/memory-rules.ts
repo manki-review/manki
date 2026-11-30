@@ -1,6 +1,5 @@
-import { createHash } from 'crypto';
-
 import type { PostedOutcome } from './fix-rate';
+import { hashCitedLines } from './memory-entries';
 import { isGuarded } from './recap';
 import type { PreviousFinding } from './recap';
 import { parseLocation } from './review';
@@ -16,8 +15,8 @@ const CHARS_PER_TOKEN = 4;
 const FACT_CHARS = 300;
 
 /**
- * Lines of a file that a memory entry cites. They are kept as a hash of their text without whitespace, so a reformat
- * keeps them and any other edit voids them.
+ * Lines of a file that a memory entry cites, kept as their `hashCitedLines` hash. A reformat keeps them, and any other
+ * edit of them or of the lines around them voids them.
  */
 export interface Anchor {
   file: string;
@@ -116,18 +115,15 @@ export function anchorOf(file: string, lines: readonly string[], start: number, 
   if (start < 1 || end < start || end > lines.length) return undefined;
   const cited = lines.slice(start - 1, end);
   if (cited.every(line => !line.trim())) return undefined;
-  return { file, line: start, length: cited.length, hash: linesHash(cited) };
-}
-
-function linesHash(lines: readonly string[]): string {
-  return createHash('sha256').update(lines.map(line => line.replace(/\s+/g, '')).join('\n')).digest('hex');
+  return { file, line: start, length: cited.length, hash: hashCitedLines(lines.join('\n'), start, end)! };
 }
 
 /** Returns where the anchored lines are in `lines`, the match nearest to where they were, or nothing when they changed. */
 export function locate(anchor: Anchor, lines: readonly string[]): { start: number; end: number } | undefined {
+  const content = lines.join('\n');
   let best: number | undefined;
   for (let start = 1; start + anchor.length - 1 <= lines.length; start++) {
-    if (linesHash(lines.slice(start - 1, start - 1 + anchor.length)) !== anchor.hash) continue;
+    if (hashCitedLines(content, start, start + anchor.length - 1) !== anchor.hash) continue;
     if (best === undefined || Math.abs(start - anchor.line) < Math.abs(best - anchor.line)) best = start;
   }
   return best === undefined ? undefined : { start: best, end: best + anchor.length - 1 };
