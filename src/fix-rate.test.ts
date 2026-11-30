@@ -8,6 +8,7 @@ import { filedIssueMarker } from './issue-box';
 import { dismissedWarningMarker } from './review';
 import { makeFindingFingerprintEntry, makeRoundContext, paginateSinglePage, TEST_BOT } from './test-utils';
 import { CarriedEndReason, Finding, FindingFingerprintEntry, RoundRouting, ThreadEvaluation } from './types';
+import { registerSecret } from './utils';
 
 jest.mock('@actions/core', () => {
   const summary = {
@@ -15,7 +16,7 @@ jest.mock('@actions/core', () => {
     addCodeBlock: jest.fn().mockReturnThis(),
     write: jest.fn().mockResolvedValue(undefined),
   };
-  return { info: jest.fn(), warning: jest.fn(), debug: jest.fn(), summary };
+  return { info: jest.fn(), warning: jest.fn(), debug: jest.fn(), setSecret: jest.fn(), summary };
 });
 
 jest.mock('./recap', () => ({
@@ -62,7 +63,7 @@ function mockOctokit(comments: string[] = [], issueBodies: string[] = []) {
 }
 
 function mockMemoryStore() {
-  return { name: 'owner/review-memory', read: jest.fn(), append: jest.fn().mockResolvedValue(undefined), readEntries: jest.fn(), writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn() } satisfies MemoryStore;
+  return { name: 'owner/review-memory', readFixRate: jest.fn(), appendFixRate: jest.fn().mockResolvedValue(undefined), readEntries: jest.fn(), writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn() } satisfies MemoryStore;
 }
 
 const PR = { number: 42, headSha: 'head', mergedSha: 'merged', authorLogin: 'author', clearRole: 'maintain' as const };
@@ -157,7 +158,18 @@ describe('recordFixRate', () => {
     // The threads are read with the role a PR author needs, so an override counts as it did on the PR.
     expect(fetchRecapState).toHaveBeenCalledWith(expect.anything(), TEST_BOT, 'owner', 'repo', 42, 'author', 'maintain');
 
-    expect(memory.append).toHaveBeenCalledWith('metrics/fix-rate.jsonl', [JSON.stringify(expected)], 'Record fix rate of owner/repo#42');
+    expect(memory.appendFixRate).toHaveBeenCalledWith(expected, 'Record fix rate of owner/repo#42');
+  });
+
+  it('redacts secret values from the row it records', async () => {
+    registerSecret('ghs_fixRateLeakToken');
+    const state = await fetchRecapState(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR.number);
+    jest.mocked(fetchRecapState).mockResolvedValueOnce({ ...state, priorRounds: state.priorRounds.map(r => ({ ...r, routing: routing('full', 'ghs_fixRateLeakToken') })) });
+    const memory = mockMemoryStore();
+
+    await recordFixRate(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR, memory);
+
+    expect(memory.appendFixRate).toHaveBeenCalledWith(expect.objectContaining({ configDigest: '[REDACTED]' }), 'Record fix rate of owner/repo#42');
   });
 
   const addressed = (threadId: string, status: ThreadEvaluation['status'] = 'addressed'): ThreadEvaluation => ({ threadId, status, reason: 'r' });
@@ -328,7 +340,7 @@ describe('recordFixRate', () => {
     await recordFixRate(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR, memory);
 
     expect(core.summary.write).not.toHaveBeenCalled();
-    expect(memory.append).not.toHaveBeenCalled();
+    expect(memory.appendFixRate).not.toHaveBeenCalled();
   });
 });
 
@@ -387,16 +399,16 @@ describe('fix-rate calibration', () => {
     expect(finderModel(name)).toBe(model);
   });
 
-  it('reads the newest 500 lines of the history, nothing when the file is missing, and throws when the read fails', async () => {
+  it('reads the newest 500 rows of the history, nothing when there is none, and throws when the read fails', async () => {
     const store = mockMemoryStore();
-    const lines = Array.from({ length: 501 }, (_, i) => JSON.stringify({ format: 2, pr: i, counts: [row('note', 'Claude Opus 5.5 · high', 1, i === 0 ? 0 : 1)] }));
-    store.read.mockResolvedValueOnce({ sha: 's', text: `${lines.join('\n')}\n` });
+    const lines = Array.from({ length: 500 }, (_, i) => JSON.stringify({ format: 2, pr: i, counts: [row('note', 'Claude Opus 5.5 · high', 1, 1)] }));
+    store.readFixRate.mockResolvedValueOnce(lines);
     expect(await readFixRateHistory(store)).toEqual(new Map([['note · Claude Opus 5.5', { posted: 500, fixed: 500 }]]));
-    expect(store.read).toHaveBeenCalledWith('metrics/fix-rate.jsonl');
+    expect(store.readFixRate).toHaveBeenCalledWith(500);
 
-    store.read.mockResolvedValueOnce({ text: null });
+    store.readFixRate.mockResolvedValueOnce([]);
     expect(await readFixRateHistory(store)).toBeUndefined();
-    store.read.mockRejectedValueOnce(new Error('the token service answered 502 to `/memory/read`'));
+    store.readFixRate.mockRejectedValueOnce(new Error('the token service answered 502 to `/memory/fix-rate/read`'));
     await expect(readFixRateHistory(store)).rejects.toThrow('the token service answered 502');
   });
 });

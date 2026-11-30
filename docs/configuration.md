@@ -121,12 +121,11 @@ instructions: |
   This is a Rust project. Focus on ownership and error handling.
   Check DIP compliance and consensus rules.
 
-# Review memory, kept in the central memory repository for a public repo. Set
-# `repo` and the `memory_repo_token` input to use a memory repository of your
-# own instead. A private repo needs one, private and of the same owner.
+# Review memory, kept in the central memory for a public repo. Set `repo` and
+# the `memory_repo_token` input to use a memory repository of your own instead.
+# A private repo needs one, private and of the same owner.
 # With memory on, a merge also records how many posted findings were fixed,
-# changed, deferred, dismissed or left unanswered, in `metrics/fix-rate.jsonl`
-# in the memory.
+# changed, deferred, dismissed or left unanswered, in the memory.
 memory:
   enabled: true
 ```
@@ -197,6 +196,6 @@ memory:
 | `project` | string | none | A short phrase naming what the project is, such as `blockchain consensus library`. The finders read it as "This PR is in a blockchain consensus library project". Without it they go by the repository description and the `AGENTS.md` and `CLAUDE.md` files. |
 | `max_auto_rounds` | non-negative integer | `10` | Automatic rounds since Manki last approved. After the last one, automatic review pauses until a review is started by hand, with `/manki review` or a settings box, and the notice asks the author to reconsider the approach. Such a review also turns automatic review back on for 3 rounds, or for the rounds the cap still allows if that is more. `0` turns the cap off. See [Severity tiers](how-reviews-work.md#severity-tiers). |
 | `memory` | map | see below | Review memory. See [Review memory](memory.md). |
-| `memory.enabled` | boolean | `false` | Keep the repo's fix-rate history: on each merge, Manki counts per severity and finder how many posted findings were fixed, changed, deferred, dismissed or left unanswered, in the job summary and in the memory. Without `memory.repo`, a public repo's memory lives in the central memory repository, which holds only public repos' memory and which the token service reads and writes for the run. A private repo needs `memory.repo`. |
+| `memory.enabled` | boolean | `false` | Keep the repo's fix-rate history: on each merge, Manki counts per severity and finder how many posted findings were fixed, changed, deferred, dismissed or left unanswered, in the job summary and in the memory. Without `memory.repo`, a public repo's memory lives in the central memory, which holds only public repos' memory and which the token service keeps. A private repo needs `memory.repo`. |
 | `memory.repo` | `owner/name` | none | Your own memory repository instead of the central one, such as `<owner>/review-memory`. Needs the `memory_repo_token` input, or memory is skipped with a warning. For a private repo, it must be private and have the same owner. |
 <!-- config-reference:end -->
