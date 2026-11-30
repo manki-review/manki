@@ -18,6 +18,8 @@ const FILES: Record<string, Record<string, string[]>> = {
   c0: { 'src/b.ts': ['export function main(raw) {', ...B.slice(1)] },
   c1: { 'src/a.ts': A, 'src/b.ts': B, 'src/c.ts': ['const gone = 1;'] },
   m1: { 'src/a.ts': ['// moved down', ...A], 'src/b.ts': B },
+  p1: { 'src/b.ts': B },
+  p1x: { 'src/b.ts': ['export function main(raw) {', ...B.slice(1)] },
   p2c1: { 'src/a.ts': ['// moved down', ...A], 'src/b.ts': B },
   p2c2: { 'src/a.ts': ['function parse(input) {', '  return input?.trim();', '}'], 'src/b.ts': ['export function main(input) {', '  return parse(input);', '}'] },
 };
@@ -29,8 +31,10 @@ const readLines: ReadLines = async (ref, file) => {
 const entry = (title: string, file: string, lineStart: number, lineEnd: number, overrides: Partial<FindingFingerprintEntry> = {}): FindingFingerprintEntry => ({
   ...makeFindingFingerprintEntry({ title, file, lineStart, lineEnd }), ...overrides,
 });
+/** A round that ran for a minute up to `timestamp`. */
 const round = (n: number, prNumber: number, commitSha: string, timestamp: string, entries: FindingFingerprintEntry[], files: string[]): RoundContext => makeRoundContext(n, {
   meta: { prNumber, commitSha, round: n, timestamp, mankiVersion: '7.10.0' },
+  usage: { wallClockMs: 60_000 },
   diff: { lines: 1, additions: 1, deletions: 0, filesReviewed: files.length, fileTypes: {}, perFile: files.map(path => ({ path, additions: 1, deletions: 0, changeType: 'modified' as const })) },
   findings: { count: entries.length, severityCounts: {}, entries },
 });
@@ -44,7 +48,7 @@ const refuted = entry('Main skips the check', 'src/b.ts', 2, 2, {
 });
 const onGoneFile = entry('Unused constant', 'src/c.ts', 1, 1, { threadId: 'T2' });
 const FIRST: MergedRecords = {
-  number: 1, mergedAt: '2025-01-15T00:00:00Z', mergedSha: 'm1',
+  number: 1, mergedAt: '2025-01-15T00:00:00Z', headSha: 'c1', mergedSha: 'm1',
   rounds: [round(1, 1, 'c1', '2025-01-10T00:00:00Z', [dismissed, refuted, onGoneFile], ['src/a.ts', 'src/b.ts'])],
   posted: [dismissed, refuted, onGoneFile].map((e): PostedOutcome => ({ entry: e, commitSha: 'c1', round: 1, copies: [e.fingerprint], outcome: e === refuted ? 'unanswered' : 'dismissed', changed: false })),
   threads: [thread('T1', { resolvedByLogin: 'maintainer', description: 'The input is used unchecked.' }), thread('T2', { file: 'src/c.ts', resolvedByLogin: 'maintainer' })],
@@ -57,7 +61,7 @@ const elsewhere = entry('Trim drops tabs', 'src/a.ts', 8, 8);
 // The second round's copy of `again` sits on another line, and `postedFindings` grouped both copies as one finding.
 const againMoved = entry('Input still unchecked', 'src/a.ts', 2, 2);
 const SECOND: MergedRecords = {
-  number: 2, mergedAt: '2025-02-10T00:00:00Z', mergedSha: 'm2',
+  number: 2, mergedAt: '2025-02-10T00:00:00Z', headSha: 'p2c2', mergedSha: 'm2',
   rounds: [
     round(1, 2, 'p2c1', '2025-02-01T00:00:00Z', [again, blocker, elsewhere], ['src/b.ts']),
     round(2, 2, 'p2c2', '2025-02-02T00:00:00Z', [againMoved], ['src/b.ts']),
@@ -78,26 +82,22 @@ describe('memory replay', () => {
     expect(first.posted.get(stringifyFindingFingerprint(dismissed.fingerprint))?.outcome).toBe('dismissed');
   });
 
-  it.each<[string, string, string, string, string, string[], number, boolean]>([
-    ['the head when it answered, whose lines the merge still has', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', [], 1, false],
-    ['the head when it answered, before a later push changed the lines', 'c1', '2025-01-08T00:00:00Z', 'src/b.ts:1', 'maintainer', [], 0, false],
-    ['lines of a file the merge deleted', 'c1', '2025-01-12T00:00:00Z', 'src/c.ts:1', 'maintainer', [], 0, false],
-    ['a commit GitHub no longer has', 'gone', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', [], 0, true],
-    ['no head, after a push no round reviewed', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', ['2025-01-11T00:00:00Z'], 0, false],
-    ['the head, with a push no round reviewed after the answer', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', ['2025-01-13T00:00:00Z'], 1, false],
-    ['nothing, on a reply by a contributor that a writer commented on', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'contributor', [], 0, false],
-  ])('anchors the fact of a withdrawal at %s', async (_, laterHead, at, cited, repliedBy, unreviewed, facts, readInPart) => {
+  it.each<[string, string[] | undefined, string, string, number, boolean]>([
+    ['lines every later commit left unchanged', ['c0', 'c1', 'p1'], 'src/b.ts:1', 'maintainer', 1, false],
+    ['lines one later commit changed', ['c1', 'p1x', 'p1'], 'src/b.ts:1', 'maintainer', 0, false],
+    ['a commit list that may be incomplete', undefined, 'src/b.ts:1', 'maintainer', 0, false],
+    ['lines of a file the merge deleted', ['c1', 'p1'], 'src/c.ts:1', 'maintainer', 0, false],
+    ['a commit GitHub no longer has', ['c1', 'gone', 'p1'], 'src/b.ts:1', 'maintainer', 0, true],
+    ['a reply by a contributor that a writer commented on', ['c1', 'p1'], 'src/b.ts:1', 'contributor', 0, false],
+  ])('anchors the fact of a withdrawal with %s', async (_, commits, cited, repliedBy, facts, readInPart) => {
     const withdrawn = entry('Main returns null', 'src/b.ts', 2, 2, { threadId: 'T3' });
-    // The round of `c0` raised the finding, and the push of `laterHead` started the next round on 2025-01-09.
-    const rounds = [round(1, 1, 'c0', '2025-01-05T00:00:00Z', [withdrawn], []), round(2, 1, laterHead, '2025-01-10T00:00:00Z', [], [])];
-    rounds[1].usage.wallClockMs = 24 * 3600_000;
-    const commits = [{ sha: 'c0', date: '2025-01-04T00:00:00Z' }, { sha: laterHead, date: '2025-01-08T12:00:00Z' }, ...unreviewed.map((date, i) => ({ sha: `u${i}`, date }))];
+    // The thread was posted on `c1`, and the answer may have read it or any later commit up to the last head `p1`.
     const first = await memoryOf({
-      ...FIRST, rounds, commits,
-      posted: [{ entry: withdrawn, commitSha: 'c0', round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
+      ...FIRST, headSha: 'p1', ...(commits && { commits }),
+      posted: [{ entry: withdrawn, commitSha: 'c1', round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
       threads: [thread('T3', {
-        file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Kept. A later answer.', answerPlaces: [cited],
-        withdrawal: { answer: 'Withdrawn. Main checks the input.', places: [cited], at, repliedBy },
+        file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Kept. A later answer.', answerPlaces: [cited], originalCommit: 'c1',
+        withdrawal: { answer: 'Withdrawn. Main checks the input.', places: [cited], repliedBy },
       })],
       writers: new Set(['maintainer']),
     }, readLines);
@@ -125,6 +125,15 @@ describe('memory replay', () => {
     expect(later.finderFacts).toEqual(prs[0].facts);
     expect(later.judgeFacts).toEqual([]);
     expect(edited).toMatchObject({ pr: 2, round: 2, hidden: [], finderFacts: [], consideredFacts: 1, voidedFacts: 1, voidedDecisions: 1 });
+
+    // A merge while a round ran, or before a round without its wall-clock time and the PR's first, is no memory of that round.
+    const started = (wallClockMs?: number) => ({ ...prs[1], rounds: [{ ...prs[1].rounds[0], usage: wallClockMs === undefined ? {} : { wallClockMs } }] });
+    expect((await replay([prs[0], started(20 * 24 * 3600_000)], readLines)).rounds[1]).toMatchObject({ pr: 2, hidden: [], consideredFacts: 0 });
+    expect((await replay([prs[0], started()], readLines)).rounds[1]).toMatchObject({ pr: 2, hidden: [], consideredFacts: 0 });
+    expect((await replay([prs[0], started(60_000)], readLines)).rounds[1].hidden).toHaveLength(1);
+    // A later round without its wall-clock time still reads what was merged before the PR's round before it ended.
+    const laterRound = { ...prs[1], rounds: [prs[1].rounds[0], { ...prs[1].rounds[1], usage: {} }] };
+    expect((await replay([prs[0], laterRound], readLines)).rounds[2]).toMatchObject({ pr: 2, round: 2, consideredFacts: 1, voidedDecisions: 1 });
 
     // A round on a commit GitHub no longer has is left out, and its PR is listed as read in part.
     jest.spyOn(console, 'error').mockImplementation(() => {});

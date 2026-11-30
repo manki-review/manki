@@ -4,7 +4,7 @@ import { isGuarded } from './recap';
 import type { PreviousFinding } from './recap';
 import { parseLocation } from './review';
 import { isSecurityFinding, UNBUILT_TAG, UNPROVEN_TAG } from './types';
-import type { FindingFingerprint, FindingFingerprintEntry, RoundContext } from './types';
+import type { FindingFingerprint, FindingFingerprintEntry } from './types';
 
 /** The most facts a finder prompt carries, and the most tokens they take together. */
 const FINDER_FACTS = { count: 8, tokens: 1200 } as const;
@@ -53,8 +53,11 @@ export interface Fact {
 export interface FactSource {
   sentence: string;
   places: Array<{ file: string; start: number; end: number }>;
-  /** The commit the places refer to: the PR head a withdrawal's answer read, or the round commit a refuter read. */
-  commitSha: string;
+  /**
+   * The commits the places may refer to: the round commit a refuter read, or each PR head a withdrawal's answer may
+   * have read. A fact counts only when its places hold the same lines at all of them.
+   */
+  commits: string[];
   source?: string;
 }
 
@@ -156,54 +159,34 @@ export function decisionOf(
 /**
  * Returns the facts the posted findings of a merged pull request give: the text and the cited lines of Manki's
  * `withdrawal` of a finding on a reply by someone in `writers`, and the reason and the proof of each refuter's answer
- * that settled a finding. A withdrawal's lines are read at the PR head `headAt` gives for its time, and give no fact
- * when that head is unknown. A refuter's answer only counts with the lines it cites. A finding no memory may come
- * from, as `findingRefusal` says, gives none.
+ * that settled a finding. A withdrawal's lines may refer to any commit `headsSince` lists, and it gives no fact when
+ * that list is unknown. A refuter's answer only counts with the lines it cites. A finding no memory may come from, as
+ * `findingRefusal` says, gives none.
  */
 export function factSources(
-  posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>,
-  rounds: readonly RoundContext[], commits: readonly PrCommit[] | undefined,
+  posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>, commits: readonly string[] | undefined, head: string,
 ): FactSource[] {
   const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
   return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, commitSha }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
     const withdrawal = thread?.waiver === 'Withdrawn' && thread.withdrawal && writers.has(thread.withdrawal.repliedBy) ? thread.withdrawal : undefined;
-    const head = withdrawal && headAt(rounds, commits, withdrawal.at);
-    const withdrawn = withdrawal && head ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commitSha: head }] : [];
-    const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commitSha }] : []));
+    const heads = withdrawal && thread?.originalCommit && headsSince(thread.originalCommit, commits, head);
+    const withdrawn = withdrawal && heads ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: heads }] : [];
+    const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commits: [commitSha] }] : []));
     return [...withdrawn, ...refuted].filter(fact => fact.places.length > 0).map(fact => ({
       ...fact, sentence: shortSentence(fact.sentence), ...(thread?.threadUrl && { source: thread.threadUrl }),
     }));
   });
 }
 
-/** A commit of a pull request, with its committer date. */
-export interface PrCommit {
-  sha: string;
-  date: string;
-}
-
 /**
- * Returns the PR head at `time`: the commit of the latest of `rounds` that started by then, since a push starts a
- * round. Nothing when no round had started, or when a round without its wall-clock time ended after `time`, since it
- * may have started before. A push to a paused or draft PR starts no round, so nothing too when any of `commits` that
- * no round reviewed was committed after the round picked started and before `time`, or at a date that does not
- * parse, or when `commits` is unknown.
+ * Returns the commits Manki may have read to answer a reply in a thread posted on `posted`: that commit, each later one
+ * of the PR's `commits`, oldest first, and the PR's last `head`. Nothing when `commits` is unknown or does not hold
+ * `posted`, since an answer may then have read a commit the list does not show.
  */
-export function headAt(rounds: readonly RoundContext[], commits: readonly PrCommit[] | undefined, time: string): string | undefined {
-  const at = Date.parse(time);
-  let latest: { start: number; commitSha: string } | undefined;
-  for (const { meta, usage } of rounds) {
-    const end = Date.parse(meta.timestamp);
-    const start = usage?.wallClockMs === undefined ? end : end - usage.wallClockMs;
-    if (usage?.wallClockMs === undefined && end > at) return undefined;
-    if (start <= at && (!latest || start > latest.start)) latest = { start, commitSha: meta.commitSha };
-  }
-  if (!latest || !commits) return undefined;
-  const reviewed = new Set(rounds.map(r => r.meta.commitSha));
-  const after = latest.start;
-  const pushedBetween = (date: number) => Number.isNaN(date) || (date > after && date < at);
-  return commits.some(c => !reviewed.has(c.sha) && pushedBetween(Date.parse(c.date))) ? undefined : latest.commitSha;
+export function headsSince(posted: string, commits: readonly string[] | undefined, head: string): string[] | undefined {
+  const from = commits?.indexOf(posted) ?? -1;
+  return commits && from >= 0 ? [...new Set([...commits.slice(from), head])] : undefined;
 }
 
 /** Returns the first paragraph of `text` on one line, cut to `FACT_CHARS`. */

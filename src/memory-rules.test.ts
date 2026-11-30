@@ -1,10 +1,10 @@
 import type { PostedOutcome } from './fix-rate';
-import { anchorOf, decisionOf, factSources, factTokens, finderFacts, headAt, hideable, judgeFacts, locate, scoreHidden, touchesLines } from './memory-rules';
+import { anchorOf, decisionOf, factSources, factTokens, finderFacts, headsSince, hideable, judgeFacts, locate, scoreHidden, touchesLines } from './memory-rules';
 import type { Fact } from './memory-rules';
 import type { PreviousFinding } from './recap';
-import { makeFindingFingerprintEntry, makeRoundContext } from './test-utils';
+import { makeFindingFingerprintEntry } from './test-utils';
 import { SECURITY_TAG, UNBUILT_TAG, UNPROVEN_TAG } from './types';
-import type { FindingFingerprintEntry, Refutation, RoundContext } from './types';
+import type { FindingFingerprintEntry, Refutation } from './types';
 
 const FILE = ['function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}', ''];
 
@@ -22,16 +22,11 @@ const refutation = (overrides: Partial<Refutation> = {}): Refutation => ({
   outcome: 'disproved', reason: 'The caller checks the input first.', proof: ['src/main.ts:4'], files: ['src/main.ts'], codeDigest: 'd', ...overrides,
 });
 const fact = (sentence: string, file = 'src/a.ts'): Fact => ({ sentence, anchors: [{ file, line: 1, length: 1, hash: 'h' }] });
-/** A thread Manki resolved with a `Withdrawn` answer to a reply by `repliedBy`. */
+/** A thread posted on `c1` that Manki resolved with a `Withdrawn` answer to a reply by `repliedBy`. */
 const withdrawnOn = (repliedBy: string, overrides: Partial<PreviousFinding> = {}): PreviousFinding => thread({
-  decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: repliedBy, answerPlaces: ['src/main.ts:4-5'],
-  withdrawal: { answer: 'Withdrawn. The caller checks the input.\n\nMore detail.', places: ['src/main.ts:4-5'], at: '2025-01-10T10:30:00Z', repliedBy },
+  decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: repliedBy, answerPlaces: ['src/main.ts:4-5'], originalCommit: 'c1',
+  withdrawal: { answer: 'Withdrawn. The caller checks the input.\n\nMore detail.', places: ['src/main.ts:4-5'], repliedBy },
   ...overrides,
-});
-/** A round on `commitSha` that ran for `minutes` and ended at `end`, minutes past 10:00. Without `minutes` it has no recorded wall-clock time. */
-const round = (commitSha: string, end: number, minutes?: number): RoundContext => makeRoundContext(1, {
-  meta: { prNumber: 1, commitSha, round: 1, timestamp: `2025-01-10T10:${String(end).padStart(2, '0')}:00Z`, mankiVersion: '7.10.0' },
-  usage: minutes === undefined ? {} : { wallClockMs: minutes * 60_000 },
 });
 
 describe('anchorOf and locate', () => {
@@ -96,9 +91,7 @@ describe('factSources', () => {
   const writers = new Set(['maintainer']);
   // A later answer that settled nothing replaced the thread's `answer`, and the fact keeps the Withdrawn one's text.
   const withdrawn = withdrawnOn('maintainer', { answer: 'Kept. A later answer.' });
-  // The round of `c1` ran from 10:00 to 10:10, and the push of `c2` started a round at 10:20 that ended after the answer.
-  const rounds = [round('c1', 10, 10), round('c2', 40, 20)];
-  const commits = [{ sha: 'c1', date: '2025-01-10T09:59:00Z' }, { sha: 'c2', date: '2025-01-10T10:19:00Z' }];
+  const commits = ['c0', 'c1', 'c2'];
 
   it('takes the reason and lines of a withdrawn finding and of each settled refutation', () => {
     const threads = new Map([['T1', withdrawn]]);
@@ -108,16 +101,16 @@ describe('factSources', () => {
       posted({}, { threadId: undefined, refutation: refutation({ outcome: 'unsettled' }) }),
       posted({}, { threadId: undefined, refutation: refutation({ proof: [] }) }),
     ];
-    expect(factSources(given, threads, writers, rounds, commits)).toEqual([
-      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commitSha: 'c2', source: 'https://example.test/t1' },
-      { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commitSha: 'c2' },
-      { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commitSha: 'c2' },
+    expect(factSources(given, threads, writers, commits, 'c3')).toEqual([
+      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commits: ['c1', 'c2', 'c3'], source: 'https://example.test/t1' },
+      { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commits: ['c2'] },
+      { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commits: ['c2'] },
     ]);
   });
 
   it('leaves out a withdrawal by someone without write access, and cuts a long reason', () => {
-    expect(factSources([posted()], new Map([['T1', withdrawnOn('visitor')]]), writers, rounds, commits)).toEqual([]);
-    const [long] = factSources([posted({}, { threadId: undefined, refutation: refutation({ reason: 'x'.repeat(400) }) })], new Map(), writers, rounds, commits);
+    expect(factSources([posted()], new Map([['T1', withdrawnOn('visitor')]]), writers, commits, 'c3')).toEqual([]);
+    const [long] = factSources([posted({}, { threadId: undefined, refutation: refutation({ reason: 'x'.repeat(400) }) })], new Map(), writers, commits, 'c3');
     expect(long.sentence).toHaveLength(300);
   });
 
@@ -126,34 +119,24 @@ describe('factSources', () => {
     ['a blocker', { severity: 'blocker' }, {}, 0],
     ['a security finding', { tags: [SECURITY_TAG] }, {}, 0],
     ['a tool alert', { toolSource: 'eslint' }, {}, 0],
-    ['an answer whose PR head is unknown', {}, { withdrawal: { ...withdrawn.withdrawal!, at: '2025-01-10T09:00:00Z' } }, 1],
+    ['a thread on a commit the PR no longer lists', {}, { originalCommit: 'gone' }, 1],
+    ['a thread whose commit is unknown', {}, { originalCommit: undefined }, 1],
     ['an answer its record ties to no reply', {}, { withdrawal: undefined }, 1],
     ['an answer to a contributor, then a comment by a writer', {}, withdrawnOn('visitor', { authorReplyLogin: 'maintainer' }), 1],
   ])('takes facts from %s only as the store would', (_, entryOverrides, threadOverrides, count) => {
     const given = posted({}, { refutation: refutation(), ...entryOverrides });
-    expect(factSources([given], new Map([['T1', { ...withdrawn, ...threadOverrides }]]), writers, rounds, commits)).toHaveLength(count);
+    expect(factSources([given], new Map([['T1', { ...withdrawn, ...threadOverrides }]]), writers, commits, 'c3')).toHaveLength(count);
   });
 });
 
-describe('headAt', () => {
-  const pushed = (sha: string, minute: number) => ({ sha, date: `2025-01-10T10:${String(minute).padStart(2, '0')}:00Z` });
-  const twoRounds = [round('c1', 10, 10), round('c2', 40, 20)];
-
-  it.each<[string, RoundContext[], Array<{ sha: string; date: string }> | undefined, string, string | undefined]>([
-    ['a round that started before', [round('c1', 10, 10), round('c2', 40, 10)], [], '2025-01-10T10:20:00Z', 'c1'],
-    ['a round that started before and ended after', twoRounds, [], '2025-01-10T10:30:00Z', 'c2'],
-    ['no round that started before', [round('c1', 10, 5)], [], '2025-01-10T10:00:00Z', undefined],
-    ['an older round without its wall-clock time', [round('c1', 10), round('c2', 40, 20)], [], '2025-01-10T10:30:00Z', 'c2'],
-    ['a later round without its wall-clock time', [round('c1', 10, 10), round('c2', 40)], [], '2025-01-10T10:30:00Z', undefined],
-    ['a time that does not parse', [round('c1', 10, 10)], [], 'soon', undefined],
-    ['commits the rounds reviewed', twoRounds, [pushed('c1', 0), pushed('c2', 25)], '2025-01-10T10:30:00Z', 'c2'],
-    ['a commit no round reviewed, from before the round picked started', twoRounds, [pushed('c0', 15), pushed('c2', 19)], '2025-01-10T10:30:00Z', 'c2'],
-    ['a push no round reviewed, after the round picked started and before the answer', twoRounds, [pushed('c2', 19), pushed('c3', 25)], '2025-01-10T10:30:00Z', undefined],
-    ['a push no round reviewed, after the answer', twoRounds, [pushed('c2', 19), pushed('c3', 35)], '2025-01-10T10:30:00Z', 'c2'],
-    ['a commit no round reviewed, whose date does not parse', twoRounds, [{ sha: 'c3', date: '' }], '2025-01-10T10:30:00Z', undefined],
-    ['commits GitHub may have listed only in part', twoRounds, undefined, '2025-01-10T10:30:00Z', undefined],
-  ])('reads the PR head at an answer with %s', (_, rounds, commits, time, expected) => {
-    expect(headAt(rounds, commits, time)).toBe(expected);
+describe('headsSince', () => {
+  it.each<[string, string[] | undefined, string, string[] | undefined]>([
+    ['later commits and the last head', ['c0', 'c1', 'c2'], 'c3', ['c1', 'c2', 'c3']],
+    ['a last head the list holds once', ['c0', 'c1', 'c2'], 'c2', ['c1', 'c2']],
+    ['no commit when the list misses the thread\'s', ['c0', 'c2'], 'c2', undefined],
+    ['no commit when the list may be incomplete', undefined, 'c2', undefined],
+  ])('lists %s', (_, commits, head, expected) => {
+    expect(headsSince('c1', commits, head)).toEqual(expected);
   });
 });
 

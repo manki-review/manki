@@ -6,7 +6,7 @@ import { BOX_ANCHOR, filedIssueOf, tickedIssueBoxes } from './issue-box';
 import { currentFindingLine, findPriorThreadId, stringifyFindingFingerprint } from './finding-fingerprint';
 import { extractJSON } from './json';
 import { isLockfileAlert } from './lockfile';
-import { extractReviewRecords, FIXED_MARKER_OPENER, hasOwnMarker, hasReviewRecord, settledAt, settledReplyId, settlingDecision, settlingPlaces } from './review-record';
+import { extractReviewRecords, FIXED_MARKER_OPENER, hasOwnMarker, hasReviewRecord, settledReplyId, settlingDecision, settlingPlaces } from './review-record';
 import { AuthorClearRole, DISPROVED_TAG, AuthorReplyClass, EarlierAttempt, DuplicateMatchType, Finding, FindingFingerprint, FindingMetadata, FindingSeverity, InPrSuppression, InPrSuppressionReason, isScopeThread, ReclassifiedPrior, migrateLegacySeverity, migrateStoredSeverities, OpenThreadsState, RoundContext, SecurityOverride, SEVERITY_ORDER, SEVERITY_TOKEN_PATTERN, threadBlocks, gradedAbove, isGuardedFinding, isSecurityFinding } from './types';
 import { COMMENT_MARKER, escapeRegExp, ownMarker } from './utils';
 
@@ -214,20 +214,17 @@ interface Withdrawal {
   answer: string;
   /** The lines of the PR the answer cited (`settlingPlaces`). */
   places: string[];
-  /** When the answer's record was written, just after Manki read the PR head to answer. */
-  at: string;
   /** Who wrote the reply the answer settled. */
   repliedBy: string;
 }
 
-/** Returns the `Withdrawal` of `body`, Manki's settling `Withdrawn` answer in a thread with `comments`, or nothing when its record does not tie it to a person's reply there, cites no lines or has no time. */
+/** Returns the `Withdrawal` of `body`, Manki's settling `Withdrawn` answer in a thread with `comments`, or nothing when its record does not tie it to a person's reply there or cites no lines. */
 function withdrawalOf(bot: BotIdentity, body: string, comments: readonly ThreadCommentNode[]): Withdrawal | undefined {
   const replyId = settledReplyId(body);
   const reply = replyId === undefined ? undefined : comments.find(c => c.databaseId === replyId);
   const repliedBy = reply?.author?.login;
   const places = settlingPlaces(body);
-  const at = settledAt(body);
-  return repliedBy && !isBotLogin(bot, repliedBy) && places && at ? { answer: answerText(body), places, at, repliedBy } : undefined;
+  return repliedBy && !isBotLogin(bot, repliedBy) && places ? { answer: answerText(body), places, repliedBy } : undefined;
 }
 
 /** Returns the issue of Manki's latest `filedIssueReply` since `sinceLastRaise`, which a later answer in the thread does not replace. */

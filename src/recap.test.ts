@@ -1652,7 +1652,7 @@ describe('fetchRecapState', () => {
         const [found] = (await fetchRecapState(withWriter(mockOctokit([answered], [{ id: 100, body: htmlCommentBlock(ctx), user: { login: BOT_LOGIN } }])), TEST_BOT, 'owner', 'repo', 1, 'author')).previousFindings;
         return { withdrawal: found.withdrawal, answer: found.answer, latest: found.authorReplyLogin };
       };
-      const fromCarol = { answer: '**Withdrawn.** The caller checks it.', places: ['src/a.ts:40-42'], at: '2026-11-18T10:00:00Z', repliedBy: 'carol' };
+      const fromCarol = { answer: '**Withdrawn.** The caller checks it.', places: ['src/a.ts:40-42'], repliedBy: 'carol' };
       expect(await withdrawalIn([['carol', 'The caller checks this.', 11], [BOT_LOGIN, withdrawnTo(11)], ['alice', 'Agreed with carol.', 12]]))
         .toEqual({ withdrawal: fromCarol, answer: '**Withdrawn.** The caller checks it.', latest: 'alice' });
       const kept = '**Kept.** The other caller does not check it.\n\n<!-- manki -->';

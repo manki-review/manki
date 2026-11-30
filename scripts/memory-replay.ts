@@ -20,7 +20,7 @@ import { postedOutcomes } from '../src/fix-rate';
 import type { PostedOutcome } from '../src/fix-rate';
 import { BOT_LOGIN, fetchFileLines, hasWriteAccess } from '../src/github';
 import { anchorOf, decisionOf, factSources, factTokens, finderFacts, hideable, judgeFacts, locate, scoreHidden, touchesLines } from '../src/memory-rules';
-import type { Anchor, Decision, Fact, HideScore, PrCommit } from '../src/memory-rules';
+import type { Anchor, Decision, Fact, HideScore } from '../src/memory-rules';
 import { readProviderInputsFromEnv } from '../src/providers';
 import { askSameDefects } from '../src/recap';
 import type { PreviousFinding } from '../src/recap';
@@ -52,12 +52,14 @@ type SameDefects = (pairs: Parameters<typeof askSameDefects>[0]) => Promise<bool
 export interface MergedRecords {
   number: number;
   mergedAt: string;
+  /** The PR's last head before the merge. */
+  headSha: string;
   mergedSha: string;
   /** Set when a round record did not decode or the code since a round could not be compared, so some outcomes are `unknown`. */
   readInPart?: true;
   rounds: RoundContext[];
-  /** The PR's commits, unset when GitHub may have listed only some of them. */
-  commits?: PrCommit[];
+  /** The PR's commits, oldest first. Unset when GitHub may have listed only some of them, or a force push dropped some. */
+  commits?: string[];
   posted: PostedOutcome[];
   threads: PreviousFinding[];
   writers: ReadonlySet<string>;
@@ -127,16 +129,19 @@ export interface ReplayReport {
 export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise<ReplayPr> {
   const threads = new Map(pr.threads.flatMap(t => (t.threadId ? [[t.threadId, t] as const] : [])));
   let gone = false;
-  const anchorAt = async (ref: string, file: string, start: number, end: number): Promise<Anchor | undefined> => {
+  // Lines that may refer to any of several commits count only when they are the same at each of them.
+  const anchorAt = async (refs: readonly string[], file: string, start: number, end: number): Promise<Anchor | undefined> => {
     const read = (at: string) => readLines(at, file).catch((error: unknown) => {
       if (!(error instanceof GoneCommit)) throw error;
       gone = true;
       return undefined;
     });
-    const [lines, merged] = await Promise.all([read(ref), read(pr.mergedSha)]);
-    const anchor = lines && anchorOf(file, lines, start, end);
-    const at = anchor && merged && locate(anchor, merged);
-    return anchor && at ? { ...anchor, line: at.start } : undefined;
+    const [merged, ...cited] = await Promise.all([pr.mergedSha, ...refs].map(read));
+    const anchors = cited.map(lines => lines && anchorOf(file, lines, start, end));
+    const [anchor] = anchors;
+    if (!anchor || anchors.some(a => a?.hash !== anchor.hash)) return undefined;
+    const at = merged && locate(anchor, merged);
+    return at ? { ...anchor, line: at.start } : undefined;
   };
 
   const decisions: Decision[] = [];
@@ -144,7 +149,7 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
     const thread = posted.entry.threadId ? threads.get(posted.entry.threadId) : undefined;
     const made = decisionOf(posted, thread, pr.writers);
     const { file, lineStart, lineEnd } = posted.entry.fingerprint;
-    const anchor = made && await anchorAt(posted.commitSha, file, lineStart, lineEnd);
+    const anchor = made && await anchorAt([posted.commitSha], file, lineStart, lineEnd);
     if (!made || !anchor) continue;
     decisions.push({
       ...made, title: posted.entry.title ?? posted.entry.fingerprint.slug, anchor,
@@ -153,8 +158,8 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
   }
 
   const facts: Fact[] = [];
-  for (const { sentence, places, commitSha, source } of factSources(pr.posted, threads, pr.writers, pr.rounds, pr.commits)) {
-    const anchors = await Promise.all(places.map(p => anchorAt(commitSha, p.file, p.start, p.end)));
+  for (const { sentence, places, commits, source } of factSources(pr.posted, threads, pr.writers, pr.commits, pr.headSha)) {
+    const anchors = await Promise.all(places.map(p => anchorAt(commits, p.file, p.start, p.end)));
     if (anchors.every(a => a !== undefined)) facts.push({ sentence, anchors: anchors as Anchor[], ...(source && { source }) });
   }
 
@@ -163,6 +168,16 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
     posted: new Map(pr.posted.flatMap(p => p.copies.map(fp => [stringifyFindingFingerprint(fp), p] as const))), decisions, facts,
     ...((pr.readInPart || gone) && { readInPart: true as const }),
   };
+}
+
+/**
+ * Returns when `round` of `pr` started, so only a PR merged before then is memory it read. Without its wall-clock time,
+ * that is the end of the PR's round before it, since the runs of a PR queue, or never when there is none.
+ */
+function startOf(pr: ReplayPr, round: RoundContext): number {
+  const end = Date.parse(round.meta.timestamp);
+  if (round.usage?.wallClockMs !== undefined) return end - round.usage.wallClockMs;
+  return Math.max(-Infinity, ...pr.rounds.map(r => Date.parse(r.meta.timestamp)).filter(t => t < end));
 }
 
 /** The files a round changed and the files its uses outside the diff reached. */
@@ -200,8 +215,9 @@ export async function replay(prs: ReplayPr[], readLines: ReadLines, sameDefects?
 
 /** Replays `round` of `pr` with the memory of the other pull requests of `prs` merged before it. */
 async function replayRound(pr: ReplayPr, round: RoundContext, prs: ReplayPr[], readLines: ReadLines, sameDefects?: SameDefects): Promise<RoundReplay> {
-  const { commitSha, timestamp } = round.meta;
-  const memory = prs.filter(p => p !== pr && p.mergedAt < timestamp).sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
+  const { commitSha } = round.meta;
+  const started = startOf(pr, round);
+  const memory = prs.filter(p => p !== pr && Date.parse(p.mergedAt) < started).sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
   const at = async (anchor: Anchor) => {
     const lines = await readLines(commitSha, anchor.file);
     return lines && locate(anchor, lines);
@@ -412,6 +428,14 @@ function parseArgs(args: string[]): Args | undefined {
   };
 }
 
+/** Returns the commits of pull request `number`, oldest first, or nothing when GitHub may list only some of them or a force push dropped some. */
+async function commitsOf(octokit: Octokit, owner: string, repo: string, number: number): Promise<string[] | undefined> {
+  const listed = await octokit.paginate(octokit.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
+  const events = await octokit.paginate(octokit.rest.issues.listEventsForTimeline, { owner, repo, issue_number: number, per_page: 100 });
+  const forcePushed = events.some(e => 'event' in e && e.event === 'head_ref_force_pushed');
+  return listed.length < MAX_PR_COMMITS && !forcePushed ? listed.map(c => c.sha) : undefined;
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   if (!args) {
@@ -442,8 +466,7 @@ async function main(argv: string[]): Promise<number> {
     const { recap, posted, partial } = await postedOutcomes(octokit, bot, owner, repo, merged);
     const repliers = [...new Set(recap.previousFindings.flatMap(t => (t.waiver === 'dismiss' ? [t.dismissedBy ?? []] : t.waiver === 'Withdrawn' ? [t.withdrawal?.repliedBy ?? []] : []).flat()))];
     const writers = new Set((await Promise.all(repliers.map(async login => (await mayWrite(login) ? [login] : [])))).flat());
-    const listed = await octokit.paginate(octokit.rest.pulls.listCommits, { owner, repo, pull_number: pr.number, per_page: 100 });
-    const commits = listed.length < MAX_PR_COMMITS ? listed.map(c => ({ sha: c.sha, date: c.commit.committer?.date ?? '' })) : undefined;
+    const commits = recap.previousFindings.some(t => t.withdrawal) ? await commitsOf(octokit, owner, repo, pr.number) : undefined;
     failures();
     const readInPart = partial || !!recap.priorRoundsIncomplete;
     prs.push(await memoryOf({

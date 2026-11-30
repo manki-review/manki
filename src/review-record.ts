@@ -89,12 +89,6 @@ export function settlingPlaces(body: string): string[] | undefined {
   return own.length > 0 && own.every(places => places.length > 0) ? own.flat() : undefined;
 }
 
-/** Returns when the settling answer in `body` was recorded, which is just after Manki read the PR head to answer. */
-export function settledAt(body: string): string | undefined {
-  const timestamp = settlingRecord(body)?.timestamp;
-  return typeof timestamp === 'string' ? timestamp : undefined;
-}
-
 function settlingRecord(body: string): (Partial<ReplyRecord> & { decision: ReplyDecision }) | undefined {
   const [text] = extractReplyRecords(body);
   if (!text) return undefined;
