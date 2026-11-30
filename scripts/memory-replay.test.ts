@@ -3,7 +3,10 @@ import type { PostedOutcome } from '../src/fix-rate';
 import type { PreviousFinding } from '../src/recap';
 import { makeFindingFingerprintEntry, makeRoundContext } from '../src/test-utils';
 import type { FindingFingerprintEntry, RoundContext } from '../src/types';
-import { memoryOf, renderReplay, replay } from './memory-replay';
+import * as github from '@actions/github';
+import { createHash } from 'crypto';
+
+import { githubLines, memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
 import type { MergedRecords, ReadLines } from './memory-replay';
 
 const A = ['function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}'];
@@ -11,6 +14,7 @@ const B = ['export function main(input) {', '  return input ? parse(input) : nul
 
 /** The files at each commit: the first PR's round and merge, then the second PR's two rounds, which edit both files. */
 const FILES: Record<string, Record<string, string[]>> = {
+  c0: { 'src/b.ts': ['export function main(raw) {', ...B.slice(1)] },
   c1: { 'src/a.ts': A, 'src/b.ts': B, 'src/c.ts': ['const gone = 1;'] },
   m1: { 'src/a.ts': ['// moved down', ...A], 'src/b.ts': B },
   p2c1: { 'src/a.ts': ['// moved down', ...A], 'src/b.ts': B },
@@ -36,7 +40,7 @@ const refuted = entry('Main skips the check', 'src/b.ts', 2, 2, {
 });
 const onGoneFile = entry('Unused constant', 'src/c.ts', 1, 1, { threadId: 'T2' });
 const FIRST: MergedRecords = {
-  number: 1, mergedAt: '2025-01-15T00:00:00Z', mergedSha: 'm1', headSha: 'c1',
+  number: 1, mergedAt: '2025-01-15T00:00:00Z', mergedSha: 'm1',
   rounds: [round(1, 1, 'c1', '2025-01-10T00:00:00Z', [dismissed, refuted, onGoneFile], ['src/a.ts', 'src/b.ts'])],
   posted: [dismissed, refuted, onGoneFile].map((e): PostedOutcome => ({ entry: e, commitSha: 'c1', round: 1, copies: [e.fingerprint], outcome: e === refuted ? 'unanswered' : 'dismissed', changed: false })),
   threads: [thread('T1', { resolvedByLogin: 'maintainer', description: 'The input is used unchecked.' }), thread('T2', { file: 'src/c.ts', resolvedByLogin: 'maintainer' })],
@@ -49,7 +53,7 @@ const elsewhere = entry('Trim drops tabs', 'src/a.ts', 5, 5);
 // The second round's copy of `again` sits on another line, and `postedFindings` grouped both copies as one finding.
 const againMoved = entry('Input still unchecked', 'src/a.ts', 2, 2);
 const SECOND: MergedRecords = {
-  number: 2, mergedAt: '2025-02-10T00:00:00Z', mergedSha: 'm2', headSha: 'p2c2',
+  number: 2, mergedAt: '2025-02-10T00:00:00Z', mergedSha: 'm2',
   rounds: [
     round(1, 2, 'p2c1', '2025-02-01T00:00:00Z', [again, blocker, elsewhere], ['src/b.ts']),
     round(2, 2, 'p2c2', '2025-02-02T00:00:00Z', [againMoved], ['src/b.ts']),
@@ -68,6 +72,22 @@ describe('memory replay', () => {
     }]);
     expect(first.facts).toEqual([{ sentence: 'Main checks the input before parse.', anchors: [expect.objectContaining({ file: 'src/b.ts', line: 2, length: 1 })] }]);
     expect(first.posted.get(stringifyFindingFingerprint(dismissed.fingerprint))?.outcome).toBe('dismissed');
+  });
+
+  it.each([
+    ['the round commit, whose lines the merge still has', 'c1', 'src/b.ts:1', 1],
+    ['an earlier commit, whose lines changed before the merge', 'c0', 'src/b.ts:1', 0],
+    ['lines of a file the merge deleted', 'c1', 'src/c.ts:1', 0],
+  ])('anchors the fact of a withdrawal at %s', async (_, commitSha, cited, facts) => {
+    const withdrawn = entry('Main returns null', 'src/b.ts', 2, 2, { threadId: 'T3', severity: 'blocker' });
+    const first = await memoryOf({
+      ...FIRST,
+      posted: [{ entry: withdrawn, commitSha, round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
+      threads: [thread('T3', { file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Withdrawn. Main checks the input.', answerPlaces: [cited] })],
+      writers: new Set(['maintainer']),
+    }, readLines);
+    expect(first.decisions).toEqual([]);
+    expect(first.facts).toHaveLength(facts);
   });
 
   it('hides only in rounds after the merge, on unchanged lines, and scores what became of the finding', async () => {
@@ -92,13 +112,32 @@ describe('memory replay', () => {
     expect(edited).toMatchObject({ pr: 2, round: 2, hidden: [], finderFacts: [], consideredFacts: 1, voidedFacts: 1, voidedDecisions: 1 });
   });
 
-  it('keeps a candidate the same-defect check answers no for, and lists every candidate without the check', async () => {
-    const prs = await Promise.all([memoryOf(FIRST, readLines), memoryOf(SECOND, readLines)]);
-    const checked = await replay(prs, readLines, async pairs => pairs.map(() => false));
-    expect(checked.rounds[1]).toMatchObject({ hidden: [], kept: 1 });
-    const unchecked = await replay(prs, readLines);
-    expect(unchecked.checked).toBe(false);
-    expect(unchecked.rounds[1]).toMatchObject({ kept: 0, hidden: [{ title: 'Input still unchecked', score: 'harm' }] });
+  it.each<[string, ((pairs: unknown[]) => Promise<boolean[]>) | undefined, { hidden: string[]; kept: number; unchecked: number }]>([
+    ['both decisions the same defect', async () => [true, true], { hidden: ['Input is not checked'], kept: 0, unchecked: 0 }],
+    ['only the second decision the same defect', async () => [false, true], { hidden: ['Input used raw'], kept: 0, unchecked: 0 }],
+    ['no decision the same defect', async () => [false, false], { hidden: [], kept: 1, unchecked: 0 }],
+    ['a failed call', async () => { throw new Error('rate limited'); }, { hidden: [], kept: 0, unchecked: 1 }],
+    ['no check', undefined, { hidden: ['Input is not checked'], kept: 0, unchecked: 0 }],
+  ])('counts a finding that touches two decisions once, with %s', async (_, sameDefects, expected) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const [first, second] = await Promise.all([memoryOf(FIRST, readLines), memoryOf(SECOND, readLines)]);
+    first.decisions.push({ ...first.decisions[0], title: 'Input used raw' });
+    const { rounds: [, later] } = await replay([first, second], readLines, sameDefects);
+    expect({ hidden: later.hidden.map(h => h.decision.title), kept: later.kept, unchecked: later.unchecked }).toEqual(expected);
+  });
+
+  it.each([
+    ['a later round confirmed it', 'confirmed', 'harm'],
+    ['no round confirmed it', 'disproved', 'unknown'],
+  ] as const)('scores a finding hidden in two rounds once, when %s', async (_, outcome, score) => {
+    const checked = { ...again, refutation: { outcome, reason: 'Checked.', files: ['src/a.ts'], codeDigest: 'd' } };
+    const second = await memoryOf({
+      ...SECOND,
+      rounds: [1, 2, 3].map(n => round(n, 2, 'p2c1', `2025-02-0${n}T00:00:00Z`, [n === 2 ? checked : again], [])),
+      posted: [{ entry: again, commitSha: 'p2c1', round: 3, copies: [again.fingerprint], outcome: 'unanswered', changed: false }],
+    }, readLines);
+    const report = await replay([await memoryOf(FIRST, readLines), second], readLines);
+    expect(report.rounds.map(r => r.hidden.map(h => h.score))).toEqual([[], [score], [], [score]]);
   });
 
   it('renders the totals, counting a finding hidden in several rounds of a PR once', async () => {
@@ -115,5 +154,34 @@ describe('memory replay', () => {
     expect(text).toContain('- Finder facts: 1 in total, 12 tokens in total, 12 tokens at most in one round');
     expect(text).toContain('  - fact: Main checks the input before parse. (src/b.ts:2)');
     expect(text).not.toContain('#1 round 1');
+    expect(text).not.toContain('Read only in part');
+    expect(renderReplay({ ...report, readInPart: [2] }, 'owner/repo')).toContain('some outcomes are unknown: #2');
+    const failed = renderReplay({ ...report, checked: true, rounds: report.rounds.map(r => ({ ...r, unchecked: 1 })) }, 'owner/repo');
+    expect(failed).toContain('- Candidate findings whose same-defect call failed, per round, neither hidden nor kept: 3');
+  });
+});
+
+describe('memory replay reads of GitHub', () => {
+  const octokit = (status: number, body: unknown = {}) => github.getOctokit('token', {
+    request: { fetch: async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }) },
+  });
+  const bytes = Buffer.from('a\nb\n');
+  // The contents API returns a file's git blob SHA, which `fetchFileContents` checks the content against.
+  const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const file = { type: 'file', encoding: 'base64', size: bytes.length, sha, content: bytes.toString('base64') };
+
+  it.each([
+    ['a file it returns', 200, file, ['a', 'b'], false],
+    ['a file that is gone', 404, { message: 'Not Found' }, undefined, false],
+    ['a failed read', 500, { message: 'Server Error' }, 'Could not read src/a.ts', true],
+    ['a rate limit', 403, { message: 'API rate limit exceeded' }, 'Could not read src/a.ts', true],
+  ])('reads %s', async (_, status, body, lines, fails) => {
+    const client = octokit(status, body);
+    const failures = watchFailures(client);
+    const read = githubLines(client, 'owner', 'repo')('c1', 'src/a.ts');
+    if (typeof lines === 'string') await expect(read).rejects.toThrow(lines);
+    else await expect(read).resolves.toEqual(lines);
+    if (fails) expect(failures).toThrow('1 GitHub requests failed');
+    else expect(failures).not.toThrow();
   });
 });

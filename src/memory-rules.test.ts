@@ -89,7 +89,7 @@ describe('factSources', () => {
       posted({}, { threadId: undefined, refutation: refutation({ proof: [] }) }),
     ];
     expect(factSources(given, threads, writers)).toEqual([
-      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], source: 'https://example.test/t1' },
+      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commitSha: 'c1', source: 'https://example.test/t1' },
       { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commitSha: 'c2' },
       { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commitSha: 'c2' },
     ]);

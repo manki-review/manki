@@ -54,8 +54,8 @@ export interface Fact {
 export interface FactSource {
   sentence: string;
   places: Array<{ file: string; start: number; end: number }>;
-  /** The commit the places refer to. Unset for a reply's answer, which cites the PR's head when it was written. */
-  commitSha?: string;
+  /** The commit the places refer to: that of the latest round that raised the finding, which the answer or the refuter read. */
+  commitSha: string;
   source?: string;
 }
 
@@ -165,7 +165,7 @@ export function factSources(posted: PostedOutcome[], threads: ReadonlyMap<string
   return posted.flatMap(({ entry, commitSha }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
     const withdrawn = thread?.waiver === 'Withdrawn' && thread.answer
-      && !!thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? [{ sentence: thread.answer, places: places(thread.answerPlaces) }] : [];
+      && !!thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? [{ sentence: thread.answer, places: places(thread.answerPlaces), commitSha }] : [];
     const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commitSha }] : []));
     return [...withdrawn, ...refuted].filter(fact => fact.places.length > 0).map(fact => ({
       ...fact, sentence: shortSentence(fact.sentence), ...(thread?.threadUrl && { source: thread.threadUrl }),

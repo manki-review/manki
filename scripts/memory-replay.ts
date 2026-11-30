@@ -2,8 +2,8 @@
  * Replays the memory rules on the stored round records of a repository's merged pull requests, oldest first. Each round
  * sees only the decisions and facts of pull requests merged before it. The report lists, per round, the findings the
  * decisions would hide, each scored by what became of it, and the facts the finders and the judge would get. It only
- * reads from GitHub. The same-defect check is its only model call, on the `dedup` model, and `--no-calls` lists the
- * candidates without it.
+ * reads from GitHub, and a read that fails other than with a 404 stops it. The same-defect check is its only model call,
+ * on the `dedup` model, and `--no-calls` lists the candidates without it.
  *
  * Usage:
  *   npm run memory-replay -- <owner/repo> [--last <n>] [--no-calls] [--model <spec>] [--clear-role <role>] [--bot <login>]
@@ -22,7 +22,7 @@ import { BOT_LOGIN, fetchFileLines, hasWriteAccess } from '../src/github';
 import { anchorOf, decisionOf, factSources, factTokens, finderFacts, hideable, judgeFacts, locate, scoreHidden, touchesLines } from '../src/memory-rules';
 import type { Anchor, Decision, Fact, HideScore } from '../src/memory-rules';
 import { readProviderInputsFromEnv } from '../src/providers';
-import { llmSameDefects } from '../src/recap';
+import { askSameDefects } from '../src/recap';
 import type { PreviousFinding } from '../src/recap';
 import { parseLocation } from '../src/review';
 import { buildLLMClient } from '../src/review-clients';
@@ -33,16 +33,20 @@ import { listMergedPrs } from './review-stats';
 
 const DEFAULT_LAST = 100;
 
-/** Returns the lines of `file` at commit `ref`, or nothing when the file is not there or cannot be read. */
+type Octokit = ReturnType<typeof github.getOctokit>;
+
+/** Returns the lines of `file` at commit `ref`, or nothing when the file is not there. Throws when it cannot be read. */
 export type ReadLines = (ref: string, file: string) => Promise<string[] | undefined>;
-type SameDefects = (pairs: Parameters<typeof llmSameDefects>[0]) => Promise<boolean[]>;
+/** Answers for each pair whether both findings describe the same defect. Throws when it cannot tell, as `askSameDefects` does. */
+type SameDefects = (pairs: Parameters<typeof askSameDefects>[0]) => Promise<boolean[]>;
 
 /** A merged pull request as GitHub gives it, with the outcomes of its posted findings and the people with write access who answered them. */
 export interface MergedRecords {
   number: number;
   mergedAt: string;
   mergedSha: string;
-  headSha: string;
+  /** Set when a round record did not decode or the code since a round could not be compared, so some outcomes are `unknown`. */
+  readInPart?: true;
   rounds: RoundContext[];
   posted: PostedOutcome[];
   threads: PreviousFinding[];
@@ -60,10 +64,11 @@ export interface ReplayPr {
   posted: ReadonlyMap<string, PostedOutcome>;
   decisions: Decision[];
   facts: Fact[];
+  readInPart?: true;
 }
 
 export interface HiddenFinding {
-  /** The key of the finding's latest copy, the same for each round that raised it. */
+  /** The pull request and the key of the finding's latest copy, the same for each round that raised it. */
   key: string;
   title: string;
   file: string;
@@ -77,10 +82,12 @@ export interface HiddenFinding {
 export interface RoundReplay {
   pr: number;
   round: number;
-  /** With the same-defect check, the findings it answered yes for. Without it, every candidate. */
+  /** With the same-defect check, the findings it answered yes for with any decision. Without it, every candidate finding. */
   hidden: HiddenFinding[];
-  /** The candidates the same-defect check answered no for. */
+  /** The candidate findings the same-defect check answered no for with every decision. */
   kept: number;
+  /** The candidate findings whose same-defect call failed, which count neither as hidden nor as kept. */
+  unchecked: number;
   finderFacts: Fact[];
   /** The live facts past the finders' cap, which a selection call would choose from. */
   overCap: number;
@@ -98,6 +105,8 @@ export interface ReplayReport {
   facts: number;
   /** Whether the same-defect check ran. */
   checked: boolean;
+  /** The pull requests whose records or code were read only in part. */
+  readInPart: number[];
   rounds: RoundReplay[];
 }
 
@@ -129,13 +138,14 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
 
   const facts: Fact[] = [];
   for (const { sentence, places, commitSha, source } of factSources(pr.posted, threads, pr.writers)) {
-    const anchors = await Promise.all(places.map(p => anchorAt(commitSha ?? pr.headSha, p.file, p.start, p.end)));
+    const anchors = await Promise.all(places.map(p => anchorAt(commitSha, p.file, p.start, p.end)));
     if (anchors.every(a => a !== undefined)) facts.push({ sentence, anchors: anchors as Anchor[], ...(source && { source }) });
   }
 
   return {
     number: pr.number, mergedAt: pr.mergedAt, rounds: pr.rounds,
     posted: new Map(pr.posted.flatMap(p => p.copies.map(fp => [stringifyFindingFingerprint(fp), p] as const))), decisions, facts,
+    ...(pr.readInPart && { readInPart: true as const }),
   };
 }
 
@@ -180,31 +190,92 @@ export async function replay(prs: ReplayPr[], readLines: ReadLines, sameDefects?
       if (!place) voidedDecisions++;
       else candidates.push(...onFile.filter(e => touchesLines(e.fingerprint, decision.anchor.file, place)).map(entry => ({ entry, decision, decidedIn, start: place.start })));
     }
+    // A finding that touches several decisions is one candidate, hidden when any of its pairs is the same defect.
+    const byFinding = new Map<FindingFingerprintEntry, typeof candidates>();
+    for (const c of candidates) byFinding.set(c.entry, [...(byFinding.get(c.entry) ?? []), c]);
     const description = (entry: FindingFingerprintEntry) => round.reviewers.rawFindings?.find(f => f.file === entry.fingerprint.file && f.title === entry.title)?.description;
-    const answers = sameDefects && candidates.length > 0 ? await sameDefects(candidates.map(({ entry, decision, start }) => [
-      { title: decision.title, file: decision.anchor.file, line: start, ...(decision.description && { description: decision.description }) },
-      { title: entry.title ?? entry.fingerprint.slug, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, ...(description(entry) && { description: description(entry) }) },
-    ])) : undefined;
+    let answers: boolean[] | undefined;
+    let failed = false;
+    if (sameDefects && candidates.length > 0) {
+      try {
+        answers = await sameDefects(candidates.map(({ entry, decision, start }) => [
+          { title: decision.title, file: decision.anchor.file, line: start, ...(decision.description && { description: decision.description }) },
+          { title: entry.title ?? entry.fingerprint.slug, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, ...(description(entry) && { description: description(entry) }) },
+        ]));
+      } catch (error) {
+        console.error(`#${pr.number} round ${round.meta.round}: the same-defect check failed, so its ${byFinding.size} candidates count as unchecked: ${error instanceof Error ? error.message : String(error)}`);
+        failed = true;
+      }
+    }
     const findingOf = (entry: FindingFingerprintEntry) => pr.posted.get(stringifyFindingFingerprint(entry.fingerprint));
-    const confirmedLater = (finding: PostedOutcome | undefined) => !!finding && pr.rounds.some(r => r.meta.round > round.meta.round
-      && r.findings.entries.some(e => findingOf(e) === finding && [e.refutation, e.pairRefutation].some(x => x?.outcome === 'confirmed')));
-    const hidden = candidates.filter((_, i) => !answers || answers[i]).map(({ entry, decision, decidedIn }) => {
+    const hidden = failed ? [] : [...byFinding].flatMap(([entry, pairs]) => {
+      const yes = pairs.find(c => !answers || answers[candidates.indexOf(c)]);
+      if (!yes) return [];
       const finding = findingOf(entry);
-      return {
-        key: stringifyFindingFingerprint((finding?.entry ?? entry).fingerprint), title: entry.title ?? entry.fingerprint.slug,
-        file: entry.fingerprint.file, line: entry.fingerprint.lineStart, decidedIn, decision, score: scoreHidden(finding?.outcome, confirmedLater(finding)),
-      };
+      return [{
+        key: `${pr.number}\n${stringifyFindingFingerprint((finding?.entry ?? entry).fingerprint)}`, title: entry.title ?? entry.fingerprint.slug,
+        file: entry.fingerprint.file, line: entry.fingerprint.lineStart, decidedIn: yes.decidedIn, decision: yes.decision,
+        score: scoreHidden(finding?.outcome, confirmedAfter(pr, round.meta.round, finding, findingOf)),
+      }];
     });
 
     replayed.push({
-      pr: pr.number, round: round.meta.round, hidden, kept: candidates.length - hidden.length,
+      pr: pr.number, round: round.meta.round, hidden, kept: failed ? 0 : byFinding.size - hidden.length, unchecked: failed ? byFinding.size : 0,
       finderFacts: sent, overCap: over, judgeFacts: judgeFacts(posted.map(e => e.fingerprint), live),
       voidedFacts: considered.length - live.length, consideredFacts: considered.length, voidedDecisions,
     });
   }
+  // A finding hidden in several rounds is scored once: `harm` in any round, as when a later round confirmed it, holds for all.
+  const harmed = new Set(replayed.flatMap(r => r.hidden.filter(h => h.score === 'harm').map(h => h.key)));
+  for (const h of replayed.flatMap(r => r.hidden)) if (harmed.has(h.key)) h.score = 'harm';
   return {
     prs: prs.length, decisions: prs.reduce((n, p) => n + p.decisions.length, 0), facts: prs.reduce((n, p) => n + p.facts.length, 0),
-    checked: !!sameDefects, rounds: replayed,
+    checked: !!sameDefects, readInPart: prs.filter(p => p.readInPart).map(p => p.number), rounds: replayed,
+  };
+}
+
+/** Whether a round of `pr` after round `after` raised `finding` again and a refuter confirmed it. */
+function confirmedAfter(
+  pr: ReplayPr, after: number, finding: PostedOutcome | undefined, findingOf: (entry: FindingFingerprintEntry) => PostedOutcome | undefined,
+): boolean {
+  return !!finding && pr.rounds.some(r => r.meta.round > after
+    && r.findings.entries.some(e => findingOf(e) === finding && [e.refutation, e.pairRefutation].some(x => x?.outcome === 'confirmed')));
+}
+
+/**
+ * Returns a check that throws once any request of `octokit` failed other than with a 404. The review code reads a failed
+ * lookup as no access, no thread or no file, which the replay would count as fewer decisions or changed lines.
+ */
+export function watchFailures(octokit: Octokit): () => void {
+  const failed: string[] = [];
+  octokit.hook.wrap('request', async (request, options) => {
+    try {
+      return await request(options);
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) failed.push(`${options.method} ${options.url}: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  });
+  return () => {
+    if (failed.length > 0) throw new Error(`${failed.length} GitHub requests failed, so the replay would miscount. The first: ${failed[0]}`);
+  };
+}
+
+/**
+ * Returns a `ReadLines` over the repository's files at each commit that reads each file once. A file GitHub answers 404
+ * for has no lines. Any other file it does not return, such as one it failed to read or one too large, throws.
+ */
+export function githubLines(octokit: Octokit, owner: string, repo: string): ReadLines {
+  const read = new Map<string, Promise<string[] | undefined>>();
+  return (ref, file) => {
+    const key = `${ref}\n${file}`;
+    const notFound = new Set<string>();
+    const lines = read.get(key) ?? fetchFileLines(octokit, owner, repo, ref, [file], notFound).then(byFile => {
+      if (byFile.has(file) || notFound.has(file)) return byFile.get(file);
+      throw new Error(`Could not read ${file} at ${ref.slice(0, 7)}`);
+    });
+    read.set(key, lines);
+    return lines;
   };
 }
 
@@ -219,7 +290,7 @@ const tokensOf = (facts: Fact[]) => sum(facts.map(factTokens));
  */
 export function renderReplay(report: ReplayReport, repo: string): string {
   const { rounds } = report;
-  const scores = new Map(rounds.flatMap(r => r.hidden.map(h => [`${r.pr}\n${h.key}`, h.score] as const)));
+  const scores = new Map(rounds.flatMap(r => r.hidden.map(h => [h.key, h.score] as const)));
   const count = (score: HideScore) => [...scores.values()].filter(s => s === score).length;
   const withFacts = rounds.filter(r => r.finderFacts.length > 0 || r.judgeFacts.length > 0);
   const finderTokens = withFacts.map(r => tokensOf(r.finderFacts));
@@ -229,11 +300,15 @@ export function renderReplay(report: ReplayReport, repo: string): string {
     `# Memory replay of ${repo}`,
     '',
     `${report.prs} merged PRs, ${rounds.length} rounds. Their merges wrote ${report.decisions} decisions and ${report.facts} facts.`,
+    ...(report.readInPart.length > 0 ? ['', `Read only in part, with a round record that did not decode or code that could not be compared, so some outcomes are unknown: ${report.readInPart.map(n => `#${n}`).join(', ')}`] : []),
     '',
     '## Decisions',
     '',
     `- Findings ${hiddenWord}: ${scores.size} (harm ${count('harm')}, benefit ${count('benefit')}, unknown ${count('unknown')})`,
-    ...(report.checked ? [`- Candidates the same-defect check kept: ${sum(rounds.map(r => r.kept))}`] : []),
+    ...(report.checked ? [
+      `- Candidate findings the same-defect check kept, per round: ${sum(rounds.map(r => r.kept))}`,
+      `- Candidate findings whose same-defect call failed, per round, neither hidden nor kept: ${sum(rounds.map(r => r.unchecked))}`,
+    ] : []),
     `- Decision checks voided by changed lines: ${sum(rounds.map(r => r.voidedDecisions))}`,
     '',
     '## Facts',
@@ -299,13 +374,8 @@ async function main(argv: string[]): Promise<number> {
 
   const octokit = github.getOctokit(githubToken());
   const bot = { logins: [args.bot] };
-  const read = new Map<string, Promise<string[] | undefined>>();
-  const readLines: ReadLines = (ref, file) => {
-    const key = `${ref}\n${file}`;
-    const lines = read.get(key) ?? fetchFileLines(octokit, owner, repo, ref, [file]).then(byFile => byFile.get(file));
-    read.set(key, lines);
-    return lines;
-  };
+  const failures = watchFailures(octokit);
+  const readLines = githubLines(octokit, owner, repo);
   const writes = new Map<string, Promise<boolean>>();
   const mayWrite = (login: string) => {
     const allowed = writes.get(login) ?? hasWriteAccess(octokit, owner, repo, login);
@@ -317,12 +387,17 @@ async function main(argv: string[]): Promise<number> {
   for (const pr of (await listMergedPrs(octokit, owner, repo, args.last)).reverse()) {
     if (!pr.merge_commit_sha) continue;
     const merged = { number: pr.number, headSha: pr.head.sha, mergedSha: pr.merge_commit_sha, ...(pr.user?.login && { authorLogin: pr.user.login }), clearRole };
-    const { recap, posted } = await postedOutcomes(octokit, bot, owner, repo, merged);
-    const repliers = [...new Set(recap.previousFindings.flatMap(t => (t.decidedWithoutFix && t.authorReplyLogin ? [t.authorReplyLogin] : [])))];
+    const { recap, posted, partial } = await postedOutcomes(octokit, bot, owner, repo, merged);
+    const repliers = [...new Set(recap.previousFindings.flatMap(t => ((t.waiver === 'dismiss' || t.waiver === 'Withdrawn') && t.authorReplyLogin ? [t.authorReplyLogin] : [])))];
     const writers = new Set((await Promise.all(repliers.map(async login => (await mayWrite(login) ? [login] : [])))).flat());
-    prs.push(await memoryOf({ ...merged, mergedAt: pr.merged_at, rounds: recap.priorRounds, posted, threads: recap.previousFindings, writers }, readLines));
+    failures();
+    const readInPart = partial || !!recap.priorRoundsIncomplete;
+    prs.push(await memoryOf({
+      ...merged, mergedAt: pr.merged_at, rounds: recap.priorRounds, posted, threads: recap.previousFindings, writers, ...(readInPart && { readInPart: true as const }),
+    }, readLines));
   }
-  const report = await replay(prs, readLines, client && (pairs => llmSameDefects(pairs, client)));
+  const report = await replay(prs, readLines, client && (pairs => askSameDefects(pairs, client)));
+  failures();
   process.stdout.write = stdout;
   process.stdout.write(renderReplay(report, `${owner}/${repo}`));
   return 0;
