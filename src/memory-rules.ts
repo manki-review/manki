@@ -1,10 +1,11 @@
+import { stringifyFindingFingerprint } from './finding-fingerprint';
 import type { PostedOutcome } from './fix-rate';
 import { findingRefusal, hashFileLines } from './memory-entries';
 import { isGuarded } from './recap';
 import type { PreviousFinding } from './recap';
 import { parseLocation } from './review';
 import { isSecurityFinding, UNBUILT_TAG, UNPROVEN_TAG } from './types';
-import type { FindingFingerprint, FindingFingerprintEntry } from './types';
+import type { FindingFingerprint, FindingFingerprintEntry, RoundContext } from './types';
 
 /** The most facts a finder prompt carries, and the most tokens they take together. */
 const FINDER_FACTS = { count: 8, tokens: 1200 } as const;
@@ -159,34 +160,34 @@ export function decisionOf(
 /**
  * Returns the facts the posted findings of a merged pull request give: the text and the cited lines of Manki's
  * `withdrawal` of a finding on a reply by someone in `writers`, and the reason and the proof of each refuter's answer
- * that settled a finding. A withdrawal's lines may refer to any commit `headsSince` lists, and it gives no fact when
- * that list is unknown. A refuter's answer only counts with the lines it cites. A finding no memory may come from, as
- * `findingRefusal` says, gives none.
+ * that settled any round's copy of a finding, at that round's commit. A withdrawal's lines may refer to any of the PR's
+ * `commits` or its last `head`, and it gives no fact when `commits` is unknown. A refuter's answer only counts with
+ * the lines it cites, and once per finding. A finding or copy no memory may come from, as `findingRefusal` says, gives none.
  */
 export function factSources(
-  posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>, commits: readonly string[] | undefined, head: string,
+  posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>,
+  rounds: readonly RoundContext[], commits: readonly string[] | undefined, head: string,
 ): FactSource[] {
   const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
-  return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, commitSha }) => {
+  return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, copies }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
     const withdrawal = thread?.waiver === 'Withdrawn' && thread.withdrawal && writers.has(thread.withdrawal.repliedBy) ? thread.withdrawal : undefined;
-    const heads = withdrawal && thread?.originalCommit && headsSince(thread.originalCommit, commits, head);
-    const withdrawn = withdrawal && heads ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: heads }] : [];
-    const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commits: [commitSha] }] : []));
+    const withdrawn = withdrawal && commits ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: [...new Set([...commits, head])] }] : [];
+    const keys = new Set(copies.map(stringifyFindingFingerprint));
+    const answers = new Set<string>();
+    const refuted = rounds.flatMap(round => round.findings.entries
+      .filter(copy => keys.has(stringifyFindingFingerprint(copy.fingerprint)) && !findingRefusal(copy))
+      .flatMap(copy => [copy.refutation, copy.pairRefutation])
+      .flatMap(r => {
+        const answer = r && r.outcome !== 'unsettled' && JSON.stringify([r.reason, r.proof ?? []]);
+        if (!r || !answer || answers.has(answer)) return [];
+        answers.add(answer);
+        return [{ sentence: r.reason, places: places(r.proof), commits: [round.meta.commitSha] }];
+      }));
     return [...withdrawn, ...refuted].filter(fact => fact.places.length > 0).map(fact => ({
       ...fact, sentence: shortSentence(fact.sentence), ...(thread?.threadUrl && { source: thread.threadUrl }),
     }));
   });
-}
-
-/**
- * Returns the commits Manki may have read to answer a reply in a thread posted on `posted`: that commit, each later one
- * of the PR's `commits`, oldest first, and the PR's last `head`. Nothing when `commits` is unknown or does not hold
- * `posted`, since an answer may then have read a commit the list does not show.
- */
-export function headsSince(posted: string, commits: readonly string[] | undefined, head: string): string[] | undefined {
-  const from = commits?.indexOf(posted) ?? -1;
-  return commits && from >= 0 ? [...new Set([...commits.slice(from), head])] : undefined;
 }
 
 /** Returns the first paragraph of `text` on one line, cut to `FACT_CHARS`. */

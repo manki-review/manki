@@ -58,7 +58,7 @@ export interface MergedRecords {
   /** Set when a round record did not decode or the code since a round could not be compared, so some outcomes are `unknown`. */
   readInPart?: true;
   rounds: RoundContext[];
-  /** The PR's commits, oldest first. Unset when GitHub may have listed only some of them, or a force push dropped some. */
+  /** The PR's commits. Unset when GitHub may have listed only some of them, or a force push dropped some. */
   commits?: string[];
   posted: PostedOutcome[];
   threads: PreviousFinding[];
@@ -158,7 +158,7 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
   }
 
   const facts: Fact[] = [];
-  for (const { sentence, places, commits, source } of factSources(pr.posted, threads, pr.writers, pr.commits, pr.headSha)) {
+  for (const { sentence, places, commits, source } of factSources(pr.posted, threads, pr.writers, pr.rounds, pr.commits, pr.headSha)) {
     const anchors = await Promise.all(places.map(p => anchorAt(commits, p.file, p.start, p.end)));
     if (anchors.every(a => a !== undefined)) facts.push({ sentence, anchors: anchors as Anchor[], ...(source && { source }) });
   }
@@ -428,7 +428,7 @@ function parseArgs(args: string[]): Args | undefined {
   };
 }
 
-/** Returns the commits of pull request `number`, oldest first, or nothing when GitHub may list only some of them or a force push dropped some. */
+/** Returns the commits of pull request `number`, or nothing when GitHub may list only some of them or a force push dropped some. */
 async function commitsOf(octokit: Octokit, owner: string, repo: string, number: number): Promise<string[] | undefined> {
   const listed = await octokit.paginate(octokit.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
   const events = await octokit.paginate(octokit.rest.issues.listEventsForTimeline, { owner, repo, issue_number: number, per_page: 100 });
