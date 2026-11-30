@@ -216,12 +216,12 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
     }
   };
   /**
-   * Replaces `file` with what `change` makes of its text, `null` for a missing file. Each attempt reads the file again,
-   * so a retry after a write conflict changes the latest version.
+   * Replaces `file` with what `change` makes of its text, `null` for a missing file. Each attempt reads the file again
+   * with `reader`, so a retry after a write conflict changes the latest version.
    */
-  const update = async (file: string, change: (text: string | null) => string, message: string): Promise<void> => {
+  const update = async (file: string, change: (text: string | null) => string, message: string, reader = read): Promise<void> => {
     for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
-      const { sha, text } = await read(file);
+      const { sha, text } = await reader(file);
       if (sha && text === null) throw new Error(`Cannot read ${file} to update it`);
       if (await write(file, change(text), sha, message)) return;
       if (attempt < MAX_WRITE_ATTEMPTS) core.info(`Write conflict on ${file} in ${memoryRepo}, retrying (attempt ${attempt + 1}/${MAX_WRITE_ATTEMPTS})`);
@@ -237,7 +237,7 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
       result = change(stored, now);
       stored.entries = stored.entries.filter(e => e.retired_at === null || Date.parse(e.retired_at) > now - RETIRED_PURGE_MS);
       return `${JSON.stringify(stored, null, 2)}\n`;
-    }, commitMessage(message));
+    }, commitMessage(message), readStrict);
     return result!;
   };
   /** Returns active entry `id` of `stored`, or throws when it is missing or retired. */

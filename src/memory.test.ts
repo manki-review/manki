@@ -160,7 +160,7 @@ describe('memory entries in a memory repo', () => {
     expect(write.message).toBe('Write a memory fact');
   });
 
-  it('fails a read of the entries that meets an API error or a file it cannot read, and reads a missing file as empty', async () => {
+  it('fails a read or write of the entries that meets an API error or a file it cannot read, and reads a missing file as empty', async () => {
     const octokit = mockMemoryOctokit({});
     const store = await repoStore(octokit);
     expect(await store.readEntries(['src/a.ts'])).toEqual([]);
@@ -169,6 +169,11 @@ describe('memory entries in a memory repo', () => {
     await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('Server Error');
     jest.mocked(octokit.rest.repos.getContent).mockResolvedValueOnce({ data: { sha: 'sha-large', encoding: 'none', content: '' } } as never);
     await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('Cannot read entries.json in owner/memory');
+
+    // A write reads the entries the same way, so an API error is never taken for a missing file.
+    jest.mocked(octokit.rest.repos.getContent).mockRejectedValueOnce(Object.assign(new Error('Server Error'), { status: 502 }));
+    await expect(store.writeEntry(newEntry())).rejects.toThrow('Server Error');
+    expect(octokit.rest.repos.createOrUpdateFileContents).not.toHaveBeenCalled();
   });
 
   it('merges a source and the more precise sentence into an active entry, keeping its scope and lines', async () => {
