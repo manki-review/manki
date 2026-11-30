@@ -208,6 +208,28 @@ function answerText(body: string): string {
   return outcome ? `${outcome}. ${text}` : text;
 }
 
+/** Manki's settling `Withdrawn` answer, every field read from that one comment and the reply its record says it answered. */
+interface Withdrawal {
+  /** The answer's text, as `latestAnswer` gives it. */
+  answer: string;
+  /** The lines of the PR the answer cited (`settlingPlaces`). */
+  places: string[];
+  /** When the answer's record was written, just after Manki read the PR head to answer. */
+  at: string;
+  /** Who wrote the reply the answer settled. */
+  repliedBy: string;
+}
+
+/** Returns the `Withdrawal` of `body`, Manki's settling `Withdrawn` answer in a thread with `comments`, or nothing when its record does not tie it to a person's reply there, cites no lines or has no time. */
+function withdrawalOf(bot: BotIdentity, body: string, comments: readonly ThreadCommentNode[]): Withdrawal | undefined {
+  const replyId = settledReplyId(body);
+  const reply = replyId === undefined ? undefined : comments.find(c => c.databaseId === replyId);
+  const repliedBy = reply?.author?.login;
+  const places = settlingPlaces(body);
+  const at = settledAt(body);
+  return repliedBy && !isBotLogin(bot, repliedBy) && places && at ? { answer: answerText(body), places, at, repliedBy } : undefined;
+}
+
 /** Returns the issue of Manki's latest `filedIssueReply` since `sinceLastRaise`, which a later answer in the thread does not replace. */
 function filedIssue(bot: BotIdentity, comments: ThreadCommentNode[]): number | undefined {
   return sinceLastRaise(bot, comments).filter(c => isBotLogin(bot, c.author?.login)).map(c => filedIssueOf(c.body ?? '')).filter(n => n !== undefined).pop();
@@ -521,6 +543,8 @@ interface PreviousFinding extends FindingMetadata {
   waiver?: Waiver;
   /** With a `dismiss` waiver, who Manki's dismiss record names as having dismissed the finding. */
   dismissedBy?: string;
+  /** With a `Withdrawn` waiver, that answer with the reply it settled, all from Manki's one settling comment. Unset when its record does not tie it to a reply. */
+  withdrawal?: Withdrawal;
   /** On a resolved thread, Manki's latest settling comment since its last reopen is its `Fixed` answer to a reply, whoever resolved it. */
   fixConfirmed?: true;
   /** Manki resolved the thread with `RAISED_MARKER`, since its finding continues in a thread of its own. It carries no later finding. */
@@ -530,8 +554,6 @@ interface PreviousFinding extends FindingMetadata {
    * only when each statement it checked cites one (`settlingPlaces`).
    */
   answerPlaces?: string[];
-  /** For a thread `decidedWithoutFix` by Manki's answer that accepted no fix, when that answer was recorded. Manki read the PR head as it was then. */
-  answeredAt?: string;
   /** For a thread `decidedWithoutFix` by Manki's `Agreed` answer, the issues and PRs that answer names as `#N`. */
   trackingIssues?: number[];
   threadId?: string;
@@ -832,11 +854,11 @@ async function fetchRecapState(
       ...(decided && {
         decidedWithoutFix: true,
         ...(t.settlement!.answerPlaces && { answerPlaces: t.settlement!.answerPlaces }),
-        ...(t.settlement!.answeredAt && { answeredAt: t.settlement!.answeredAt }),
         ...(t.settlement!.trackingIssues && { trackingIssues: t.settlement!.trackingIssues }),
       }),
       ...(t.isResolved && t.settlement?.latestWaiver && { waiver: t.settlement.latestWaiver }),
       ...(t.isResolved && t.settlement?.dismissedBy && { dismissedBy: t.settlement.dismissedBy }),
+      ...(t.isResolved && t.settlement?.withdrawal && { withdrawal: t.settlement.withdrawal }),
       ...(t.isResolved && t.settlement?.fixAccepted && { fixConfirmed: true as const }),
       ...(t.raised && { raised: true as const }),
       threadId: t.threadId,
@@ -964,8 +986,8 @@ interface Settlement {
   latestWaiver?: Waiver;
   /** For an `Agreed` or `Withdrawn` waiver, the lines of the PR that answer cited. */
   answerPlaces?: string[];
-  /** For an `Agreed` or `Withdrawn` waiver, when that answer was recorded. */
-  answeredAt?: string;
+  /** For a `Withdrawn` waiver, that answer as `withdrawalOf` reads it. */
+  withdrawal?: Withdrawal;
   /** For a `dismiss` waiver, who the dismiss record names. */
   dismissedBy?: string;
   /** For an `Agreed` waiver, the issues that answer names as tracking the finding (`trackingIssuesNamed`), other than the PR itself. */
@@ -1004,7 +1026,8 @@ function settlement(bot: BotIdentity, comments: ThreadCommentNode[], prNumber: n
   return {
     fixAnswered: comments.slice(1).some(c => own(c) && fix(c.body ?? '')),
     ...(latest === 'fix' ? settlingDecision(body!)?.outcome === 'Fixed' && { fixAccepted: true as const } : latest && { latestWaiver: latest }),
-    ...((latest === 'Agreed' || latest === 'Withdrawn') && { answerPlaces: settlingPlaces(body!), answeredAt: settledAt(body!) }),
+    ...((latest === 'Agreed' || latest === 'Withdrawn') && { answerPlaces: settlingPlaces(body!) }),
+    ...(latest === 'Withdrawn' && { withdrawal: withdrawalOf(bot, body!, comments) }),
     ...(latest === 'dismiss' && { dismissedBy: dismissRecordLogin(body!) }),
     ...(named.length > 0 && { trackingIssues: named }),
   };
@@ -1830,4 +1853,4 @@ function dropWaivedRestatements(
   return { unique, duplicates };
 }
 
-export { AGAINST_HEADING, authorCannotClear, LLM_DEDUP_TIMEOUT_MS, BOT_PREFIX_PATTERN, STATEMENTS_HEADING, latestAnswer, withoutStatementFold, personReplies, RAISED_MARKER, UNSETTLED_ANSWER_MARKER, SEEN_MARKERS, guardedKind, isDisprovedThread, clearRecordLogin, clearRecordMarker, dismissRecordLogins, dismissRecordMarker, dropWaivedRestatements, withoutCode, blockersToRecheck, currentFindingLine, DuplicateMatch, FixClaim, fixClaimMarker, fixClaimOf, namedPullRequests, FOUND_AGAIN_MARKER, recordedThreadGrades, RecordedGrade, PreviousFinding, RecapState, OpenThreadsState, collectInPrSuppressions, fingerprintFinding, fetchPriorRoundContexts, fetchRecapState, isGuarded, isOverrideCandidate, parseContextBlocks, pushTouchesThread, isSecurityThread, mayClearSecurityThread, recordedSecurityOverride, threadMarkerSlug, threadSeverity, REOPENED_MARKER, UNBACKED_REOPEN_MARKER, securityOverrideMarker, securityOverrideOf, securityOverridesIn, judgeAddressedThreadIds, resolveBacking, settledBy, deduplicateFindings, titlesOverlap, titleOverlapType, refreshAuthorReplyClass, replyClassOf, replyShownToJudge, llmDeduplicateFindings, llmSameDefects, askSameDefects, parseFindingFromComment };
+export { AGAINST_HEADING, authorCannotClear, LLM_DEDUP_TIMEOUT_MS, BOT_PREFIX_PATTERN, STATEMENTS_HEADING, latestAnswer, withoutStatementFold, personReplies, RAISED_MARKER, UNSETTLED_ANSWER_MARKER, SEEN_MARKERS, guardedKind, isDisprovedThread, clearRecordLogin, clearRecordMarker, dismissRecordLogins, dismissRecordMarker, dropWaivedRestatements, withoutCode, blockersToRecheck, currentFindingLine, DuplicateMatch, FixClaim, fixClaimMarker, fixClaimOf, namedPullRequests, FOUND_AGAIN_MARKER, recordedThreadGrades, RecordedGrade, PreviousFinding, RecapState, OpenThreadsState, Withdrawal, collectInPrSuppressions, fingerprintFinding, fetchPriorRoundContexts, fetchRecapState, isGuarded, isOverrideCandidate, parseContextBlocks, pushTouchesThread, isSecurityThread, mayClearSecurityThread, recordedSecurityOverride, threadMarkerSlug, threadSeverity, REOPENED_MARKER, UNBACKED_REOPEN_MARKER, securityOverrideMarker, securityOverrideOf, securityOverridesIn, judgeAddressedThreadIds, resolveBacking, settledBy, deduplicateFindings, titlesOverlap, titleOverlapType, refreshAuthorReplyClass, replyClassOf, replyShownToJudge, llmDeduplicateFindings, llmSameDefects, askSameDefects, parseFindingFromComment };

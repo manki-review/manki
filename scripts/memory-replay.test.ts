@@ -78,25 +78,30 @@ describe('memory replay', () => {
     expect(first.posted.get(stringifyFindingFingerprint(dismissed.fingerprint))?.outcome).toBe('dismissed');
   });
 
-  it.each([
-    ['the head when it answered, whose lines the merge still has', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 1, false],
-    ['the head when it answered, before a later push changed the lines', 'c1', '2025-01-08T00:00:00Z', 'src/b.ts:1', 0, false],
-    ['lines of a file the merge deleted', 'c1', '2025-01-12T00:00:00Z', 'src/c.ts:1', 0, false],
-    ['a commit GitHub no longer has', 'gone', '2025-01-12T00:00:00Z', 'src/b.ts:1', 0, true],
-  ])('anchors the fact of a withdrawal at %s', async (_, laterHead, answeredAt, cited, facts, readInPart) => {
+  it.each<[string, string, string, string, string, string[], number, boolean]>([
+    ['the head when it answered, whose lines the merge still has', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', [], 1, false],
+    ['the head when it answered, before a later push changed the lines', 'c1', '2025-01-08T00:00:00Z', 'src/b.ts:1', 'maintainer', [], 0, false],
+    ['lines of a file the merge deleted', 'c1', '2025-01-12T00:00:00Z', 'src/c.ts:1', 'maintainer', [], 0, false],
+    ['a commit GitHub no longer has', 'gone', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', [], 0, true],
+    ['no head, after a push no round reviewed', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', ['2025-01-11T00:00:00Z'], 0, false],
+    ['the head, with a push no round reviewed after the answer', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'maintainer', ['2025-01-13T00:00:00Z'], 1, false],
+    ['nothing, on a reply by a contributor that a writer commented on', 'c1', '2025-01-12T00:00:00Z', 'src/b.ts:1', 'contributor', [], 0, false],
+  ])('anchors the fact of a withdrawal at %s', async (_, laterHead, at, cited, repliedBy, unreviewed, facts, readInPart) => {
     const withdrawn = entry('Main returns null', 'src/b.ts', 2, 2, { threadId: 'T3' });
     // The round of `c0` raised the finding, and the push of `laterHead` started the next round on 2025-01-09.
     const rounds = [round(1, 1, 'c0', '2025-01-05T00:00:00Z', [withdrawn], []), round(2, 1, laterHead, '2025-01-10T00:00:00Z', [], [])];
     rounds[1].usage.wallClockMs = 24 * 3600_000;
+    const commits = [{ sha: 'c0', date: '2025-01-04T00:00:00Z' }, { sha: laterHead, date: '2025-01-08T12:00:00Z' }, ...unreviewed.map((date, i) => ({ sha: `u${i}`, date }))];
     const first = await memoryOf({
-      ...FIRST, rounds,
+      ...FIRST, rounds, commits,
       posted: [{ entry: withdrawn, commitSha: 'c0', round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
       threads: [thread('T3', {
-        file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Withdrawn. Main checks the input.', answerPlaces: [cited], answeredAt,
+        file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Kept. A later answer.', answerPlaces: [cited],
+        withdrawal: { answer: 'Withdrawn. Main checks the input.', places: [cited], at, repliedBy },
       })],
       writers: new Set(['maintainer']),
     }, readLines);
-    expect(first.facts).toHaveLength(facts);
+    expect(first.facts.map(f => f.sentence)).toEqual(Array(facts).fill('Withdrawn. Main checks the input.'));
     expect(!!first.readInPart).toBe(readInPart);
   });
 

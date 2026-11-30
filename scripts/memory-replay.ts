@@ -20,7 +20,7 @@ import { postedOutcomes } from '../src/fix-rate';
 import type { PostedOutcome } from '../src/fix-rate';
 import { BOT_LOGIN, fetchFileLines, hasWriteAccess } from '../src/github';
 import { anchorOf, decisionOf, factSources, factTokens, finderFacts, hideable, judgeFacts, locate, scoreHidden, touchesLines } from '../src/memory-rules';
-import type { Anchor, Decision, Fact, HideScore } from '../src/memory-rules';
+import type { Anchor, Decision, Fact, HideScore, PrCommit } from '../src/memory-rules';
 import { readProviderInputsFromEnv } from '../src/providers';
 import { askSameDefects } from '../src/recap';
 import type { PreviousFinding } from '../src/recap';
@@ -32,6 +32,8 @@ import { githubToken } from './review-history';
 import { listMergedPrs } from './review-stats';
 
 const DEFAULT_LAST = 100;
+/** GitHub lists at most this many commits of a pull request. */
+const MAX_PR_COMMITS = 250;
 
 type Octokit = ReturnType<typeof github.getOctokit>;
 
@@ -54,6 +56,8 @@ export interface MergedRecords {
   /** Set when a round record did not decode or the code since a round could not be compared, so some outcomes are `unknown`. */
   readInPart?: true;
   rounds: RoundContext[];
+  /** The PR's commits, unset when GitHub may have listed only some of them. */
+  commits?: PrCommit[];
   posted: PostedOutcome[];
   threads: PreviousFinding[];
   writers: ReadonlySet<string>;
@@ -149,7 +153,7 @@ export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise
   }
 
   const facts: Fact[] = [];
-  for (const { sentence, places, commitSha, source } of factSources(pr.posted, threads, pr.writers, pr.rounds)) {
+  for (const { sentence, places, commitSha, source } of factSources(pr.posted, threads, pr.writers, pr.rounds, pr.commits)) {
     const anchors = await Promise.all(places.map(p => anchorAt(commitSha, p.file, p.start, p.end)));
     if (anchors.every(a => a !== undefined)) facts.push({ sentence, anchors: anchors as Anchor[], ...(source && { source }) });
   }
@@ -436,12 +440,14 @@ async function main(argv: string[]): Promise<number> {
     if (!pr.merge_commit_sha) continue;
     const merged = { number: pr.number, headSha: pr.head.sha, mergedSha: pr.merge_commit_sha, ...(pr.user?.login && { authorLogin: pr.user.login }), clearRole };
     const { recap, posted, partial } = await postedOutcomes(octokit, bot, owner, repo, merged);
-    const repliers = [...new Set(recap.previousFindings.flatMap(t => (t.waiver === 'dismiss' ? [t.dismissedBy ?? []] : t.waiver === 'Withdrawn' ? [t.authorReplyLogin ?? []] : []).flat()))];
+    const repliers = [...new Set(recap.previousFindings.flatMap(t => (t.waiver === 'dismiss' ? [t.dismissedBy ?? []] : t.waiver === 'Withdrawn' ? [t.withdrawal?.repliedBy ?? []] : []).flat()))];
     const writers = new Set((await Promise.all(repliers.map(async login => (await mayWrite(login) ? [login] : [])))).flat());
+    const listed = await octokit.paginate(octokit.rest.pulls.listCommits, { owner, repo, pull_number: pr.number, per_page: 100 });
+    const commits = listed.length < MAX_PR_COMMITS ? listed.map(c => ({ sha: c.sha, date: c.commit.committer?.date ?? '' })) : undefined;
     failures();
     const readInPart = partial || !!recap.priorRoundsIncomplete;
     prs.push(await memoryOf({
-      ...merged, mergedAt: pr.merged_at, rounds: recap.priorRounds, posted, threads: recap.previousFindings, writers, ...(readInPart && { readInPart: true as const }),
+      ...merged, mergedAt: pr.merged_at, rounds: recap.priorRounds, ...(commits && { commits }), posted, threads: recap.previousFindings, writers, ...(readInPart && { readInPart: true as const }),
     }, readLines));
   }
   const report = await replay(prs, readLines, client && (pairs => askSameDefects(pairs, client)));

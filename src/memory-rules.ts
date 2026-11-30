@@ -136,8 +136,8 @@ function decidable(entry: FindingFingerprintEntry): boolean {
 /**
  * Returns why the posted finding `posted` makes a decision, and who made it, or nothing. It must be a warning or note,
  * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss`
- * counts only when its record names someone in `writers`, and a Withdrawn answer only for a reply by someone in
- * `writers` that it answered with cited lines.
+ * counts only when its record names someone in `writers`, and a Withdrawn answer only when its `withdrawal` settled a
+ * reply by someone in `writers`.
  * A resolve counts as `dismissed` only by someone `postedOutcomes` confirmed in `author_clear_role`, which takes write
  * access. Reply text alone never makes a decision.
  */
@@ -146,27 +146,30 @@ export function decisionOf(
 ): { reason: DecisionReason; by: string } | undefined {
   if (posted.outcome !== 'dismissed' || posted.changed !== false || !thread || !decidable(posted.entry)) return undefined;
   if (thread.waiver === 'dismiss') return thread.dismissedBy && writers.has(thread.dismissedBy) ? { reason: 'dismiss', by: thread.dismissedBy } : undefined;
-  const replier = thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? thread.authorReplyLogin : undefined;
-  if (thread.waiver === 'Withdrawn') return replier && thread.answerPlaces?.length ? { reason: 'withdrawn', by: replier } : undefined;
+  if (thread.waiver === 'Withdrawn') {
+    const by = thread.withdrawal?.repliedBy;
+    return by && writers.has(by) ? { reason: 'withdrawn', by } : undefined;
+  }
   return !thread.waiver && thread.resolvedByLogin ? { reason: 'resolved', by: thread.resolvedByLogin } : undefined;
 }
 
 /**
- * Returns the facts the posted findings of a merged pull request give: the reason and the cited lines of a finding
- * Manki withdrew on a reply by someone in `writers`, and the reason and the proof of each refuter's answer that settled
- * a finding. The answer of a reply only counts with the lines it cites, read at the PR head `headAt` gives for the
- * answer's time in `rounds`, and a refuter's answer only with the lines it cites. A finding no memory may come from,
- * as `findingRefusal` says, gives none.
+ * Returns the facts the posted findings of a merged pull request give: the text and the cited lines of Manki's
+ * `withdrawal` of a finding on a reply by someone in `writers`, and the reason and the proof of each refuter's answer
+ * that settled a finding. A withdrawal's lines are read at the PR head `headAt` gives for its time, and give no fact
+ * when that head is unknown. A refuter's answer only counts with the lines it cites. A finding no memory may come
+ * from, as `findingRefusal` says, gives none.
  */
 export function factSources(
-  posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>, rounds: readonly RoundContext[],
+  posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>,
+  rounds: readonly RoundContext[], commits: readonly PrCommit[] | undefined,
 ): FactSource[] {
   const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
   return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, commitSha }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
-    const head = thread?.answeredAt && headAt(rounds, thread.answeredAt);
-    const withdrawn = thread?.waiver === 'Withdrawn' && thread.answer && head
-      && !!thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? [{ sentence: thread.answer, places: places(thread.answerPlaces), commitSha: head }] : [];
+    const withdrawal = thread?.waiver === 'Withdrawn' && thread.withdrawal && writers.has(thread.withdrawal.repliedBy) ? thread.withdrawal : undefined;
+    const head = withdrawal && headAt(rounds, commits, withdrawal.at);
+    const withdrawn = withdrawal && head ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commitSha: head }] : [];
     const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commitSha }] : []));
     return [...withdrawn, ...refuted].filter(fact => fact.places.length > 0).map(fact => ({
       ...fact, sentence: shortSentence(fact.sentence), ...(thread?.threadUrl && { source: thread.threadUrl }),
@@ -174,12 +177,20 @@ export function factSources(
   });
 }
 
+/** A commit of a pull request, with its committer date. */
+export interface PrCommit {
+  sha: string;
+  date: string;
+}
+
 /**
- * Returns the PR head at `time`: the commit of the latest of `rounds` that started by then, since each push starts a
+ * Returns the PR head at `time`: the commit of the latest of `rounds` that started by then, since a push starts a
  * round. Nothing when no round had started, or when a round without its wall-clock time ended after `time`, since it
- * may have started before.
+ * may have started before. A push to a paused or draft PR starts no round, so nothing too when any of `commits` that
+ * no round reviewed was committed after the round picked started and before `time`, or at a date that does not
+ * parse, or when `commits` is unknown.
  */
-export function headAt(rounds: readonly RoundContext[], time: string): string | undefined {
+export function headAt(rounds: readonly RoundContext[], commits: readonly PrCommit[] | undefined, time: string): string | undefined {
   const at = Date.parse(time);
   let latest: { start: number; commitSha: string } | undefined;
   for (const { meta, usage } of rounds) {
@@ -188,7 +199,11 @@ export function headAt(rounds: readonly RoundContext[], time: string): string | 
     if (usage?.wallClockMs === undefined && end > at) return undefined;
     if (start <= at && (!latest || start > latest.start)) latest = { start, commitSha: meta.commitSha };
   }
-  return latest?.commitSha;
+  if (!latest || !commits) return undefined;
+  const reviewed = new Set(rounds.map(r => r.meta.commitSha));
+  const after = latest.start;
+  const pushedBetween = (date: number) => Number.isNaN(date) || (date > after && date < at);
+  return commits.some(c => !reviewed.has(c.sha) && pushedBetween(Date.parse(c.date))) ? undefined : latest.commitSha;
 }
 
 /** Returns the first paragraph of `text` on one line, cut to `FACT_CHARS`. */
