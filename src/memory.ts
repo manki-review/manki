@@ -183,10 +183,10 @@ export function byLastUse(a: MemoryEntry, b: MemoryEntry): number {
   return (a.last_hit ?? a.created_at).localeCompare(b.last_hit ?? b.created_at) || a.id - b.id;
 }
 
-/** Returns the entries whose `file` is one of `paths`, and every entry of a `glob`, `symbol` or `repo` scope. */
+/** Returns the active entries whose `file` is one of `paths`, and every active entry of a `glob`, `symbol` or `repo` scope. */
 function onPaths(entries: MemoryEntry[], paths: string[]): MemoryEntry[] {
   const wanted = new Set(paths);
-  return entries.filter(e => e.scope === 'glob' || e.scope === 'symbol' || e.scope === 'repo' || (e.file !== null && wanted.has(e.file)));
+  return entries.filter(e => e.status === 'active' && (e.scope === 'glob' || e.scope === 'symbol' || e.scope === 'repo' || (e.file !== null && wanted.has(e.file))));
 }
 
 /** Retires `entry` at `now`. An entry retired already keeps its time. */
@@ -252,7 +252,7 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
     append: (file, lines, message) => update(file, text => `${text ?? ''}${lines.map(line => `${line}\n`).join('')}`, message),
     async readEntries(paths) {
       const { text } = await read(ENTRIES_FILE);
-      return onPaths((text ? (JSON.parse(text) as StoredEntries).entries : []).filter(e => e.status === 'active'), paths);
+      return onPaths(text ? (JSON.parse(text) as StoredEntries).entries : [], paths);
     },
     writeEntry: (entry) => updateEntries((stored, now) => {
       const written: MemoryEntry = {

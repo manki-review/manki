@@ -312,9 +312,9 @@ describe('central memory entries through the token service', () => {
     ...newEntry(), id, score: 2, hits: 0, last_hit: null, created_at: '2026-11-30T00:00:00.000Z', status: 'active', retired_at: null, ...fields,
   });
 
-  it('reads the entries on the paths, and writes, merges and retires through their endpoints for the run\'s PR', async () => {
+  it('reads the active entries on the paths, and writes, merges and retires through their endpoints for the run\'s PR', async () => {
     const requests = mockEntryService((endpoint, body) => Response.json(endpoint === '/memory/read'
-      ? { entries: [stored(1), stored(2, { scope: 'repo', file: null })] }
+      ? { entries: [stored(1), stored(2, { scope: 'repo', file: null }), stored(4, { status: 'retired', retired_at: '2026-11-30T00:00:00.000Z' })] }
       : { entry: stored(Number(body.id ?? 3)) }));
     const store = await centralStore();
     const bob = { url: 'https://github.com/owner/test-repo/pull/2#discussion_r2', by: 'bob' };

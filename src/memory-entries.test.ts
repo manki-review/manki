@@ -199,7 +199,8 @@ describe('saveMemory', () => {
   });
 
   describe('a memory from a PR conversation comment', () => {
-    const comment = (words: string): NewMemory => ({ kind: 'fact', words, origin: { from: 'comment', prFiles: ['src/parse.ts', 'docs/memory.md'] }, source: SOURCE });
+    const PR_FILES = ['src/parse.ts', 'docs/memory.md'];
+    const comment = (words: string, prFiles = PR_FILES): NewMemory => ({ kind: 'fact', words, origin: { from: 'comment', prFiles }, source: SOURCE });
 
     it.each<[string, string, object, object]>([
       ['a glob that matches a PR file', 'The parser module is fuzzed.', { scope: 'glob', pattern: 'src/**' }, { scope: 'glob', pattern: 'src/**', file: null, hash: null }],
@@ -215,8 +216,12 @@ describe('saveMemory', () => {
       expect((sendMessage.mock.calls[0] as unknown as [string, string])[1]).toContain('Scope: infer it. The PR changes these files:\n- src/parse.ts\n- docs/memory.md');
     });
 
-    it.each<[string, string, object, string]>([
+    it.each<[string, string, object, string, string[]?]>([
       ['a glob that matches no PR file', 'The parser is fuzzed.', { scope: 'glob', pattern: 'lib/**' }, 'scope'],
+      ['a glob of only wildcards', 'The parser is fuzzed.', { scope: 'glob', pattern: '**' }, 'scope'],
+      ['a glob of one wildcard', 'The parser is fuzzed.', { scope: 'glob', pattern: '*' }, 'scope'],
+      ['a negated glob', 'The parser is fuzzed.', { scope: 'glob', pattern: '!lib/**' }, 'scope'],
+      ['a glob that matches only the cited file', 'Empty input is handled.', { scope: 'glob', pattern: 'src/*.ts', file: 'src/parse.ts', start_line: 3, end_line: 3 }, 'scope', ['docs/memory.md']],
       ['a symbol the words do not name', 'The parser is fuzzed.', { scope: 'symbol', pattern: 'parse' }, 'scope'],
       ['repo for words that name a PR file', 'parse.ts is fuzzed.', { scope: 'repo' }, 'scope'],
       ['repo with cited lines', 'Empty input is handled.', { scope: 'repo', file: 'src/parse.ts', start_line: 3, end_line: 3 }, 'scope'],
@@ -224,11 +229,12 @@ describe('saveMemory', () => {
       ['no scope', 'Empty input is handled.', {}, 'scope'],
       ['cited lines that are not in the file', 'Empty input is handled.', { scope: 'glob', pattern: 'src/**', file: 'src/parse.ts', start_line: 30, end_line: 31 }, 'no_code'],
       ['a cited file without lines', 'Empty input is handled.', { scope: 'glob', pattern: 'src/**', file: 'src/parse.ts' }, 'no_code'],
-    ])('refuses %s', async (_case, words, reply, reason) => {
+    // A default keeps `prFiles` out of the function's length, which jest would read as a `done` callback.
+    ])('refuses %s', async (_case, words, reply, reason, prFiles = PR_FILES) => {
       const store = fakeStore();
       const { ctx } = context(store, { text: 'A sentence.', ...reply });
 
-      expect(await saveMemory(comment(words), ctx)).toEqual({ outcome: 'refused', reason });
+      expect(await saveMemory(comment(words, prFiles), ctx)).toEqual({ outcome: 'refused', reason });
       expect(store.writeEntry).not.toHaveBeenCalled();
     });
 

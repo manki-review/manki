@@ -204,7 +204,7 @@ function oneLine(value: unknown, max: number): string | null {
 
 /**
  * Returns the anchor the check inferred for a memory from a PR conversation comment, or why it breaks the scope rules.
- * A glob must match a PR file or the cited file, a symbol must be named in the words, and `repo` is only for words
+ * A glob must have a literal part and match a PR file, a symbol must be named in the words, and `repo` is only for words
  * that name no code. Cited lines must be in the repository.
  */
 async function inferredAnchor(reply: CheckReply, memory: NewMemory & { origin: { from: 'comment' } }, readFile: MemoryWriteContext['readFile']): Promise<Anchor | MemoryRefusal> {
@@ -218,10 +218,12 @@ async function inferredAnchor(reply: CheckReply, memory: NewMemory & { origin: {
   }
   const lines = { file: cited?.file ?? null, start_line: cited?.start_line ?? null, end_line: cited?.end_line ?? null, hash: cited?.hash ?? null };
   const pattern = oneLine(reply.pattern, MAX_PATTERN_LENGTH);
-  const files = [...memory.origin.prFiles, ...(cited ? [cited.file] : [])];
   switch (reply.scope) {
-    case 'glob':
-      return pattern && files.some(file => minimatch(file, pattern, { dot: true })) ? { scope: 'glob', pattern, ...lines } : 'scope';
+    case 'glob': {
+      // A negated glob, or one with no literal part such as `**`, covers the whole repository.
+      const narrow = pattern !== null && !pattern.startsWith('!') && /[\w-]/.test(pattern);
+      return narrow && memory.origin.prFiles.some(file => minimatch(file, pattern, { dot: true })) ? { scope: 'glob', pattern, ...lines } : 'scope';
+    }
     case 'symbol':
       return pattern && namesSymbol(memory.words, pattern) ? { scope: 'symbol', pattern, ...lines } : 'scope';
     case 'repo': {
