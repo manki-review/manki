@@ -7,6 +7,7 @@ import { authorClearRole, BotIdentity, fetchInterRoundDiff, fetchPRComments, isB
 import { filedFromReviews } from './issue-tick';
 import { compareVersions } from './lockfile';
 import { appendMemoryLine, MemoryStore } from './memory';
+import type { MemoryWrites } from './memory-merge';
 import { outcomeOf } from './memory-rules';
 import type { BodyFate } from './memory-rules';
 import { fetchRecapState, judgeAddressedThreadIds, PreviousFinding, RecapState } from './recap';
@@ -81,7 +82,8 @@ export interface PostedFinding {
  * (`counts`) and per severity, check status, tool evidence, category, effort, whether the finding had evidence and
  * whether the judge checked it (`calibration`). Writes one JSON line to the job summary, and appends it to
  * `metrics/fix-rate.jsonl` in the repo's memory when `memory` is given. The line carries the class, group and config
- * digest of the last round that recorded them, and the lowest Manki version of the rounds.
+ * digest of the last round that recorded them, and the lowest Manki version of the rounds. `remember` saves the memory
+ * the merge writes from what was read, and the line lists what it wrote, merged and refused.
  */
 export async function recordFixRate(
   octokit: Octokit,
@@ -90,12 +92,15 @@ export async function recordFixRate(
   repo: string,
   pr: MergedPullRequest,
   memory?: MemoryStore,
+  remember?: (read: MergedRead) => Promise<MemoryWrites | undefined>,
 ): Promise<void> {
-  const { recap: { priorRounds }, posted, partial } = await postedOutcomes(octokit, bot, owner, repo, pr);
+  const read = await postedOutcomes(octokit, bot, owner, repo, pr);
+  const { recap: { priorRounds }, posted, partial } = read;
   if (priorRounds.length === 0) {
     core.info('No Manki review rounds on this pull request, no fix rate to record');
     return;
   }
+  const memoryWrites = await remember?.(read);
 
   const counts = new Map<string, SpecialistKey & OutcomeCounts>();
   const calibration = new Map<string, CalibrationKey & OutcomeCounts>();
@@ -125,6 +130,7 @@ export async function recordFixRate(
     counts: [...counts.values()],
     calibration: [...calibration.values()],
     ...(partial && { partial: true }),
+    ...(memoryWrites && { memory: memoryWrites }),
   };
   const line = JSON.stringify(record);
   core.info(`Fix rate: ${line}`);
@@ -143,6 +149,13 @@ export async function recordFixRate(
   }
 }
 
+/** What `postedOutcomes` reads of a merged pull request. */
+export interface MergedRead {
+  recap: RecapState;
+  posted: PostedOutcome[];
+  partial: boolean;
+}
+
 /** A posted finding of a merged pull request with its outcome, and whether its lines changed by the merge (unset when unknown). */
 export interface PostedOutcome extends PostedFinding {
   outcome: Outcome;
@@ -155,7 +168,7 @@ export interface PostedOutcome extends PostedFinding {
  */
 export async function postedOutcomes(
   octokit: Octokit, bot: BotIdentity, owner: string, repo: string, pr: MergedPullRequest,
-): Promise<{ recap: RecapState; posted: PostedOutcome[]; partial: boolean }> {
+): Promise<MergedRead> {
   const recap = await fetchRecapState(octokit, bot, owner, repo, pr.number, pr.authorLogin, pr.clearRole);
   const { previousFindings, priorRounds } = recap;
   if (priorRounds.length === 0) return { recap, posted: [], partial: false };

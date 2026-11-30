@@ -1,10 +1,14 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
 
-import type { MergedPullRequest, PostedOutcome } from './fix-rate';
+import type { MergedPullRequest, MergedRead, PostedOutcome } from './fix-rate';
 import { fetchFileLines } from './github';
+import type { EntryKind } from './memory';
+import { saveMemory } from './memory-entries';
+import type { MemoryRefusal, MemoryWriteContext, NewMemory } from './memory-entries';
 import { anchorOf, decisionOf, factSources, locate } from './memory-rules';
 import type { Anchor, Decision, Fact, PrCommit } from './memory-rules';
-import type { PreviousFinding, RecapState } from './recap';
+import type { PreviousFinding } from './recap';
 import type { FindingFingerprintEntry, RoundContext } from './types';
 
 /** GitHub lists at most this many commits of a pull request. */
@@ -41,13 +45,17 @@ export interface MergedRecords {
 export interface MergedMemory {
   /** Each decision with the posted finding it comes from. */
   decisions: Array<{ decision: Decision; entry: FindingFingerprintEntry }>;
+  /** The facts that cite one place. */
   facts: Fact[];
+  /** The facts left out because they cite several places. */
+  multiPlace: number;
   gone: boolean;
 }
 
 /**
  * Returns what the merge of `pr` writes to memory. Each entry's lines are read at the commit they cite and must still
- * be there at the merge commit. Its anchor then points at their place there.
+ * be there at the merge commit. Its anchor then points at their place there. A fact that cites several places is left
+ * out, since an entry goes inactive only when its own lines change and the store cannot tie entries together.
  */
 export async function mergedMemory(pr: MergedRecords, readLines: ReadLines): Promise<MergedMemory> {
   const threads = new Map(pr.threads.flatMap(t => (t.threadId ? [[t.threadId, t] as const] : [])));
@@ -84,11 +92,16 @@ export async function mergedMemory(pr: MergedRecords, readLines: ReadLines): Pro
   }
 
   const facts: Fact[] = [];
-  for (const { sentence, places, commits, source } of factSources(pr.posted, threads, pr.writers, pr.rounds, pr.commits, pr.headSha)) {
-    const anchors = await Promise.all(places.map(p => anchorAt(commits, p.file, p.start, p.end)));
-    if (anchors.every(a => a !== undefined)) facts.push({ sentence, anchors: anchors as Anchor[], ...(source && { source }) });
+  let multiPlace = 0;
+  for (const { sentence, places: [place, ...more], commits, source, by } of factSources(pr.posted, threads, pr.writers, pr.rounds, pr.commits, pr.headSha)) {
+    if (more.length > 0) {
+      multiPlace++;
+      continue;
+    }
+    const anchor = place && await anchorAt(commits, place.file, place.start, place.end);
+    if (anchor) facts.push({ sentence, anchors: [anchor], ...(source && { source }), ...(by && { by }) });
   }
-  return { decisions, facts, gone };
+  return { decisions, facts, multiPlace, gone };
 }
 
 /**
@@ -97,7 +110,7 @@ export async function mergedMemory(pr: MergedRecords, readLines: ReadLines): Pro
  */
 export async function mergedRecords(
   octokit: Octokit, owner: string, repo: string, pr: MergedPullRequest,
-  { recap, posted, partial }: { recap: RecapState; posted: PostedOutcome[]; partial: boolean }, mayWrite: (login: string) => Promise<boolean>,
+  { recap, posted, partial }: MergedRead, mayWrite: (login: string) => Promise<boolean>,
 ): Promise<MergedRecords> {
   const credited = recap.previousFindings.flatMap(t => (t.waiver === 'dismiss' ? [t.dismissedBy ?? []] : t.waiver === 'Withdrawn' ? [t.withdrawal?.repliedBy ?? []] : []).flat());
   const writers = new Set((await Promise.all([...new Set(credited)].map(async login => (await mayWrite(login) ? [login] : [])))).flat());
@@ -145,4 +158,70 @@ export function githubLines(octokit: Octokit, owner: string, repo: string): Read
     read.set(key, lines);
     return lines;
   };
+}
+
+/** What saving the memory of a merge did, which its fix-rate line lists. */
+export interface MemoryWrites {
+  written: Array<{ id: number; kind: EntryKind }>;
+  merged: Array<{ id: number; kind: EntryKind }>;
+  /** `failed` when the store, GitHub or the cited files failed, which a warning names. `multi_place` for a fact citing several places. */
+  refused: Array<{ kind: EntryKind; reason: MemoryRefusal | 'failed' | 'multi_place' }>;
+  /** Why nothing was saved, such as the code of the merge that could not be read. */
+  skipped?: string;
+}
+
+/**
+ * Saves the memory the merge of `pr` writes, as `mergedMemory` decides it, each entry through `saveMemory` at the merge
+ * commit. A decision is credited to who made it. A fact from a withdrawal is credited to the writer whose reply Manki
+ * withdrew on, and any other fact to `mergedBy`, who merged the PR. A failed entry is logged and listed as `failed`, and
+ * the others are still saved.
+ */
+export async function saveMergedMemory(
+  pr: MergedRecords, { readLines, mergedBy, prUrl, ...ctx }: Omit<MemoryWriteContext, 'readFile'> & { readLines: ReadLines; mergedBy?: string; prUrl: string },
+): Promise<MemoryWrites> {
+  let memory: MergedMemory;
+  try {
+    memory = await mergedMemory(pr, readLines);
+  } catch (error) {
+    core.warning(`Failed to read the code of #${pr.number} for its memory, so none is saved: ${error}`);
+    return { written: [], merged: [], refused: [], skipped: 'the code of the merge could not be read' };
+  }
+  const writes: MemoryWrites = { written: [], merged: [], refused: Array.from({ length: memory.multiPlace }, () => ({ kind: 'fact' as const, reason: 'multi_place' as const })) };
+  const readFile = async (path: string) => (await readLines(pr.mergedSha, path))?.join('\n') ?? null;
+  const lines = (anchor: Anchor) => ({ from: 'lines' as const, file: anchor.file, start_line: anchor.line, end_line: anchor.line + anchor.length - 1 });
+  const threads = new Map(pr.threads.flatMap(t => (t.threadId ? [[t.threadId, t] as const] : [])));
+
+  const memories: NewMemory[] = [
+    ...memory.decisions.map(({ decision, entry }): NewMemory => {
+      const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
+      return {
+        kind: 'decision', words: decision.reason === 'withdrawn' ? thread?.withdrawal?.reply ?? '' : '', origin: lines(decision.anchor),
+        source: { url: decision.source ?? prUrl, by: decision.by },
+        finding: {
+          // `decisionOf` takes only a warning or a note.
+          severity: entry.severity as 'warning' | 'note', title: decision.title, description: decision.description ?? '',
+          tags: entry.tags, reviewers: entry.reviewers ?? [], toolSource: entry.toolSource, category: entry.category,
+        },
+      };
+    }),
+    ...memory.facts.map((fact): NewMemory => ({
+      kind: 'fact', words: '', statement: fact.sentence, origin: lines(fact.anchors[0]), source: { url: fact.source ?? prUrl, by: fact.by ?? mergedBy ?? '' },
+    })),
+  ];
+  // One at a time, so each entry is checked against the ones saved before it.
+  for (const item of memories) {
+    if (!item.source.by) {
+      writes.refused.push({ kind: item.kind, reason: 'no_write_access' });
+      continue;
+    }
+    try {
+      const saved = await saveMemory(item, { ...ctx, readFile });
+      if (saved.outcome === 'refused') writes.refused.push({ kind: item.kind, reason: saved.reason });
+      else writes[saved.outcome].push({ id: saved.entry.id, kind: item.kind });
+    } catch (error) {
+      core.warning(`Failed to save a memory ${item.kind} from ${item.source.url}: ${error}`);
+      writes.refused.push({ kind: item.kind, reason: 'failed' });
+    }
+  }
+  return writes;
 }

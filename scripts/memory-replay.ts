@@ -55,6 +55,8 @@ export interface ReplayPr {
   posted: ReadonlyMap<string, PostedOutcome>;
   decisions: Decision[];
   facts: Fact[];
+  /** The facts left out because they cite several places. */
+  multiPlace: number;
   readInPart?: true;
 }
 
@@ -94,6 +96,8 @@ export interface ReplayReport {
   prs: number;
   decisions: number;
   facts: number;
+  /** The facts left out because they cite several places. */
+  multiPlace: number;
   /** Whether the same-defect check ran. */
   checked: boolean;
   /** The pull requests whose records or code were read only in part. */
@@ -103,10 +107,10 @@ export interface ReplayReport {
 
 /** Returns what the merge of `pr` writes to memory, as `mergedMemory` decides it. */
 export async function memoryOf(pr: MergedRecords, readLines: ReadLines): Promise<ReplayPr> {
-  const { decisions, facts, gone } = await mergedMemory(pr, readLines);
+  const { decisions, facts, multiPlace, gone } = await mergedMemory(pr, readLines);
   return {
     number: pr.number, mergedAt: pr.mergedAt, rounds: pr.rounds,
-    posted: new Map(pr.posted.flatMap(p => p.copies.map(fp => [stringifyFindingFingerprint(fp), p] as const))), decisions: decisions.map(d => d.decision), facts,
+    posted: new Map(pr.posted.flatMap(p => p.copies.map(fp => [stringifyFindingFingerprint(fp), p] as const))), decisions: decisions.map(d => d.decision), facts, multiPlace,
     ...((pr.readInPart || gone) && { readInPart: true as const }),
   };
 }
@@ -150,7 +154,7 @@ export async function replay(prs: ReplayPr[], readLines: ReadLines, sameDefects?
   for (const h of replayed.flatMap(r => r.hidden)) if (harmed.has(h.key)) h.score = 'harm';
   return {
     prs: prs.length, decisions: prs.reduce((n, p) => n + p.decisions.length, 0), facts: prs.reduce((n, p) => n + p.facts.length, 0),
-    checked: !!sameDefects, readInPart: prs.filter(p => p.readInPart || gone.has(p)).map(p => p.number), rounds: replayed,
+    multiPlace: prs.reduce((n, p) => n + p.multiPlace, 0), checked: !!sameDefects, readInPart: prs.filter(p => p.readInPart || gone.has(p)).map(p => p.number), rounds: replayed,
   };
 }
 
@@ -292,6 +296,7 @@ export function renderReplay(report: ReplayReport, repo: string): string {
     '',
     '## Facts',
     '',
+    `- Facts left out for citing several places: ${report.multiPlace}`,
     `- Rounds that would carry facts: ${withFacts.length} of ${rounds.length}`,
     `- Finder facts: ${sum(withFacts.map(r => r.finderFacts.length))} in total, ${sum(finderTokens)} tokens in total, ${Math.max(0, ...finderTokens)} tokens at most in one round`,
     `- Judge facts: ${sum(rounds.map(r => r.judgeFacts.length))} in total, ${sum(rounds.map(r => tokensOf(r.judgeFacts)))} tokens in total`,

@@ -48,6 +48,8 @@ export interface Fact {
   /** The lines the sentence cites. The fact is void once any of them changed. */
   anchors: Anchor[];
   source?: string;
+  /** The person with write access whose reply Manki withdrew a finding on, for a fact from that withdrawal. */
+  by?: string;
 }
 
 /** A fact before its cited lines are read: the sentence, the `file:line` places it cites and the commit they cite. */
@@ -60,6 +62,8 @@ export interface FactSource {
    */
   commits: string[];
   source?: string;
+  /** The person with write access whose reply Manki withdrew a finding on, for a fact from that withdrawal. */
+  by?: string;
 }
 
 /** What a finding a decision hides turned out to be: `harm` a real defect, `benefit` noise, `unknown` neither for certain. */
@@ -174,7 +178,7 @@ export function factSources(
     const withdrawal = thread?.waiver === 'Withdrawn' && thread.withdrawal && writers.has(thread.withdrawal.repliedBy) ? thread.withdrawal : undefined;
     // An answer whose record names the head it read cites lines of that head. An older one may have read any later head.
     const heads = withdrawal && (withdrawal.head ? [withdrawal.head] : thread?.originalCommit && headsAfter(thread.originalCommit, commits, head));
-    const withdrawn = withdrawal && heads ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: heads }] : [];
+    const withdrawn = withdrawal && heads ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: heads, by: withdrawal.repliedBy }] : [];
     const keys = new Set(copies.map(stringifyFindingFingerprint));
     const answers = new Set<string>();
     const refuted = rounds.flatMap(round => round.findings.entries

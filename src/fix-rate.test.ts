@@ -80,7 +80,7 @@ function outcomes(counts: Partial<Record<(typeof OUTCOMES)[number], number>>): R
 }
 
 function summaryLine(): Record<string, unknown> {
-  return JSON.parse(jest.mocked(core.summary.addCodeBlock).mock.calls[0][0]);
+  return JSON.parse(jest.mocked(core.summary.addCodeBlock).mock.calls.at(-1)![0]);
 }
 
 describe('recordFixRate', () => {
@@ -158,6 +158,13 @@ describe('recordFixRate', () => {
     expect(fetchRecapState).toHaveBeenCalledWith(expect.anything(), TEST_BOT, 'owner', 'repo', 42, 'author', 'maintain');
 
     expect(memory.append).toHaveBeenCalledWith('metrics/fix-rate.jsonl', [JSON.stringify(expected)], 'Record fix rate of owner/repo#42');
+
+    // The memory the merge saves from what was read is listed in the line.
+    const writes = { written: [{ id: 3, kind: 'decision' as const }], merged: [], refused: [{ kind: 'fact' as const, reason: 'no_code' as const }] };
+    const remember = jest.fn().mockResolvedValue(writes);
+    await recordFixRate(github.octokit, TEST_BOT, 'owner', 'repo', PR, memory, remember);
+    expect(remember).toHaveBeenCalledWith(expect.objectContaining({ posted: expect.any(Array), partial: false }));
+    expect(summaryLine()).toEqual({ ...expected, memory: writes });
   });
 
   const addressed = (threadId: string, status: ThreadEvaluation['status'] = 'addressed'): ThreadEvaluation => ({ threadId, status, reason: 'r' });
@@ -325,10 +332,13 @@ describe('recordFixRate', () => {
     jest.mocked(fetchRecapState).mockResolvedValue({ priorRounds: [], previousFindings: [] });
     const memory = mockMemoryStore();
 
-    await recordFixRate(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR, memory);
+    const remember = jest.fn();
+
+    await recordFixRate(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR, memory, remember);
 
     expect(core.summary.write).not.toHaveBeenCalled();
     expect(memory.append).not.toHaveBeenCalled();
+    expect(remember).not.toHaveBeenCalled();
   });
 });
 

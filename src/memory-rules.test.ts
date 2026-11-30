@@ -112,7 +112,7 @@ describe('factSources', () => {
     ];
     // The withdrawal's lines may refer to the thread's commit, the commits after it and the last head.
     expect(factsOf(given, new Map([['T1', withdrawn]]), commits)).toEqual([
-      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commits: ['c1', 'c2', 'c3'], source: 'https://example.test/t1' },
+      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commits: ['c1', 'c2', 'c3'], source: 'https://example.test/t1', by: 'maintainer' },
       { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commits: ['c2'] },
       { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commits: ['c2'] },
     ]);
