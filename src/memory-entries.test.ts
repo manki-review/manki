@@ -238,6 +238,23 @@ describe('saveMemory', () => {
       expect(store.writeEntry).not.toHaveBeenCalled();
     });
 
+    it('merges a glob fact into one on the same pattern only when both cite the same lines or none', async () => {
+      const glob = { scope: 'glob' as const, pattern: 'src/**' };
+      const cited = { file: 'src/parse.ts', start_line: 3, end_line: 3 };
+      const cases: Array<[Partial<MemoryEntry>, object, string]> = [
+        [{ ...glob, file: null }, {}, 'merged'],
+        [{ ...glob, ...cited, hash: HASH_3 }, cited, 'merged'],
+        [{ ...glob, file: 'src/parse.ts', start_line: 2, end_line: 3, hash: hashCitedLines(FILE, 2, 3) }, cited, 'written'],
+        [{ ...glob, file: null }, cited, 'written'],
+      ];
+      for (const [existing, citing, outcome] of cases) {
+        const store = fakeStore([entry(4, existing)]);
+        const { ctx } = context(store, { text: 'The parser is fuzzed.', ...glob, ...citing, existing: [{ memory: 1, relation: 'same', keep: 'new' }] });
+
+        expect(await saveMemory(comment('The parser module is fuzzed.'), ctx)).toMatchObject({ outcome });
+      }
+    });
+
     it('merges a repo-wide fact into the same one, and caps repo-wide facts at 20 by retiring the ones unused the longest', async () => {
       const facts = Array.from({ length: 20 }, (_, i) => entry(i + 1, { scope: 'repo', file: null, last_hit: i === 0 ? '2026-11-01T00:00:00.000Z' : null }));
       const merging = fakeStore(facts.map(f => ({ ...f })));

@@ -236,20 +236,22 @@ async function inferredAnchor(reply: CheckReply, memory: NewMemory & { origin: {
 }
 
 /**
- * Whether the same memory `entry` may merge into `existing`. A merge keeps the existing entry's scope, so it needs the
- * same kind and the same scope on the same place: the same lines with the same hash, the same file or the same
- * pattern. So a merge never widens a scope, and decisions merge only on the same lines.
+ * Whether the same memory `entry` may merge into `existing`. A merge keeps the existing entry's scope and cited lines,
+ * so it needs the same kind and the same scope on the same place: the same lines with the same hash, the same file, or
+ * the same pattern citing the same lines or none. So a merge never widens a scope, and decisions merge only on the same
+ * lines.
  */
 function mayMerge(existing: MemoryEntry, entry: NewMemoryEntry): boolean {
   if (existing.kind !== entry.kind || existing.scope !== entry.scope) return false;
+  const sameLines = existing.file === entry.file && existing.start_line === entry.start_line && existing.end_line === entry.end_line && existing.hash === entry.hash;
   switch (entry.scope) {
     case 'lines':
-      return existing.file === entry.file && existing.start_line === entry.start_line && existing.end_line === entry.end_line && existing.hash === entry.hash;
+      return sameLines;
     case 'file':
       return existing.file === entry.file;
     case 'glob':
     case 'symbol':
-      return existing.pattern === entry.pattern;
+      return existing.pattern === entry.pattern && sameLines;
     case 'repo':
       return true;
   }
