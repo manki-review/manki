@@ -185,8 +185,11 @@ describe('recordFixRate', () => {
     twin?: boolean;
     /** The line a round after the one that raised it lists the finding on again. */
     relisted?: number;
-    /** Whether that round restates it under the title `G`. */
-    restated?: boolean;
+    /**
+     * How that round restates it under the title `G`: linked by `sameAs`, in its thread, ending the earlier listing as
+     * `restated`, or in a new thread `T2` that its own thread was raised to.
+     */
+    restated?: 'sameAs' | 'thread' | 'ended' | 'raised';
     failComments?: boolean;
     failIssues?: boolean;
   }
@@ -240,7 +243,10 @@ describe('recordFixRate', () => {
     ] }],
     ['unknown: an issue filed at a place two listed findings share', 'unknown', { entry: LISTED, twin: true, issues: [issue('Found by Manki in #42.')] }],
     ['deferred: an issue filed from the box of a listing before the finding moved', 'deferred', { entry: LISTED, relisted: 85, issues: [issue('Found by Manki in #42.')] }],
-    ['dismissed: a restatement under another title, dismissed in a PR comment, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: true, comments: [dismissedIn(2, 'src/a.ts:80:80:G')] }],
+    ['dismissed: a restatement under another title, dismissed in a PR comment, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: 'sameAs', comments: [dismissedIn(2, 'src/a.ts:80:80:G')] }],
+    ['dismissed: a restatement in the same thread counts once', 'dismissed', { thread: RESOLVED, relisted: 80, restated: 'thread' }],
+    ['dismissed: a restatement that ended the listing as restated, with no link, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: 'ended', comments: [dismissedIn(2, 'src/a.ts:80:80:G')] }],
+    ['unknown: a restatement in a new thread that the old thread was raised to counts once', 'unknown', { thread: { ...SETTLED, raised: true }, relisted: 80, restated: 'raised' }],
     ['unknown: a listed finding whose PR comments could not be read', 'unknown', { entry: LISTED, failComments: true }],
     ['unknown: a listed finding whose issues could not be read', 'unknown', { entry: LISTED, failIssues: true }],
     ['fixed: a later round found the listed finding fixed, though the PR comments and issues could not be read', 'fixed', { entry: LISTED, ended: 'fixed', failComments: true, failIssues: true }],
@@ -256,7 +262,12 @@ describe('recordFixRate', () => {
       priorRounds: [
         ...Array.from({ length: round - 1 }, (_, i) => makeRoundContext(i + 1)),
         makeRoundContext(round, { findings: { count: entries.length, severityCounts: {}, entries } }),
-        ...(relisted ? [makeRoundContext(round + 1, { findings: { count: 1, severityCounts: {}, entries: [{ ...entry, fingerprint: { ...entry.fingerprint, lineStart: relisted, lineEnd: relisted, ...(restated && { slug: 'G' }) }, ...(restated && { sameAs: KEY, raisedIn: round }) }] } })] : []),
+        ...(relisted ? [makeRoundContext(round + 1, { findings: { count: 1, severityCounts: {}, entries: [{
+          ...entry,
+          fingerprint: { ...entry.fingerprint, lineStart: relisted, lineEnd: relisted, ...(restated && { slug: 'G' }) },
+          ...(restated === 'sameAs' && { sameAs: KEY, raisedIn: round }),
+          ...(restated === 'raised' && { threadId: 'T2' }),
+        }], ...(restated === 'ended' && { carriedEnded: [{ key: KEY, reason: 'restated' as const }] }) } })] : []),
         ...later,
       ],
       previousFindings: found ? [thread('T', { file: 'src/a.ts', ...found })] : [],

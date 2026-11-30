@@ -105,7 +105,7 @@ export async function recordFixRate(
     return;
   }
 
-  const posted = postedFindings(priorRounds);
+  const posted = postedFindings(priorRounds, new Set(previousFindings.flatMap(f => f.raised && f.threadId ? [f.threadId] : [])));
   const diffs = new Map<string, ParsedDiff>();
   let partial = false;
   // Compared with the head, not the merge commit: after a squash merge the compare base would fall back to the fork point.
@@ -204,24 +204,41 @@ function tally<K extends object>(rows: Map<string, K & OutcomeCounts>, dims: K, 
 }
 
 /**
- * A finding raised again in a later round counts once, measured from the latest round that raised it. So does a
- * restatement under another title, which joins the finding its `sameAs` names.
+ * Returns each finding the rounds posted once, measured from the latest round that raised it. Every copy a round
+ * record links to an earlier one joins its group: the same file and slug, the key its `sameAs` names, or the same
+ * thread. A copy that a later round ended as `restated`, or whose thread is in `raised` because Manki moved its finding
+ * to another thread, continues in a copy the record does not link, so it is left out and that copy counts instead.
  */
-export function postedFindings(rounds: RoundContext[]): PostedFinding[] {
-  const byKey = new Map<string, PostedFinding>();
-  const groupOf = new Map<string, string>();
+export function postedFindings(rounds: RoundContext[], raised: ReadonlySet<string> = new Set()): PostedFinding[] {
+  const parent = new Map<string, string>();
+  const root = (node: string): string => {
+    const up = parent.get(node);
+    return up === undefined || up === node ? node : root(up);
+  };
+  const join = (a: string, b: string) => parent.set(root(b), root(a));
+  const fingerprintNode = (key: string) => `fingerprint ${key}`;
+  for (const entry of rounds.flatMap(r => r.findings.entries)) {
+    const node = fingerprintNode(stringifyFindingFingerprint(entry.fingerprint));
+    join(`slug ${entry.fingerprint.file}\n${entry.fingerprint.slug}`, node);
+    if (entry.sameAs) join(fingerprintNode(entry.sameAs), node);
+    if (entry.threadId) join(`thread ${entry.threadId}`, node);
+  }
+  const byGroup = new Map<string, PostedFinding>();
+  const moved = new Set<PostedFinding>();
   for (const round of rounds) {
     for (const entry of round.findings.entries) {
-      const own = `${entry.fingerprint.file}\n${entry.fingerprint.slug}`;
-      const key = groupOf.get(own) ?? (entry.sameAs ? groupOf.get(entry.sameAs) : undefined) ?? own;
-      groupOf.set(own, key).set(stringifyFindingFingerprint(entry.fingerprint), key);
-      const earlier = byKey.get(key);
+      const group = root(fingerprintNode(stringifyFindingFingerprint(entry.fingerprint)));
+      const earlier = byGroup.get(group);
       const threadId = entry.threadId ?? earlier?.entry.threadId;
       const copies = [...(earlier?.copies ?? []), entry.fingerprint];
-      byKey.set(key, { entry: threadId ? { ...entry, threadId } : entry, commitSha: round.meta.commitSha, round: round.meta.round, copies });
+      const p = { entry: threadId ? { ...entry, threadId } : entry, commitSha: round.meta.commitSha, round: round.meta.round, copies };
+      if (entry.threadId && raised.has(entry.threadId)) moved.add(p);
+      byGroup.set(group, p);
     }
   }
-  return [...byKey.values()];
+  const restated = (p: PostedFinding) => rounds.some(r => r.meta.round > p.round
+    && !!r.findings.carriedEnded?.some(e => e.reason === 'restated' && e.key === stringifyFindingFingerprint(p.entry.fingerprint)));
+  return [...byGroup.values()].filter(p => !restated(p) && !moved.has(p));
 }
 
 /** Whether the diff changed the finding's lines. Hunks include the unchanged lines around each change, which act as the line window. */
