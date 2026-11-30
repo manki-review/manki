@@ -7,7 +7,9 @@ import { authorClearRole, BotIdentity, fetchInterRoundDiff, fetchPRComments, isB
 import { filedFromReviews } from './issue-tick';
 import { compareVersions } from './lockfile';
 import { appendMemoryLine, MemoryStore } from './memory';
-import { fetchRecapState, isGuarded, judgeAddressedThreadIds, PreviousFinding } from './recap';
+import { outcomeOf } from './memory-rules';
+import type { BodyFate } from './memory-rules';
+import { fetchRecapState, judgeAddressedThreadIds, PreviousFinding, RecapState } from './recap';
 import { dismissedWarnings } from './review';
 import { AuthorClearRole, citesEvidence, Finding, FindingCalibration, FindingFingerprint, FindingFingerprintEntry, isSecurityFinding, migrateStoredSeverities, ParsedDiff, RoundContext } from './types';
 import { sanitizeTokens } from './utils';
@@ -74,16 +76,6 @@ export interface PostedFinding {
   copies: FindingFingerprint[];
 }
 
-/** What settled a finding listed in a review body, which has no thread. */
-interface BodyFate {
-  /** A later round's judge found it fixed. */
-  fixed: boolean;
-  /** Manki filed an issue for it from its box. Unset when Manki's issues could not be read, or one names a place another listed finding shares. */
-  filed?: boolean;
-  /** Someone with write access dismissed it, or a later round ended it as dismissed. Unset when the PR comments could not be read and no round ended it. */
-  dismissed?: boolean;
-}
-
 /**
  * Records the `OUTCOMES` of the posted findings of a merged pull request, per severity, specialist and category
  * (`counts`) and per severity, check status, tool evidence, category, effort, whether the finding had evidence and
@@ -99,48 +91,15 @@ export async function recordFixRate(
   pr: MergedPullRequest,
   memory?: MemoryStore,
 ): Promise<void> {
-  const { previousFindings, priorRounds } = await fetchRecapState(octokit, bot, owner, repo, pr.number, pr.authorLogin, pr.clearRole);
+  const { recap: { priorRounds }, posted, partial } = await postedOutcomes(octokit, bot, owner, repo, pr);
   if (priorRounds.length === 0) {
     core.info('No Manki review rounds on this pull request, no fix rate to record');
     return;
   }
 
-  const posted = postedFindings(priorRounds, new Set(previousFindings.flatMap(f => f.raised && f.threadId ? [f.threadId] : [])));
-  const diffs = new Map<string, ParsedDiff>();
-  let partial = false;
-  // Compared with the head, not the merge commit: after a squash merge the compare base would fall back to the fork point.
-  for (const sha of new Set(posted.map(p => p.commitSha))) {
-    try {
-      diffs.set(sha, parsePRDiff(await fetchInterRoundDiff(octokit, owner, repo, sha, pr.headSha)));
-    } catch (error) {
-      partial = true;
-      core.warning(`Failed to compare ${sha.slice(0, 7)} with ${pr.headSha.slice(0, 7)}, code changes since that round are not counted: ${error}`);
-    }
-  }
-
-  const addressed = judgeAddressedThreadIds(priorRounds, true);
-  const threads = new Map(previousFindings.filter(f => f.threadId).map(f => [f.threadId as string, f]));
-  const clearers = await resolversWhoMayClear(octokit, bot, owner, repo, previousFindings, pr.clearRole);
-  const listed = posted.filter(p => isListed(p.entry));
-  const readForListed = async <T>(what: string, read: () => Promise<T>): Promise<T | undefined> => {
-    if (listed.length === 0) return undefined;
-    try {
-      return await read();
-    } catch (error) {
-      partial = true;
-      core.warning(`Failed to read ${what} of the findings listed in a review body, so a finding they may settle is not counted: ${error}`);
-      return undefined;
-    }
-  };
-  const dismissed = await readForListed('the dismissals', async () => dismissedWarnings(bot, await fetchPRComments(octokit, owner, repo, pr.number)));
-  const filed = await readForListed('the filed issues', () => filedFromReviews(octokit, bot, owner, repo, pr.number));
   const counts = new Map<string, SpecialistKey & OutcomeCounts>();
   const calibration = new Map<string, CalibrationKey & OutcomeCounts>();
-  for (const p of posted) {
-    const { entry, commitSha } = p;
-    const changed = diffs.has(commitSha) ? touchesFinding(diffs.get(commitSha), entry.fingerprint) : undefined;
-    const body = isListed(entry) ? bodyFate(p, priorRounds, dismissed, filed, listed) : undefined;
-    const outcome = outcomeOf(entry, entry.threadId ? threads.get(entry.threadId) : undefined, body, changed, addressed, clearers);
+  for (const { entry, outcome } of posted) {
     const specialist = entry.reviewers?.[0] ?? entry.specialist ?? 'unknown';
     tally<SpecialistKey>(counts, { severity: entry.severity, specialist, category: entry.category ?? 'unknown' }, outcome);
     tally<CalibrationKey>(calibration, {
@@ -182,6 +141,65 @@ export async function recordFixRate(
   } catch (error) {
     core.warning(`Failed to append the fix rate to ${memory.name}: ${sanitizeTokens(String(error))}`);
   }
+}
+
+/** A posted finding of a merged pull request with its outcome, and whether its lines changed by the merge (unset when unknown). */
+export interface PostedOutcome extends PostedFinding {
+  outcome: Outcome;
+  changed?: boolean;
+}
+
+/**
+ * Reads the threads and round records of the merged pull request `pr` and returns the `OUTCOMES` of its posted findings.
+ * `partial` is set when the code since a round, or what settled a finding listed in a review body, could not be read.
+ */
+export async function postedOutcomes(
+  octokit: Octokit, bot: BotIdentity, owner: string, repo: string, pr: MergedPullRequest,
+): Promise<{ recap: RecapState; posted: PostedOutcome[]; partial: boolean }> {
+  const recap = await fetchRecapState(octokit, bot, owner, repo, pr.number, pr.authorLogin, pr.clearRole);
+  const { previousFindings, priorRounds } = recap;
+  if (priorRounds.length === 0) return { recap, posted: [], partial: false };
+
+  const posted = postedFindings(priorRounds, new Set(previousFindings.flatMap(f => f.raised && f.threadId ? [f.threadId] : [])));
+  const diffs = new Map<string, ParsedDiff>();
+  let partial = false;
+  // Compared with the head, not the merge commit: after a squash merge the compare base would fall back to the fork point.
+  for (const sha of new Set(posted.map(p => p.commitSha))) {
+    try {
+      diffs.set(sha, parsePRDiff(await fetchInterRoundDiff(octokit, owner, repo, sha, pr.headSha)));
+    } catch (error) {
+      partial = true;
+      core.warning(`Failed to compare ${sha.slice(0, 7)} with ${pr.headSha.slice(0, 7)}, code changes since that round are not counted: ${error}`);
+    }
+  }
+
+  const addressed = judgeAddressedThreadIds(priorRounds, true);
+  const threads = new Map(previousFindings.filter(f => f.threadId).map(f => [f.threadId as string, f]));
+  const clearers = await resolversWhoMayClear(octokit, bot, owner, repo, previousFindings, pr.clearRole);
+  const listed = posted.filter(p => isListed(p.entry));
+  const readForListed = async <T>(what: string, read: () => Promise<T>): Promise<T | undefined> => {
+    if (listed.length === 0) return undefined;
+    try {
+      return await read();
+    } catch (error) {
+      partial = true;
+      core.warning(`Failed to read ${what} of the findings listed in a review body, so a finding they may settle is not counted: ${error}`);
+      return undefined;
+    }
+  };
+  const dismissed = await readForListed('the dismissals', async () => dismissedWarnings(bot, await fetchPRComments(octokit, owner, repo, pr.number)));
+  const filed = await readForListed('the filed issues', () => filedFromReviews(octokit, bot, owner, repo, pr.number));
+  return {
+    recap,
+    posted: posted.map(p => {
+      const { entry, commitSha } = p;
+      const changed = diffs.has(commitSha) ? touchesFinding(diffs.get(commitSha), entry.fingerprint) : undefined;
+      const body = isListed(entry) ? bodyFate(p, priorRounds, dismissed, filed, listed) : undefined;
+      const outcome = outcomeOf(entry, entry.threadId ? threads.get(entry.threadId) : undefined, body, changed, addressed, clearers);
+      return { ...p, outcome, ...(changed !== undefined && { changed }) };
+    }),
+    partial,
+  };
 }
 
 /** Returns the lowest Manki version of `rounds`, or nothing when one of them has no version. */
@@ -275,43 +293,6 @@ function bodyFate(
     ...(filedHere?.every(place => listed.filter(q => at(q, place)).length === 1) && { filed: filedHere.length > 0 }),
     ...((end === 'dismissed' || commented !== undefined) && { dismissed: end === 'dismissed' || !!commented }),
   };
-}
-
-/**
- * Returns the outcome of the posted finding `entry`, the first that holds. `fixed`: the latest round that judged its
- * thread found it `addressed`, Manki accepted a `Fixed` answer in the thread, or a later round found the listed finding
- * fixed. `deferred`: Manki filed an issue for it or accepted a deferral. `dismissed`: Manki withdrew it or recorded a
- * dismiss, or a person resolved its thread without a fix (`resolvedWithoutFix`). `changed`: its lines changed.
- * `unanswered`: its lines did not change, and it has an open thread without a reply, or it was listed in a review body
- * that `body` read. `unknown`: anything else, such as a reply Manki did not settle, a resolve that is not certain to be
- * without a fix, an issue filed at a place another listed finding shares, or a listed finding whose PR comments or
- * Manki's issues could not be read. `changed` is unset when the code since its
- * round could not be compared.
- */
-function outcomeOf(
-  entry: FindingFingerprintEntry, thread: PreviousFinding | undefined, body: BodyFate | undefined, changed: boolean | undefined,
-  addressed: ReadonlySet<string>, clearers: ReadonlySet<string>,
-): Outcome {
-  if ((entry.threadId && addressed.has(entry.threadId)) || thread?.fixConfirmed || body?.fixed) return 'fixed';
-  if (thread?.filedIssue || thread?.waiver === 'Agreed' || body?.filed) return 'deferred';
-  if (body && body.filed === undefined) return 'unknown';
-  const waived = thread?.waiver === 'Withdrawn' || thread?.waiver === 'dismiss' || body?.dismissed;
-  if (waived || (thread && changed === false && resolvedWithoutFix(entry, thread, clearers))) return 'dismissed';
-  if (body && body.dismissed === undefined) return 'unknown';
-  if (changed) return 'changed';
-  const open = thread?.status === 'open' && !thread.resolvedByLogin && !thread.issueBoxTicked && !thread.commentsIncomplete;
-  return changed === false && (body || open) ? 'unanswered' : 'unknown';
-}
-
-/**
- * Whether a person resolved the thread of an unchanged finding without a fix, by the rules memory reads such a resolve
- * with: a person in `clearers` resolved it, the finding is no blocker, security finding or tool alert, no issue was filed
- * or asked for with its box, and nobody replied, so no reply can claim a fix.
- */
-function resolvedWithoutFix(entry: FindingFingerprintEntry, thread: PreviousFinding, clearers: ReadonlySet<string>): boolean {
-  return !!thread.resolvedByLogin && clearers.has(thread.resolvedByLogin)
-    && entry.severity !== 'blocker' && !isGuarded(thread) && !isSecurityFinding(entry.tags, entry.reviewers) && !entry.toolSource
-    && !thread.filedIssue && !thread.issueBoxTicked && !thread.authorReplyLogin && !thread.commentsIncomplete;
 }
 
 /**

@@ -32,7 +32,11 @@ const MAX_PATTERN_LENGTH = 200;
  * whitespace removed, so a reformat keeps it and an edit changes it. Null when the cited lines are not in `content`.
  */
 export function hashCitedLines(content: string, start: number, end: number): string | null {
-  const lines = content.replace(/\r?\n$/, '').split(/\r?\n/);
+  return hashFileLines(content.replace(/\r?\n$/, '').split(/\r?\n/), start, end);
+}
+
+/** Returns `hashCitedLines` of a file already split into `lines`, so a caller hashing many places splits it once. */
+export function hashFileLines(lines: readonly string[], start: number, end: number): string | null {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start || end > lines.length) return null;
   const covered = lines.slice(Math.max(0, start - 1 - HASH_CONTEXT_LINES), end + HASH_CONTEXT_LINES).join('').replace(/\s+/g, '');
   return createHash('sha256').update(covered).digest('hex');
@@ -108,13 +112,21 @@ interface CheckReply {
 /** Why `memory` may never be saved, whoever checks it, or nothing. */
 function refusalOf(memory: NewMemory): MemoryRefusal | undefined {
   const { finding } = memory;
-  if (finding?.toolSource) return 'tool_alert';
-  if (finding && (finding.securityAlert || isSecurityFinding(finding.tags, finding.reviewers))) return 'security';
-  if (finding?.severity === 'blocker') return 'blocker';
+  const refused = finding && findingRefusal(finding);
+  if (refused) return refused;
   if (memory.kind === 'decision' && finding?.severity !== 'warning' && finding?.severity !== 'note') return 'no_finding';
   // A decision covers one finding on specific lines.
   if (memory.kind === 'decision' && memory.origin.from !== 'lines') return 'scope';
   return undefined;
+}
+
+/** Why no memory may come from `finding`: it is a tool alert, a security finding or a blocker. */
+export function findingRefusal(
+  finding: { severity: string; tags?: string[]; reviewers?: ReadonlyArray<string | undefined>; toolSource?: string; securityAlert?: boolean },
+): Extract<MemoryRefusal, 'tool_alert' | 'security' | 'blocker'> | undefined {
+  if (finding.toolSource) return 'tool_alert';
+  if (finding.securityAlert || isSecurityFinding(finding.tags, finding.reviewers)) return 'security';
+  return finding.severity === 'blocker' ? 'blocker' : undefined;
 }
 
 /** Returns lines `start` to `end` of `file` with their hash, or null when they are not in the repository. */

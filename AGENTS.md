@@ -67,6 +67,7 @@ At run time, `runReview` in `src/review.ts` calls dedup before the judge:
 - `src/sweep.ts`: with `review.sweep`, one search of the diff per kept finding the setting names (`startsSweep`) for other instances of its defect class (`runSweeps`).
 - `src/memory.ts`: the memory store (`openMemoryStore`), through the token service or a repo's own `memory.repo`. `src/memory-entries.ts`: the hash of an entry's cited lines (`hashCitedLines`) and the write-time check of a new entry (`saveMemory`).
 - `src/recap.ts`: prior-round state from review threads, and dedup (static and LLM) against earlier findings.
+- `src/memory-rules.ts`: the rules review memory writes and uses its entries by: the outcome of a posted finding at the merge (`outcomeOf`, which the fix rate also counts), which outcome makes a decision (`decisionOf`) or a fact (`factSources`), the lines an entry cites (`anchorOf`, `locate`), which finding a decision may hide (`hideable`) and the caps on facts. `scripts/memory-replay.ts` replays them on stored round records.
 - `src/github.ts`: GitHub API helpers (diffs, progress comments, posting reviews).
 - `src/interaction.ts`: comment commands and replies in review threads.
 - `src/reply-check.ts`: the code checks on a thread reply's structured answer (`checkReply`): its outcome's proof, the statements it lists, and a fix it places in another pull request (`checkFixedElsewhere`).
