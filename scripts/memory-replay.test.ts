@@ -37,7 +37,7 @@ const onGoneFile = entry('Unused constant', 'src/c.ts', 1, 1, { threadId: 'T2' }
 const FIRST: MergedRecords = {
   number: 1, mergedAt: '2025-01-15T00:00:00Z', mergedSha: 'm1', headSha: 'c1',
   rounds: [round(1, 1, 'c1', '2025-01-10T00:00:00Z', [dismissed, refuted, onGoneFile], ['src/a.ts', 'src/b.ts'])],
-  posted: [dismissed, refuted, onGoneFile].map((e): PostedOutcome => ({ entry: e, commitSha: 'c1', outcome: e === refuted ? 'unanswered' : 'dismissed', changed: false })),
+  posted: [dismissed, refuted, onGoneFile].map((e): PostedOutcome => ({ entry: e, commitSha: 'c1', round: 1, copies: [e.fingerprint], outcome: e === refuted ? 'unanswered' : 'dismissed', changed: false })),
   threads: [thread('T1', { resolvedByLogin: 'maintainer', description: 'The input is used unchecked.' }), thread('T2', { file: 'src/c.ts', resolvedByLogin: 'maintainer' })],
   writers: new Set(),
 };
@@ -51,7 +51,7 @@ const SECOND: MergedRecords = {
     round(1, 2, 'p2c1', '2025-02-01T00:00:00Z', [again, blocker, elsewhere], ['src/b.ts']),
     round(2, 2, 'p2c2', '2025-02-02T00:00:00Z', [again], ['src/b.ts']),
   ],
-  posted: [{ entry: again, commitSha: 'p2c2', outcome: 'fixed', changed: true }],
+  posted: [{ entry: again, commitSha: 'p2c2', round: 2, copies: [again.fingerprint], outcome: 'fixed', changed: true }],
   threads: [],
   writers: new Set(),
 };

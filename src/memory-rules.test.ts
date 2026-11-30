@@ -11,9 +11,10 @@ const FILE = ['function parse(input) {', '  if (!input) return null;', '  return
 const entry = (overrides: Partial<FindingFingerprintEntry> = {}): FindingFingerprintEntry => ({
   ...makeFindingFingerprintEntry({ title: 'Input is not checked', file: 'src/parse.ts', lineStart: 2, lineEnd: 3, threadId: 'T1' }), ...overrides,
 });
-const posted = (overrides: Partial<PostedOutcome> = {}, entryOverrides: Partial<FindingFingerprintEntry> = {}): PostedOutcome => ({
-  entry: entry(entryOverrides), commitSha: 'c1', outcome: 'dismissed', changed: false, ...overrides,
-});
+const posted = (overrides: Partial<PostedOutcome> = {}, entryOverrides: Partial<FindingFingerprintEntry> = {}): PostedOutcome => {
+  const e = entry(entryOverrides);
+  return { entry: e, commitSha: 'c1', round: 1, copies: [e.fingerprint], outcome: 'dismissed', changed: false, ...overrides };
+};
 const thread = (overrides: Partial<PreviousFinding> = {}): PreviousFinding => ({
   title: 'Input is not checked', file: 'src/parse.ts', line: 2, severity: 'warning', status: 'resolved', threadId: 'T1', threadUrl: 'https://example.test/t1', ...overrides,
 });

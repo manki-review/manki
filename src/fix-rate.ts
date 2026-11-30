@@ -7,7 +7,9 @@ import { authorClearRole, BotIdentity, fetchInterRoundDiff, fetchPRComments, isB
 import { filedFromReviews } from './issue-tick';
 import { compareVersions } from './lockfile';
 import { appendMemoryLine, MemoryStore } from './memory';
-import { fetchRecapState, isGuarded, judgeAddressedThreadIds, PreviousFinding, RecapState } from './recap';
+import { outcomeOf } from './memory-rules';
+import type { BodyFate } from './memory-rules';
+import { fetchRecapState, judgeAddressedThreadIds, PreviousFinding, RecapState } from './recap';
 import { dismissedWarnings } from './review';
 import { AuthorClearRole, citesEvidence, Finding, FindingCalibration, FindingFingerprint, FindingFingerprintEntry, isSecurityFinding, migrateStoredSeverities, ParsedDiff, RoundContext } from './types';
 import { sanitizeTokens } from './utils';
@@ -72,16 +74,6 @@ export interface PostedFinding {
   round: number;
   /** The fingerprints of every round's copy of it. */
   copies: FindingFingerprint[];
-}
-
-/** What settled a finding listed in a review body, which has no thread. */
-interface BodyFate {
-  /** A later round's judge found it fixed. */
-  fixed: boolean;
-  /** Manki filed an issue for it from its box. Unset when Manki's issues could not be read, or one names a place another listed finding shares. */
-  filed?: boolean;
-  /** Someone with write access dismissed it, or a later round ended it as dismissed. Unset when the PR comments could not be read and no round ended it. */
-  dismissed?: boolean;
 }
 
 /**
@@ -301,43 +293,6 @@ function bodyFate(
     ...(filedHere?.every(place => listed.filter(q => at(q, place)).length === 1) && { filed: filedHere.length > 0 }),
     ...((end === 'dismissed' || commented !== undefined) && { dismissed: end === 'dismissed' || !!commented }),
   };
-}
-
-/**
- * Returns the outcome of the posted finding `entry`, the first that holds. `fixed`: the latest round that judged its
- * thread found it `addressed`, Manki accepted a `Fixed` answer in the thread, or a later round found the listed finding
- * fixed. `deferred`: Manki filed an issue for it or accepted a deferral. `dismissed`: Manki withdrew it or recorded a
- * dismiss, or a person resolved its thread without a fix (`resolvedWithoutFix`). `changed`: its lines changed.
- * `unanswered`: its lines did not change, and it has an open thread without a reply, or it was listed in a review body
- * that `body` read. `unknown`: anything else, such as a reply Manki did not settle, a resolve that is not certain to be
- * without a fix, an issue filed at a place another listed finding shares, or a listed finding whose PR comments or
- * Manki's issues could not be read. `changed` is unset when the code since its
- * round could not be compared.
- */
-function outcomeOf(
-  entry: FindingFingerprintEntry, thread: PreviousFinding | undefined, body: BodyFate | undefined, changed: boolean | undefined,
-  addressed: ReadonlySet<string>, clearers: ReadonlySet<string>,
-): Outcome {
-  if ((entry.threadId && addressed.has(entry.threadId)) || thread?.fixConfirmed || body?.fixed) return 'fixed';
-  if (thread?.filedIssue || thread?.waiver === 'Agreed' || body?.filed) return 'deferred';
-  if (body && body.filed === undefined) return 'unknown';
-  const waived = thread?.waiver === 'Withdrawn' || thread?.waiver === 'dismiss' || body?.dismissed;
-  if (waived || (thread && changed === false && resolvedWithoutFix(entry, thread, clearers))) return 'dismissed';
-  if (body && body.dismissed === undefined) return 'unknown';
-  if (changed) return 'changed';
-  const open = thread?.status === 'open' && !thread.resolvedByLogin && !thread.issueBoxTicked && !thread.commentsIncomplete;
-  return changed === false && (body || open) ? 'unanswered' : 'unknown';
-}
-
-/**
- * Whether a person resolved the thread of an unchanged finding without a fix, by the rules memory reads such a resolve
- * with: a person in `clearers` resolved it, the finding is no blocker, security finding or tool alert, no issue was filed
- * or asked for with its box, and nobody replied, so no reply can claim a fix.
- */
-function resolvedWithoutFix(entry: FindingFingerprintEntry, thread: PreviousFinding, clearers: ReadonlySet<string>): boolean {
-  return !!thread.resolvedByLogin && clearers.has(thread.resolvedByLogin)
-    && entry.severity !== 'blocker' && !isGuarded(thread) && !isSecurityFinding(entry.tags, entry.reviewers) && !entry.toolSource
-    && !thread.filedIssue && !thread.issueBoxTicked && !thread.authorReplyLogin && !thread.commentsIncomplete;
 }
 
 /**
