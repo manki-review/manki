@@ -70,6 +70,8 @@ export interface PostedFinding {
   commitSha: string;
   /** The round that raised it last. */
   round: number;
+  /** The fingerprints of every round's copy of it. */
+  copies: FindingFingerprint[];
 }
 
 /** What settled a finding listed in a review body, which has no thread. */
@@ -201,14 +203,22 @@ function tally<K extends object>(rows: Map<string, K & OutcomeCounts>, dims: K, 
   rows.set(key, row);
 }
 
-/** A finding raised again in a later round counts once, measured from the latest round that raised it. */
+/**
+ * A finding raised again in a later round counts once, measured from the latest round that raised it. So does a
+ * restatement under another title, which joins the finding its `sameAs` names.
+ */
 export function postedFindings(rounds: RoundContext[]): PostedFinding[] {
   const byKey = new Map<string, PostedFinding>();
+  const groupOf = new Map<string, string>();
   for (const round of rounds) {
     for (const entry of round.findings.entries) {
-      const key = `${entry.fingerprint.file}\n${entry.fingerprint.slug}`;
-      const threadId = entry.threadId ?? byKey.get(key)?.entry.threadId;
-      byKey.set(key, { entry: threadId ? { ...entry, threadId } : entry, commitSha: round.meta.commitSha, round: round.meta.round });
+      const own = `${entry.fingerprint.file}\n${entry.fingerprint.slug}`;
+      const key = groupOf.get(own) ?? (entry.sameAs ? groupOf.get(entry.sameAs) : undefined) ?? own;
+      groupOf.set(own, key).set(stringifyFindingFingerprint(entry.fingerprint), key);
+      const earlier = byKey.get(key);
+      const threadId = entry.threadId ?? earlier?.entry.threadId;
+      const copies = [...(earlier?.copies ?? []), entry.fingerprint];
+      byKey.set(key, { entry: threadId ? { ...entry, threadId } : entry, commitSha: round.meta.commitSha, round: round.meta.round, copies });
     }
   }
   return [...byKey.values()];
@@ -229,9 +239,9 @@ function isListed(entry: FindingFingerprintEntry): boolean {
 
 /**
  * Returns what settled the finding `p` listed in a review body. A later round that ended it as `fixed` or `dismissed`
- * counts, and so does a dismiss Manki recorded against the round that first listed it or a later one, as
- * `carryBodyWarnings` reads it. An issue filed from a review body counts when it names the finding's file and a line
- * any round listed it on. When another listed finding sits there too, the issue may be for either, so `filed` is unset.
+ * counts, and so does a dismiss Manki recorded for any of its copies against the round that first listed it or a later
+ * one, as `carryBodyWarnings` reads it. An issue filed from a review body counts when it names the finding's file and a
+ * line any copy was listed on. When another listed finding sits there too, the issue may be for either, so `filed` is unset.
  */
 function bodyFate(
   p: PostedFinding, rounds: RoundContext[], dismissed: ReadonlyMap<string, number> | undefined, filed: ReadonlyArray<{ file: string; line: number }> | undefined,
@@ -240,10 +250,9 @@ function bodyFate(
   const key = stringifyFindingFingerprint(p.entry.fingerprint);
   const end = rounds.filter(r => r.meta.round > p.round).flatMap(r => r.findings.carriedEnded ?? []).find(e => e.key === key)?.reason;
   // The box id names the line of the round whose box was ticked, which a later listing can have moved.
-  const listings = (q: PostedFinding) => rounds.flatMap(r => r.findings.entries).map(e => e.fingerprint).filter(fp => fp.file === q.entry.fingerprint.file && fp.slug === q.entry.fingerprint.slug);
-  const at = (q: PostedFinding, place: { file: string; line: number }) => listings(q).some(fp => place.file === fp.file && place.line >= fp.lineStart && place.line <= fp.lineEnd);
+  const at = (q: PostedFinding, place: { file: string; line: number }) => q.copies.some(fp => place.file === fp.file && place.line >= fp.lineStart && place.line <= fp.lineEnd);
   const filedHere = filed?.filter(place => at(p, place));
-  const commented = dismissed && (dismissed.get(key) ?? 0) >= (p.entry.raisedIn ?? p.round);
+  const commented = dismissed && Math.max(0, ...p.copies.map(fp => dismissed.get(stringifyFindingFingerprint(fp)) ?? 0)) >= (p.entry.raisedIn ?? p.round);
   return {
     fixed: end === 'fixed',
     ...(filedHere?.every(place => listed.filter(q => at(q, place)).length === 1) && { filed: filedHere.length > 0 }),

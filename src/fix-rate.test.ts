@@ -166,7 +166,7 @@ describe('recordFixRate', () => {
   const LISTED = { threadId: undefined, posted: 'body' } as const;
   // The key and the issue box id of the finding at `src/a.ts:80`.
   const KEY = 'src/a.ts:80:80:F';
-  const dismissedIn = (round: number) => `Dismissed on this PR.\n\n<!-- manki -->\n${dismissedWarningMarker(round, KEY)}`;
+  const dismissedIn = (round: number, key = KEY) => `Dismissed on this PR.\n\n<!-- manki -->\n${dismissedWarningMarker(round, key)}`;
   const issue = (found: string, id = 'src/a.ts:80:abc123def456') => `The finding.\n\n${found} Requested by @maintainer. See the [review](https://github.com/o/r/pull/42#r).\n\n${filedIssueMarker(id)}`;
 
   interface Case {
@@ -185,6 +185,8 @@ describe('recordFixRate', () => {
     twin?: boolean;
     /** The line a round after the one that raised it lists the finding on again. */
     relisted?: number;
+    /** Whether that round restates it under the title `G`. */
+    restated?: boolean;
     failComments?: boolean;
     failIssues?: boolean;
   }
@@ -238,11 +240,12 @@ describe('recordFixRate', () => {
     ] }],
     ['unknown: an issue filed at a place two listed findings share', 'unknown', { entry: LISTED, twin: true, issues: [issue('Found by Manki in #42.')] }],
     ['deferred: an issue filed from the box of a listing before the finding moved', 'deferred', { entry: LISTED, relisted: 85, issues: [issue('Found by Manki in #42.')] }],
+    ['dismissed: a restatement under another title, dismissed in a PR comment, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: true, comments: [dismissedIn(2, 'src/a.ts:80:80:G')] }],
     ['unknown: a listed finding whose PR comments could not be read', 'unknown', { entry: LISTED, failComments: true }],
     ['unknown: a listed finding whose issues could not be read', 'unknown', { entry: LISTED, failIssues: true }],
     ['fixed: a later round found the listed finding fixed, though the PR comments and issues could not be read', 'fixed', { entry: LISTED, ended: 'fixed', failComments: true, failIssues: true }],
     ['dismissed: a later round ended the listed finding as dismissed, though the PR comments could not be read', 'dismissed', { entry: LISTED, ended: 'dismissed', failComments: true }],
-  ])('counts %s', async (_case, expected, { entry: { lineStart = 80, ...fields } = {}, thread: found, evaluations = [], ended, round = 1, comments, issues, twin, relisted, failComments, failIssues }) => {
+  ])('counts %s', async (_case, expected, { entry: { lineStart = 80, ...fields } = {}, thread: found, evaluations = [], ended, round = 1, comments, issues, twin, relisted, restated, failComments, failIssues }) => {
     const entry = { ...makeFindingFingerprintEntry({ title: 'F', file: 'src/a.ts', lineStart, severity: 'warning', specialist: 'S', threadId: 'T', posted: 'thread', ...fields }), ...fields };
     const entries = [entry, ...(twin ? [{ ...entry, fingerprint: { ...entry.fingerprint, slug: 'G' } }] : [])];
     const later = Array.from({ length: Math.max(evaluations.length, ended ? 1 : 0) }, (_, i) => makeRoundContext(round + i + 1, {
@@ -253,7 +256,7 @@ describe('recordFixRate', () => {
       priorRounds: [
         ...Array.from({ length: round - 1 }, (_, i) => makeRoundContext(i + 1)),
         makeRoundContext(round, { findings: { count: entries.length, severityCounts: {}, entries } }),
-        ...(relisted ? [makeRoundContext(round + 1, { findings: { count: 1, severityCounts: {}, entries: [{ ...entry, fingerprint: { ...entry.fingerprint, lineStart: relisted, lineEnd: relisted } }] } })] : []),
+        ...(relisted ? [makeRoundContext(round + 1, { findings: { count: 1, severityCounts: {}, entries: [{ ...entry, fingerprint: { ...entry.fingerprint, lineStart: relisted, lineEnd: relisted, ...(restated && { slug: 'G' }) }, ...(restated && { sameAs: KEY, raisedIn: round }) }] } })] : []),
         ...later,
       ],
       previousFindings: found ? [thread('T', { file: 'src/a.ts', ...found })] : [],
