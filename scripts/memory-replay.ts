@@ -20,7 +20,7 @@ import { postedOutcomes } from '../src/fix-rate';
 import type { PostedOutcome } from '../src/fix-rate';
 import { BOT_LOGIN, fetchFileLines, hasWriteAccess } from '../src/github';
 import { anchorOf, decisionOf, factSources, factTokens, finderFacts, hideable, judgeFacts, locate, scoreHidden, touchesLines } from '../src/memory-rules';
-import type { Anchor, Decision, Fact, HideScore } from '../src/memory-rules';
+import type { Anchor, Decision, Fact, HideScore, PrCommit } from '../src/memory-rules';
 import { readProviderInputsFromEnv } from '../src/providers';
 import { askSameDefects } from '../src/recap';
 import type { PreviousFinding } from '../src/recap';
@@ -59,7 +59,7 @@ export interface MergedRecords {
   readInPart?: true;
   rounds: RoundContext[];
   /** The PR's commits. Unset when GitHub may have listed only some of them, or a force push dropped some. */
-  commits?: string[];
+  commits?: PrCommit[];
   posted: PostedOutcome[];
   threads: PreviousFinding[];
   writers: ReadonlySet<string>;
@@ -429,11 +429,11 @@ function parseArgs(args: string[]): Args | undefined {
 }
 
 /** Returns the commits of pull request `number`, or nothing when GitHub may list only some of them or a force push dropped some. */
-async function commitsOf(octokit: Octokit, owner: string, repo: string, number: number): Promise<string[] | undefined> {
+async function commitsOf(octokit: Octokit, owner: string, repo: string, number: number): Promise<PrCommit[] | undefined> {
   const listed = await octokit.paginate(octokit.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
   const events = await octokit.paginate(octokit.rest.issues.listEventsForTimeline, { owner, repo, issue_number: number, per_page: 100 });
   const forcePushed = events.some(e => 'event' in e && e.event === 'head_ref_force_pushed');
-  return listed.length < MAX_PR_COMMITS && !forcePushed ? listed.map(c => c.sha) : undefined;
+  return listed.length < MAX_PR_COMMITS && !forcePushed ? listed.map(c => ({ sha: c.sha, parents: c.parents.map(p => p.sha) })) : undefined;
 }
 
 async function main(argv: string[]): Promise<number> {

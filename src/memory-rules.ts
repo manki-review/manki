@@ -160,19 +160,20 @@ export function decisionOf(
 /**
  * Returns the facts the posted findings of a merged pull request give: the text and the cited lines of Manki's
  * `withdrawal` of a finding on a reply by someone in `writers`, and the reason and the proof of each refuter's answer
- * that settled any round's copy of a finding, at that round's commit. A withdrawal's lines may refer to any of the PR's
- * `commits` or its last `head`, and it gives no fact when `commits` is unknown. A refuter's answer only counts with
+ * that settled any round's copy of a finding, at that round's commit. A withdrawal's lines may refer to any commit
+ * `headsAfter` gives, and it gives no fact when that is unknown. A refuter's answer only counts with
  * the lines it cites, and once per finding. A finding or copy no memory may come from, as `findingRefusal` says, gives none.
  */
 export function factSources(
   posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>,
-  rounds: readonly RoundContext[], commits: readonly string[] | undefined, head: string,
+  rounds: readonly RoundContext[], commits: readonly PrCommit[] | undefined, head: string,
 ): FactSource[] {
   const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
   return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, copies }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
     const withdrawal = thread?.waiver === 'Withdrawn' && thread.withdrawal && writers.has(thread.withdrawal.repliedBy) ? thread.withdrawal : undefined;
-    const withdrawn = withdrawal && commits ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: [...new Set([...commits, head])] }] : [];
+    const heads = withdrawal && thread?.originalCommit && headsAfter(thread.originalCommit, commits, head);
+    const withdrawn = withdrawal && heads ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: heads }] : [];
     const keys = new Set(copies.map(stringifyFindingFingerprint));
     const answers = new Set<string>();
     const refuted = rounds.flatMap(round => round.findings.entries
@@ -188,6 +189,31 @@ export function factSources(
       ...fact, sentence: shortSentence(fact.sentence), ...(thread?.threadUrl && { source: thread.threadUrl }),
     }));
   });
+}
+
+/** A commit of a pull request with its parents, as GitHub lists them. */
+export interface PrCommit {
+  sha: string;
+  parents: string[];
+}
+
+/**
+ * Returns the commits Manki may have read to answer in a thread posted on `posted`: that commit, each of the PR's
+ * `commits` that descends from it, and the PR's last `head`. Without a force push, every later head descends from
+ * `posted`. Nothing when `commits` is unknown or does not hold `posted`.
+ */
+export function headsAfter(posted: string, commits: readonly PrCommit[] | undefined, head: string): string[] | undefined {
+  if (!commits?.some(c => c.sha === posted)) return undefined;
+  const heads = new Set([posted]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const c of commits) {
+      if (heads.has(c.sha) || !c.parents.some(p => heads.has(p))) continue;
+      heads.add(c.sha);
+      grew = true;
+    }
+  }
+  return [...heads.add(head)];
 }
 
 /** Returns the first paragraph of `text` on one line, cut to `FACT_CHARS`. */

@@ -1,6 +1,6 @@
 import type { PostedOutcome } from './fix-rate';
-import { anchorOf, decisionOf, factSources, factTokens, finderFacts, hideable, judgeFacts, locate, scoreHidden, touchesLines } from './memory-rules';
-import type { Fact } from './memory-rules';
+import { anchorOf, decisionOf, factSources, factTokens, finderFacts, headsAfter, hideable, judgeFacts, locate, scoreHidden, touchesLines } from './memory-rules';
+import type { Fact, PrCommit } from './memory-rules';
 import type { PreviousFinding } from './recap';
 import { makeFindingFingerprintEntry, makeRoundContext } from './test-utils';
 import { SECURITY_TAG, UNBUILT_TAG, UNPROVEN_TAG } from './types';
@@ -91,13 +91,14 @@ describe('factSources', () => {
   const writers = new Set(['maintainer']);
   // A later answer that settled nothing replaced the thread's `answer`, and the fact keeps the Withdrawn one's text.
   const withdrawn = withdrawnOn('maintainer', { answer: 'Kept. A later answer.' });
-  const commits = ['c2', 'c0', 'c1'];
+  // `c0` comes before the thread's `c1`, and `c2` after it, listed out of order.
+  const commits: PrCommit[] = [{ sha: 'c2', parents: ['c1'] }, { sha: 'c0', parents: ['base'] }, { sha: 'c1', parents: ['c0'] }];
   /** The round of `n` on `commitSha` that recorded `entries`. */
   const round = (n: number, commitSha: string, entries: FindingFingerprintEntry[]): RoundContext => makeRoundContext(n, {
     meta: { prNumber: 1, commitSha, round: n, timestamp: `2025-01-0${n}T00:00:00Z`, mankiVersion: '7.10.0' }, findings: { count: entries.length, severityCounts: {}, entries },
   });
   /** The facts of `given`, each posted finding recorded once by a round of its own on its commit. */
-  const factsOf = (given: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, listed: string[] | undefined) =>
+  const factsOf = (given: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, listed: PrCommit[] | undefined) =>
     factSources(given, threads, writers, given.map(p => round(p.round, p.commitSha, [p.entry])), listed, 'c3');
   const other = (line: number, overrides: Partial<FindingFingerprintEntry>, commitSha = 'c1') =>
     posted({ commitSha }, { threadId: undefined, fingerprint: { ...entry().fingerprint, lineStart: line, lineEnd: line }, ...overrides });
@@ -109,9 +110,9 @@ describe('factSources', () => {
       other(6, { refutation: refutation({ outcome: 'unsettled' }) }),
       other(7, { refutation: refutation({ proof: [] }) }),
     ];
-    // Every commit of the PR's list counts for the withdrawal, in any order, with the last head.
+    // The withdrawal's lines may refer to the thread's commit, the commits after it and the last head.
     expect(factsOf(given, new Map([['T1', withdrawn]]), commits)).toEqual([
-      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commits: ['c2', 'c0', 'c1', 'c3'], source: 'https://example.test/t1' },
+      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commits: ['c1', 'c2', 'c3'], source: 'https://example.test/t1' },
       { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commits: ['c2'] },
       { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commits: ['c2'] },
     ]);
@@ -133,17 +134,35 @@ describe('factSources', () => {
     expect(long.sentence).toHaveLength(300);
   });
 
-  it.each<[string, Partial<FindingFingerprintEntry>, Partial<PreviousFinding>, string[] | undefined, number]>([
+  it.each<[string, Partial<FindingFingerprintEntry>, Partial<PreviousFinding>, PrCommit[] | undefined, number]>([
     ['a warning', {}, {}, commits, 2],
     ['a blocker', { severity: 'blocker' }, {}, commits, 0],
     ['a security finding', { tags: [SECURITY_TAG] }, {}, commits, 0],
     ['a tool alert', { toolSource: 'eslint' }, {}, commits, 0],
     ['a PR whose commit list may be incomplete', {}, {}, undefined, 1],
+    ['a thread on a commit the PR does not list', {}, { originalCommit: 'gone' }, commits, 1],
+    ['a thread whose commit is unknown', {}, { originalCommit: undefined }, commits, 1],
     ['an answer its record ties to no reply', {}, { withdrawal: undefined }, commits, 1],
     ['an answer to a contributor, then a comment by a writer', {}, withdrawnOn('visitor', { authorReplyLogin: 'maintainer' }), commits, 1],
   ])('takes facts from %s only as the store would', (_, entryOverrides, threadOverrides, listed, count) => {
     const given = posted({}, { refutation: refutation(), ...entryOverrides });
     expect(factsOf([given], new Map([['T1', { ...withdrawn, ...threadOverrides }]]), listed)).toHaveLength(count);
+  });
+});
+
+describe('headsAfter', () => {
+  const c = (sha: string, ...parents: string[]): PrCommit => ({ sha, parents });
+  // `c1` is the thread's commit: `c0` before it, `c2` and the merge `c4` of the side commit `s1` after it.
+  const graph = [c('c0', 'base'), c('c1', 'c0'), c('c2', 'c1'), c('s1', 'base'), c('c4', 'c2', 's1')];
+
+  it.each<[string, PrCommit[] | undefined, string, string[] | undefined]>([
+    ['the commits after it and the last head', graph, 'c4', ['c1', 'c2', 'c4']],
+    ['the same set from a list out of order', [...graph].reverse(), 'c4', ['c1', 'c2', 'c4']],
+    ['a last head the list does not hold', graph.slice(0, 3), 'c9', ['c1', 'c2', 'c9']],
+    ['nothing when the list does not hold the thread\'s commit', [c('c0', 'base'), c('c2', 'c1')], 'c2', undefined],
+    ['nothing when the list may be incomplete', undefined, 'c2', undefined],
+  ])('lists %s', (_, commits, head, expected) => {
+    expect(headsAfter('c1', commits, head)?.sort()).toEqual(expected);
   });
 });
 

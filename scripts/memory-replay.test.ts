@@ -1,5 +1,6 @@
 import { stringifyFindingFingerprint } from '../src/finding-fingerprint';
 import type { PostedOutcome } from '../src/fix-rate';
+import type { PrCommit } from '../src/memory-rules';
 import type { PreviousFinding } from '../src/recap';
 import { makeFindingFingerprintEntry, makeRoundContext } from '../src/test-utils';
 import type { FindingFingerprintEntry, RoundContext } from '../src/types';
@@ -82,17 +83,19 @@ describe('memory replay', () => {
     expect(first.posted.get(stringifyFindingFingerprint(dismissed.fingerprint))?.outcome).toBe('dismissed');
   });
 
-  it.each<[string, string[] | undefined, string, string, number, boolean]>([
-    ['lines every commit of the PR holds unchanged, in any order', ['p1', 'c1'], 'src/b.ts:1', 'maintainer', 1, false],
-    ['lines one later commit changed', ['c1', 'p1x', 'p1'], 'src/b.ts:1', 'maintainer', 0, false],
-    ['lines an earlier commit held otherwise', ['c0', 'c1', 'p1'], 'src/b.ts:1', 'maintainer', 0, false],
+  // Each commit's parent is the one before it.
+  const chain = (...shas: string[]): PrCommit[] => shas.map((sha, i) => ({ sha, parents: [i > 0 ? shas[i - 1] : 'base'] }));
+  it.each<[string, PrCommit[] | undefined, string, string, number, boolean]>([
+    ['lines the PR added before the thread, unchanged after it', chain('c0', 'c1', 'p1'), 'src/b.ts:1', 'maintainer', 1, false],
+    ['the same commits listed out of order', chain('c0', 'c1', 'p1').reverse(), 'src/b.ts:1', 'maintainer', 1, false],
+    ['lines a later commit changed', chain('c1', 'p1x', 'p1'), 'src/b.ts:1', 'maintainer', 0, false],
     ['a commit list that may be incomplete', undefined, 'src/b.ts:1', 'maintainer', 0, false],
-    ['lines of a file the merge deleted', ['c1', 'p1'], 'src/c.ts:1', 'maintainer', 0, false],
-    ['a commit GitHub no longer has', ['c1', 'gone', 'p1'], 'src/b.ts:1', 'maintainer', 0, true],
-    ['a reply by a contributor that a writer commented on', ['c1', 'p1'], 'src/b.ts:1', 'contributor', 0, false],
+    ['lines of a file the merge deleted', chain('c1', 'p1'), 'src/c.ts:1', 'maintainer', 0, false],
+    ['a commit GitHub no longer has', chain('c1', 'gone', 'p1'), 'src/b.ts:1', 'maintainer', 0, true],
+    ['a reply by a contributor that a writer commented on', chain('c1', 'p1'), 'src/b.ts:1', 'contributor', 0, false],
   ])('anchors the fact of a withdrawal with %s', async (_, commits, cited, repliedBy, facts, readInPart) => {
     const withdrawn = entry('Main returns null', 'src/b.ts', 2, 2, { threadId: 'T3' });
-    // The answer may have read any commit of the PR, up to the last head `p1`.
+    // The thread is on `c1`, and the answer may have read it or any commit after it, up to the last head `p1`.
     const first = await memoryOf({
       ...FIRST, headSha: 'p1', ...(commits && { commits }),
       posted: [{ entry: withdrawn, commitSha: 'c1', round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
