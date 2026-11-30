@@ -47,8 +47,8 @@ function fakeStore(entries: MemoryEntry[] = []) {
   return {
     entries,
     name: 'fake',
-    read: jest.fn(),
-    append: jest.fn(),
+    readFixRate: jest.fn(),
+    appendFixRate: jest.fn(),
     readEntries: jest.fn(async (paths: string[]) => entries.filter(e => e.status === 'active' && (e.file === null || e.scope !== 'lines' && e.scope !== 'file' || paths.includes(e.file)))),
     writeEntry: jest.fn(async (entry: NewMemoryEntry) => {
       const written: MemoryEntry = { ...entry, id: nextId++, score: 2, hits: 0, last_hit: null, created_at: '2026-11-30T00:00:00.000Z', status: 'active', retired_at: null };

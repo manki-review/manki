@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 
 import { callTokenService, createOctokit, NOTHING_FOR_RUN } from './auth';
 import { MemorySkipReason } from './types';
-import { redactSecrets, redactSecretsDeep } from './utils';
+import { redactSecrets } from './utils';
 
 type Octokit = ReturnType<typeof github.getOctokit>;
 
@@ -65,16 +65,14 @@ const RETIRED_PURGE_MS = 30 * 24 * 60 * 60_000;
 /** The most paths one read of the token service may name. */
 const MAX_READ_PATHS = 5000;
 
-/**
- * Where a repo's review memory lives. `file` names a file of the repo's own folder, such as `metrics/fix-rate.jsonl`.
- * The entry methods leave redaction to the caller.
- */
+/** Where a repo's review memory lives. Every method leaves redaction to the caller. */
 export interface MemoryStore {
   /** Names the memory repository in log lines. */
   readonly name: string;
-  read(file: string): Promise<StoredFile>;
-  /** Appends `lines` to `file`, creating it when missing. */
-  append(file: string, lines: string[], message: string): Promise<void>;
+  /** Returns the JSON text of the newest `limit` fix-rate rows, oldest first, and none when there is no history. */
+  readFixRate(limit: number): Promise<string[]>;
+  /** Records `row` as the fix-rate row of the merged PR the store was opened for. */
+  appendFixRate(row: object, message: string): Promise<void>;
   /** Returns the active entries whose `file` is one of `paths`, and every entry of a `glob`, `symbol` or `repo` scope. */
   readEntries(paths: string[]): Promise<MemoryEntry[]>;
   /** Stores a new active entry and returns it with its id. Past its kind's cap, the entries unused the longest are retired. */
@@ -140,7 +138,7 @@ async function privateMemoryRepoSkip(memoryOctokit: Octokit, memoryRepo: string,
 /**
  * Opens `owner/repo`'s memory for the run on PR or issue `pr`. Returns nothing when memory is off, the store, or why
  * the run may not use memory, which is also logged as a warning. A public repo uses `memory.repo` with
- * `memory_repo_token`, or else the central memory repository through the token service. A private repo never uses the
+ * `memory_repo_token`, or else the central memory, which the token service keeps. A private repo never uses the
  * central one, and uses `memory.repo` only when the API shows it is private and has the same owner.
  */
 export async function openMemoryStore(
@@ -163,14 +161,16 @@ export async function openMemoryStore(
     return skip ? skipped(skip) : { store: repoMemoryStore(memoryOctokit, memory.repo, repo) };
   }
   if (isPrivate) {
-    return skipped({ reason: 'private_repo', message: 'this repo is private, and the central memory repository keeps only public repos\' memory. Set `memory.repo` to a private memory repo of the same owner, and pass `memory_repo_token`.' });
+    return skipped({ reason: 'private_repo', message: 'this repo is private, and the central memory keeps only public repos\' memory. Set `memory.repo` to a private memory repo of the same owner, and pass `memory_repo_token`.' });
   }
-  if (token) core.warning('`memory_repo_token` is set without `memory.repo`, so it is unused and memory comes from the central memory repository. Set `memory.repo` to keep using your own memory repository, such as `<owner>/review-memory`.');
+  if (token) core.warning('`memory_repo_token` is set without `memory.repo`, so it is unused and memory comes from the central memory. Set `memory.repo` to keep using your own memory repository, such as `<owner>/review-memory`.');
   return { store: serviceMemoryStore(owner, repo, pr) };
 }
 
 /** The file of a memory repo's folder that holds the memory entries. */
 const ENTRIES_FILE = 'entries.json';
+/** The file of a memory repo's folder that holds the fix-rate rows, one JSON line per merged PR. */
+const FIX_RATE_FILE = 'metrics/fix-rate.jsonl';
 
 /** The entries of a memory repo's folder, with the id the next entry gets, so an id is never used again. */
 interface StoredEntries {
@@ -199,8 +199,12 @@ function retire(entry: MemoryEntry, now: number): void {
 /** The memory in the folder `folder` of `memoryRepo`, read and written with `octokit`. */
 function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): MemoryStore {
   const [owner, repo] = memoryRepo.split('/');
-  const readStrict = (file: string) => fetchStoredFile(octokit, owner, repo, `${folder}/${file}`);
-  const read = (file: string): Promise<StoredFile> => readStrict(file).catch(() => ({ text: null }));
+  /** Reads `file`, and throws when it exists and cannot be read. */
+  const read = async (file: string): Promise<StoredFile> => {
+    const stored = await fetchStoredFile(octokit, owner, repo, `${folder}/${file}`);
+    if (stored.sha && stored.text === null) throw new Error(`Cannot read ${file} in ${memoryRepo}`);
+    return stored;
+  };
   /** Replaces `file`, read at `sha`. Returns `false` when the file changed since it was read. */
   const write = async (file: string, content: string, sha: string | undefined, message: string): Promise<boolean> => {
     try {
@@ -216,14 +220,13 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
     }
   };
   /**
-   * Replaces `file` with what `change` makes of its text, `null` for a missing file. Each attempt reads the file again
-   * with `reader`, so a retry after a write conflict changes the latest version.
+   * Replaces `file` with what `change` makes of its text, `null` for a missing file. Each attempt reads the file again,
+   * so a retry after a write conflict changes the latest version.
    */
-  const update = async (file: string, change: (text: string | null) => string, message: string, reader = read): Promise<void> => {
+  const update = async (file: string, change: (text: string | null) => string, message: string): Promise<void> => {
     for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
-      const { sha, text } = await reader(file);
-      if (sha && text === null) throw new Error(`Cannot read ${file} to update it`);
-      if (await write(file, change(text), sha, message)) return;
+      const { sha, text } = await read(file);
+      if (await write(file, change(text), sha, commitMessage(message))) return;
       if (attempt < MAX_WRITE_ATTEMPTS) core.info(`Write conflict on ${file} in ${memoryRepo}, retrying (attempt ${attempt + 1}/${MAX_WRITE_ATTEMPTS})`);
     }
     throw new Error(`${file} in ${memoryRepo} changed during each of ${MAX_WRITE_ATTEMPTS} attempts, so the change was not saved`);
@@ -237,7 +240,7 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
       result = change(stored, now);
       stored.entries = stored.entries.filter(e => e.retired_at === null || Date.parse(e.retired_at) > now - RETIRED_PURGE_MS);
       return `${JSON.stringify(stored, null, 2)}\n`;
-    }, commitMessage(message), readStrict);
+    }, message);
     return result!;
   };
   /** Returns active entry `id` of `stored`, or throws when it is missing or retired. */
@@ -249,12 +252,14 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
   };
   return {
     name: memoryRepo,
-    read,
-    append: (file, lines, message) => update(file, text => `${text ?? ''}${lines.map(line => `${line}\n`).join('')}`, message),
+    async readFixRate(limit) {
+      const { text } = await read(FIX_RATE_FILE);
+      return (text ?? '').split('\n').filter(line => line.trim()).slice(-limit);
+    },
+    appendFixRate: (row, message) => update(FIX_RATE_FILE, text => `${text ?? ''}${JSON.stringify(row)}\n`, message),
     // Only a missing file has no entries. A file it cannot read throws, so no check runs on a partial store.
     async readEntries(paths) {
-      const { sha, text } = await readStrict(ENTRIES_FILE);
-      if (sha && text === null) throw new Error(`Cannot read ${ENTRIES_FILE} in ${memoryRepo}`);
+      const { text } = await read(ENTRIES_FILE);
       return onPaths(text ? (JSON.parse(text) as StoredEntries).entries : [], paths);
     },
     writeEntry: (entry) => updateEntries((stored, now) => {
@@ -283,19 +288,12 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
   };
 }
 
-type ServiceFile = { text?: unknown; sha?: unknown } | null | undefined;
-
-/** The file in a `/memory/read` reply. A file with a sha but no text is one that exists and could not be read. */
-function serviceFile(file: ServiceFile): StoredFile {
-  return typeof file?.sha === 'string' ? { sha: file.sha, text: typeof file.text === 'string' ? file.text : null } : { text: null };
-}
-
-/** The memory the token service keeps for `owner/repo` in the central memory repository, for the run on `pr`. */
+/** The memory the token service keeps for `owner/repo` in the central memory, for the run on `pr`. */
 function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStore {
-  // Only the read is tried again after a failure. An append that reached the repository would be applied twice.
+  // Only a read is tried again after a failure. A change that reached the store would be applied twice.
   const failed = (endpoint: string, status: number) => new Error(`the token service answered ${status} to \`/memory/${endpoint}\``);
   const call = async (endpoint: string, body: object) => {
-    const response = await callTokenService(`memory/${endpoint}`, { owner, repo, pr, ...body }, NOTHING_FOR_RUN, endpoint === 'read');
+    const response = await callTokenService(`memory/${endpoint}`, { owner, repo, pr, ...body }, NOTHING_FOR_RUN, endpoint === 'read' || endpoint === 'fix-rate/read');
     if (!response) throw new Error('the run has no OIDC token for the token service');
     // Any other failed reply, also a 403 that is not the service's own, says nothing about the run's memory or the file.
     if (response.unknown) throw failed(endpoint, response.status);
@@ -310,14 +308,16 @@ function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStor
   };
   return {
     name: 'the central memory',
-    async read(file) {
-      const response = await call('read', { file });
-      if (!response.ok) throw failed('read', response.status);
-      return serviceFile((response.data as { repo?: Record<string, ServiceFile> } | undefined)?.repo?.[file]);
+    async readFixRate(limit) {
+      const response = await call('fix-rate/read', { limit });
+      const rows = (response.data as { rows?: unknown } | undefined)?.rows;
+      if (!response.ok || !Array.isArray(rows)) throw failed('fix-rate/read', response.status);
+      // The service answers newest first.
+      return rows.map(row => JSON.stringify(row)).reverse();
     },
-    async append(file, lines, message) {
-      const response = await call('append', { file, lines, message });
-      if (!response.ok) throw failed('append', response.status);
+    async appendFixRate(row) {
+      const response = await call('fix-rate/append', { row });
+      if (!response.ok) throw failed('fix-rate/append', response.status);
     },
     async readEntries(paths) {
       // A read without paths returns every entry, which the caller filters the same way.
@@ -341,11 +341,6 @@ export function sanitizeForPromptEmbed(text: string): string {
     .replace(/`/g, "'")
     .replace(/</g, '\uFF1C')
     .replace(/>/g, '\uFF1E');
-}
-
-/** Appends `entry` as a JSON line to the repo's `file`, creating the file when it is missing. Secret values are redacted before serializing. */
-export async function appendMemoryLine(store: MemoryStore, file: string, entry: unknown, message: string): Promise<void> {
-  await store.append(file, [JSON.stringify(redactSecretsDeep(entry))], commitMessage(message));
 }
 
 /**

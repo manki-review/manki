@@ -2,7 +2,6 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 
 import {
-  appendMemoryLine,
   sanitizeForPromptEmbed,
   MemoryEntry,
   MemoryStore,
@@ -87,25 +86,24 @@ function mockMemoryOctokit(files: Record<string, string>, concurrentWrite?: (sto
 
 const storedText = (octokit: MockOctokit, path: string) => (octokit as unknown as { stored: Map<string, string> }).stored.get(path);
 
-describe('appends to a memory repo', () => {
+describe('fix-rate rows in a memory repo', () => {
   const file = 'test-repo/metrics/fix-rate.jsonl';
 
-  it('redacts secret values from the line and the commit message, and creates a missing file', async () => {
+  it('appends the row as a line of a new file, and redacts secret values from the commit message', async () => {
     registerSecret('ghs_memoryLeakToken');
-    registerSecret('pass"word\\with-escapes');
     const octokit = mockMemoryOctokit({});
 
-    await appendMemoryLine(await repoStore(octokit), 'metrics/fix-rate.jsonl', { note: 'ghs_memoryLeakToken', other: 'pass"word\\with-escapes' }, `${'x'.repeat(45)} ghs_memoryLeakToken is printed`);
+    await (await repoStore(octokit)).appendFixRate({ pr: 3 }, `${'x'.repeat(45)} ghs_memoryLeakToken is printed`);
 
     const [call] = jest.mocked(octokit.rest.repos.createOrUpdateFileContents).mock.calls[0] as unknown as [{ path: string; message: string; sha?: string }];
     expect(call).toMatchObject({ path: file, message: `${'x'.repeat(45)} [REDACTED] is printed`.slice(0, 72), sha: undefined });
-    expect(JSON.parse(storedText(octokit, file)!)).toEqual({ note: '[REDACTED]', other: '[REDACTED]' });
+    expect(storedText(octokit, file)).toBe('{"pr":3}\n');
   });
 
   it('appends to the latest file after a write conflict, and never sends a write again by itself', async () => {
     const octokit = mockMemoryOctokit({ [file]: '{"pr":1}\n' }, stored => stored.set(file, `${stored.get(file)}{"pr":2}\n`));
 
-    await appendMemoryLine(await repoStore(octokit), 'metrics/fix-rate.jsonl', { pr: 3 }, 'Record fix rate');
+    await (await repoStore(octokit)).appendFixRate({ pr: 3 }, 'Record fix rate');
 
     expect(storedText(octokit, file)).toBe('{"pr":1}\n{"pr":2}\n{"pr":3}\n');
     // The client's own retry would meet the same conflict.
@@ -116,16 +114,25 @@ describe('appends to a memory repo', () => {
     const octokit = mockMemoryOctokit({ [file]: '' });
     jest.mocked(octokit.rest.repos.createOrUpdateFileContents).mockRejectedValue(Object.assign(new Error('sha does not match'), { status: 409 }));
 
-    await expect(appendMemoryLine(await repoStore(octokit), 'metrics/fix-rate.jsonl', { pr: 3 }, 'Record fix rate'))
+    await expect((await repoStore(octokit)).appendFixRate({ pr: 3 }, 'Record fix rate'))
       .rejects.toThrow('metrics/fix-rate.jsonl in owner/memory changed during each of 3 attempts');
     expect(octokit.rest.repos.createOrUpdateFileContents).toHaveBeenCalledTimes(3);
   });
 
-  it('refuses to overwrite a file it could not read', async () => {
-    const octokit = mockMemoryOctokit({});
-    jest.mocked(octokit.rest.repos.getContent).mockResolvedValue({ data: { type: 'file', sha: 'sha-unreadable', encoding: 'none', content: '' } } as never);
+  it('reads the newest rows oldest first and none from a missing file, and fails on a file or API error it cannot read', async () => {
+    const octokit = mockMemoryOctokit({ [file]: '{"pr":1}\n{"pr":2}\n\n{"pr":3}\n' });
+    const store = await repoStore(octokit);
 
-    await expect(appendMemoryLine(await repoStore(octokit), 'metrics/fix-rate.jsonl', { pr: 3 }, 'Record fix rate')).rejects.toThrow('Cannot read metrics/fix-rate.jsonl to update it');
+    expect(await store.readFixRate(2)).toEqual(['{"pr":2}', '{"pr":3}']);
+    (octokit as unknown as { stored: Map<string, string> }).stored.delete(file);
+    expect(await store.readFixRate(2)).toEqual([]);
+
+    jest.mocked(octokit.rest.repos.getContent).mockRejectedValueOnce(Object.assign(new Error('Server Error'), { status: 500 }));
+    await expect(store.readFixRate(2)).rejects.toThrow('Server Error');
+    // A file over 1 MB is read as its blob, which fails here.
+    jest.mocked(octokit.rest.repos.getContent).mockResolvedValue({ data: { type: 'file', sha: 'sha-unreadable', encoding: 'none', content: '' } } as never);
+    await expect(store.readFixRate(2)).rejects.toThrow('Cannot read metrics/fix-rate.jsonl in owner/memory');
+    await expect(store.appendFixRate({ pr: 3 }, 'Record fix rate')).rejects.toThrow('Cannot read metrics/fix-rate.jsonl in owner/memory');
     expect(octokit.rest.repos.createOrUpdateFileContents).not.toHaveBeenCalled();
   });
 });
@@ -228,10 +235,8 @@ async function centralStore(memoryRepoToken = ''): Promise<MemoryStore> {
   return (await openMemoryStore(REVIEW_OCTOKIT, { enabled: true, repo: '' }, 'owner', 'test-repo', 7)).store!;
 }
 
-/** A fake token service that holds the repo's memory `files`, by path in the repo's folder, and answers `/memory/*`. */
-function mockMemoryService(files: Record<string, string>, { status }: { status?: number | (() => number | undefined) } = {}) {
-  let version = 0;
-  const stored = new Map(Object.entries(files).map(([file, text]) => [file, { text, sha: `sha-${version}` }]));
+/** A fake token service that holds the repo's fix-rate `rows`, oldest first, and answers `/memory/fix-rate/*`. */
+function mockMemoryService(rows: object[], { status }: { status?: number | (() => number | undefined) } = {}) {
   const requests: { endpoint: string; body: Record<string, unknown>; auth: string | null }[] = [];
   jest.spyOn(core, 'getIDToken').mockResolvedValue('oidc-token');
   jest.spyOn(global, 'fetch').mockImplementation(async (url, init) => {
@@ -241,47 +246,40 @@ function mockMemoryService(files: Record<string, string>, { status }: { status?:
     const reply = (code: number, data: unknown) => new Response(JSON.stringify(data), { status: code });
     const refusal = typeof status === 'function' ? status() : status;
     if (refusal) return reply(refusal, { error: 'refused' });
-    const file = String(body.file);
-    if (endpoint === '/memory/read') return reply(200, { repo: { [file]: stored.get(file) ?? null } });
-    const lines = (body.lines as string[]).map(line => `${line}\n`).join('');
-    stored.set(file, { text: `${stored.get(file)?.text ?? ''}${lines}`, sha: `sha-${++version}` });
-    return reply(200, { sha: stored.get(file)!.sha });
+    if (endpoint === '/memory/fix-rate/read') return reply(200, { rows: [...rows].reverse().slice(0, Number(body.limit)) });
+    rows.push(body.row as object);
+    return reply(200, { replaced: false });
   });
-  return { stored, requests };
+  return { rows, requests };
 }
 
 describe('central memory through the token service', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('reads one file of the repo\'s folder by name for the run\'s PR, with the run\'s OIDC token', async () => {
-    const service = mockMemoryService({ 'metrics/fix-rate.jsonl': '{"pr":1}\n' });
+  it('reads the newest fix-rate rows oldest first for the run\'s PR, with the run\'s OIDC token', async () => {
+    const service = mockMemoryService([{ pr: 1 }, { pr: 2 }, { pr: 3 }]);
     const store = await centralStore();
 
-    expect(await store.read('metrics/fix-rate.jsonl')).toEqual({ sha: 'sha-0', text: '{"pr":1}\n' });
-    expect(await store.read('metrics/other.jsonl')).toEqual({ text: null });
-    expect(service.requests[0]).toEqual({ endpoint: '/memory/read', body: { owner: 'owner', repo: 'test-repo', pr: 7, file: 'metrics/fix-rate.jsonl' }, auth: 'Bearer oidc-token' });
+    expect(await store.readFixRate(2)).toEqual(['{"pr":2}', '{"pr":3}']);
+    expect(service.requests).toEqual([{ endpoint: '/memory/fix-rate/read', body: { owner: 'owner', repo: 'test-repo', pr: 7, limit: 2 }, auth: 'Bearer oidc-token' }]);
   });
 
-  it('appends a redacted fix-rate line through `/memory/append`', async () => {
-    registerSecret('ghs_centralLeakToken');
-    const service = mockMemoryService({});
+  it('records the fix-rate row of the run\'s PR through `/memory/fix-rate/append`', async () => {
+    const service = mockMemoryService([]);
 
-    await appendMemoryLine(await centralStore(), 'metrics/fix-rate.jsonl', { pr: 7, note: 'ghs_centralLeakToken' }, 'Record fix rate');
+    await (await centralStore()).appendFixRate({ pr: 7, counts: [] }, 'Record fix rate');
 
-    expect(service.requests).toEqual([{
-      endpoint: '/memory/append',
-      body: { owner: 'owner', repo: 'test-repo', pr: 7, file: 'metrics/fix-rate.jsonl', lines: ['{"pr":7,"note":"[REDACTED]"}'], message: 'Record fix rate' },
-      auth: 'Bearer oidc-token',
-    }]);
+    expect(service.requests).toEqual([{ endpoint: '/memory/fix-rate/append', body: { owner: 'owner', repo: 'test-repo', pr: 7, row: { pr: 7, counts: [] } }, auth: 'Bearer oidc-token' }]);
+    expect(service.rows).toEqual([{ pr: 7, counts: [] }]);
   });
 
-  it('reads once more after a 5xx, and sends a failed append only once', async () => {
+  it('reads once more after a 5xx, sends a failed append only once, and fails a read without rows', async () => {
     let failures = 1;
-    const service = mockMemoryService({ 'metrics/fix-rate.jsonl': '{"pr":1}\n' }, { status: () => (failures-- > 0 ? 502 : undefined) });
+    const service = mockMemoryService([{ pr: 1 }], { status: () => (failures-- > 0 ? 502 : undefined) });
     const store = await centralStore();
 
-    expect((await pastRetryWait(() => store.read('metrics/fix-rate.jsonl'))).text).toBe('{"pr":1}\n');
-    expect(service.requests.map(r => r.endpoint)).toEqual(['/memory/read', '/memory/read']);
+    expect(await pastRetryWait(() => store.readFixRate(500))).toEqual(['{"pr":1}']);
+    expect(service.requests.map(r => r.endpoint)).toEqual(['/memory/fix-rate/read', '/memory/fix-rate/read']);
 
     // Every call is counted before it is answered, so an append sent twice shows here.
     const sent: string[] = [];
@@ -289,16 +287,19 @@ describe('central memory through the token service', () => {
       sent.push(new URL(String(url)).pathname);
       return new Response('Bad Gateway', { status: 502 });
     });
-    await expect(pastRetryWait(() => appendMemoryLine(store, 'metrics/fix-rate.jsonl', { pr: 7 }, 'Record fix rate'))).rejects.toThrow('answered 502 to `/memory/append`');
-    expect(sent).toEqual(['/memory/append']);
+    await expect(pastRetryWait(() => store.appendFixRate({ pr: 7 }, 'Record fix rate'))).rejects.toThrow('answered 502 to `/memory/fix-rate/append`');
+    expect(sent).toEqual(['/memory/fix-rate/append']);
+
+    jest.mocked(global.fetch).mockImplementation(async () => Response.json({ entries: [] }));
+    await expect(store.readFixRate(500)).rejects.toThrow('answered 200 to `/memory/fix-rate/read`');
   });
 
   it('fails a read the token service refuses', async () => {
-    mockMemoryService({}, { status: 403 });
+    mockMemoryService([], { status: 403 });
 
-    const refused = (await centralStore()).read('metrics/fix-rate.jsonl');
+    const refused = (await centralStore()).readFixRate(500);
 
-    await expect(refused).rejects.toThrow('the token service answered 403 to `/memory/read`');
+    await expect(refused).rejects.toThrow('the token service answered 403 to `/memory/fix-rate/read`');
     await expect(refused).rejects.toBeInstanceOf(MemoryRefusedError);
     await expect(refused).rejects.toMatchObject({ skip: { reason: 'refused' } });
   });
@@ -308,8 +309,8 @@ describe('central memory through the token service', () => {
     const store = await centralStore();
     const fetch = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response('<html>error code: 1020</html>', { status: 403 }));
 
-    const read = pastRetryWait(() => store.read('metrics/fix-rate.jsonl'));
-    await expect(read).rejects.toThrow('the token service answered 403 to `/memory/read`');
+    const read = pastRetryWait(() => store.readFixRate(500));
+    await expect(read).rejects.toThrow('the token service answered 403 to `/memory/fix-rate/read`');
     await expect(read).rejects.not.toBeInstanceOf(MemoryRefusedError);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -426,7 +427,7 @@ describe('openMemoryStore', () => {
     const { store, warning } = await open({ enabled: true, repo: '' }, { token: 'memory-token' });
 
     expect(store?.name).toBe('the central memory');
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('`memory_repo_token` is set without `memory.repo`, so it is unused and memory comes from the central memory repository'));
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('`memory_repo_token` is set without `memory.repo`, so it is unused and memory comes from the central memory'));
   });
 
   it('uses a private memory repo of the same owner for a private repo', async () => {
