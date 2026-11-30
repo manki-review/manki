@@ -196,6 +196,18 @@ describe('saveMemory', () => {
     expect((sendMessage.mock.calls[0] as unknown as [string, string])[1]).toMatch(/1\. \[fact, file src\/parse\.ts\] Related memory\.\n2\. \[fact, file src\/parse\.ts\] Existing memory 4\.$/);
     expect(saved).toEqual({ outcome: 'written', entry: expect.objectContaining({ id: 7, scope: 'file', file: 'src/parse.ts' }), retired: [4] });
     expect(store.entries.map(e => [e.id, e.status])).toEqual([[4, 'retired'], [5, 'active'], [6, 'active'], [7, 'active']]);
+
+    // A failed retire writes nothing, and a failed write after the retire only leaves the new memory out.
+    for (const failing of ['retireEntry', 'writeEntry'] as const) {
+      const failed = fakeStore([entry(4)]);
+      failed[failing].mockRejectedValueOnce(new Error('the store failed'));
+      const contradicting = context(failed, { text: 'The parser accepts empty input.', existing: [{ memory: 1, relation: 'contradicts' }] });
+
+      await expect(saveMemory({ kind: 'fact', words: 'Empty input is fine now.', origin: { from: 'file', file: 'src/parse.ts' }, source: SOURCE }, contradicting.ctx)).rejects.toThrow('the store failed');
+      expect(failed.retireEntry).toHaveBeenCalledWith(4);
+      expect(failed.entries.map(e => [e.id, e.status])).toEqual([[4, failing === 'retireEntry' ? 'active' : 'retired']]);
+      if (failing === 'retireEntry') expect(failed.writeEntry).not.toHaveBeenCalled();
+    }
   });
 
   describe('a memory from a PR conversation comment', () => {

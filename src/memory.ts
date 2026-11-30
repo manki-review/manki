@@ -199,7 +199,8 @@ function retire(entry: MemoryEntry, now: number): void {
 /** The memory in the folder `folder` of `memoryRepo`, read and written with `octokit`. */
 function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): MemoryStore {
   const [owner, repo] = memoryRepo.split('/');
-  const read = (file: string) => fetchStoredFile(octokit, owner, repo, `${folder}/${file}`);
+  const readStrict = (file: string) => fetchStoredFile(octokit, owner, repo, `${folder}/${file}`);
+  const read = (file: string): Promise<StoredFile> => readStrict(file).catch(() => ({ text: null }));
   /** Replaces `file`, read at `sha`. Returns `false` when the file changed since it was read. */
   const write = async (file: string, content: string, sha: string | undefined, message: string): Promise<boolean> => {
     try {
@@ -250,8 +251,10 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
     name: memoryRepo,
     read,
     append: (file, lines, message) => update(file, text => `${text ?? ''}${lines.map(line => `${line}\n`).join('')}`, message),
+    // Only a missing file has no entries. A file it cannot read throws, so no check runs on a partial store.
     async readEntries(paths) {
-      const { text } = await read(ENTRIES_FILE);
+      const { sha, text } = await readStrict(ENTRIES_FILE);
+      if (sha && text === null) throw new Error(`Cannot read ${ENTRIES_FILE} in ${memoryRepo}`);
       return onPaths(text ? (JSON.parse(text) as StoredEntries).entries : [], paths);
     },
     writeEntry: (entry) => updateEntries((stored, now) => {
@@ -345,6 +348,7 @@ export async function appendMemoryLine(store: MemoryStore, file: string, entry: 
   await store.append(file, [JSON.stringify(redactSecretsDeep(entry))], commitMessage(message));
 }
 
+/** Reads `path`. A missing file gives no sha and no text, and any other failure throws. */
 async function fetchStoredFile(
   octokit: Octokit,
   owner: string,
@@ -358,8 +362,9 @@ async function fetchStoredFile(
       ? Buffer.from(data.content, 'base64').toString('utf-8')
       : null;
     return { sha: data.sha, text };
-  } catch {
-    return { text: null };
+  } catch (error: unknown) {
+    if ((error as { status?: number }).status === 404) return { text: null };
+    throw error;
   }
 }
 

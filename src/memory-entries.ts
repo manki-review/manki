@@ -324,18 +324,16 @@ export async function saveMemory(memory: NewMemory, ctx: MemoryWriteContext): Pr
   const same = candidates.findIndex((existing, i) => relationOf(reply, i).relation === 'same' && mayMerge(existing, entry));
   const contradicted = candidates.filter((_, i) => i !== same && relationOf(reply, i).relation === 'contradicts');
 
+  const retired = contradicted.map(existing => existing.id);
+  if (same < 0 && entry.scope === 'repo' && entry.kind === 'fact') {
+    const repoFacts = entries.filter(e => e.scope === 'repo' && e.kind === 'fact' && !retired.includes(e.id)).sort(byLastUse);
+    retired.push(...repoFacts.slice(0, Math.max(0, repoFacts.length + 1 - MAX_REPO_FACTS)).map(e => e.id));
+  }
+  // Retire before writing, so a failure leaves at most the new memory out, never two contradicting entries active.
+  for (const id of retired) await ctx.store.retireEntry(id);
   const saved = same >= 0
     ? await ctx.store.mergeEntry(candidates[same].id, source, relationOf(reply, same).keepNew ? text : null)
     : await ctx.store.writeEntry(entry);
-  const retired = contradicted.map(existing => existing.id);
-  for (const id of retired) await ctx.store.retireEntry(id);
-  if (same < 0 && entry.scope === 'repo' && entry.kind === 'fact') {
-    const repoFacts = entries.filter(e => e.scope === 'repo' && e.kind === 'fact' && !retired.includes(e.id)).sort(byLastUse);
-    for (const capped of repoFacts.slice(0, Math.max(0, repoFacts.length + 1 - MAX_REPO_FACTS))) {
-      await ctx.store.retireEntry(capped.id);
-      retired.push(capped.id);
-    }
-  }
   const outcome = same >= 0 ? 'merged' : 'written';
   core.info(`Memory from ${memory.source.url} ${outcome} as entry ${saved.id}${retired.length > 0 ? `, retiring ${retired.join(', ')}` : ''}`);
   return { outcome, entry: saved, retired };

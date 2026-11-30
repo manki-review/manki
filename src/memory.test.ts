@@ -67,7 +67,7 @@ function mockMemoryOctokit(files: Record<string, string>, concurrentWrite?: (sto
       repos: {
         getContent: jest.fn(async ({ path }: { path: string }) => {
           const text = stored.get(path);
-          if (text === undefined) throw new Error(`Not found: ${path}`);
+          if (text === undefined) throw Object.assign(new Error(`Not found: ${path}`), { status: 404 });
           return { data: { content: Buffer.from(text).toString('base64'), encoding: 'base64', sha: 'abc123' } };
         }),
         createOrUpdateFileContents: jest.fn(async ({ path, content }: { path: string; content: string }) => {
@@ -158,6 +158,17 @@ describe('memory entries in a memory repo', () => {
     expect(stored(octokit).next_id).toBe(5);
     const [write] = jest.mocked(octokit.rest.repos.createOrUpdateFileContents).mock.calls[0] as unknown as [{ message: string }];
     expect(write.message).toBe('Write a memory fact');
+  });
+
+  it('fails a read of the entries that meets an API error or a file it cannot read, and reads a missing file as empty', async () => {
+    const octokit = mockMemoryOctokit({});
+    const store = await repoStore(octokit);
+    expect(await store.readEntries(['src/a.ts'])).toEqual([]);
+
+    jest.mocked(octokit.rest.repos.getContent).mockRejectedValueOnce(Object.assign(new Error('Server Error'), { status: 502 }));
+    await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('Server Error');
+    jest.mocked(octokit.rest.repos.getContent).mockResolvedValueOnce({ data: { sha: 'sha-large', encoding: 'none', content: '' } } as never);
+    await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('Cannot read entries.json in owner/memory');
   });
 
   it('merges a source and the more precise sentence into an active entry, keeping its scope and lines', async () => {
