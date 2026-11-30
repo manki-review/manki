@@ -229,9 +229,9 @@ function isListed(entry: FindingFingerprintEntry): boolean {
 
 /**
  * Returns what settled the finding `p` listed in a review body. A later round that ended it as `fixed` or `dismissed`
- * counts, and so does a dismiss Manki recorded against its round or a later one, as `carryBodyWarnings` reads it. An
- * issue filed from a review body counts when it names the finding's file and a line any round listed it on. When
- * another listed finding sits there too, the issue may be for either, so `filed` is unset.
+ * counts, and so does a dismiss Manki recorded against the round that first listed it or a later one, as
+ * `carryBodyWarnings` reads it. An issue filed from a review body counts when it names the finding's file and a line
+ * any round listed it on. When another listed finding sits there too, the issue may be for either, so `filed` is unset.
  */
 function bodyFate(
   p: PostedFinding, rounds: RoundContext[], dismissed: ReadonlyMap<string, number> | undefined, filed: ReadonlyArray<{ file: string; line: number }> | undefined,
@@ -243,7 +243,7 @@ function bodyFate(
   const listings = (q: PostedFinding) => rounds.flatMap(r => r.findings.entries).map(e => e.fingerprint).filter(fp => fp.file === q.entry.fingerprint.file && fp.slug === q.entry.fingerprint.slug);
   const at = (q: PostedFinding, place: { file: string; line: number }) => listings(q).some(fp => place.file === fp.file && place.line >= fp.lineStart && place.line <= fp.lineEnd);
   const filedHere = filed?.filter(place => at(p, place));
-  const commented = dismissed && (dismissed.get(key) ?? 0) >= p.round;
+  const commented = dismissed && (dismissed.get(key) ?? 0) >= (p.entry.raisedIn ?? p.round);
   return {
     fixed: end === 'fixed',
     ...(filedHere?.every(place => listed.filter(q => at(q, place)).length === 1) && { filed: filedHere.length > 0 }),

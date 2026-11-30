@@ -231,6 +231,7 @@ describe('recordFixRate', () => {
     ['dismissed: a later round ended the listed finding as dismissed', 'dismissed', { entry: LISTED, ended: 'dismissed' }],
     ['dismissed: a writer dismissed the listed finding in a PR comment', 'dismissed', { entry: LISTED, comments: [dismissedIn(1)] }],
     ['unanswered: a dismissal against a round before the one that listed it again', 'unanswered', { entry: LISTED, round: 2, comments: [dismissedIn(1)] }],
+    ['dismissed: a dismissal against the round a restated listing first appeared in', 'dismissed', { entry: { ...LISTED, raisedIn: 1 }, round: 2, comments: [dismissedIn(1)] }],
     ['deferred: Manki filed an issue from the box in a review body', 'deferred', { entry: LISTED, issues: [issue('Found by Manki in #42 at `src/a.ts:80`.')] }],
     ['unanswered: an issue filed from another PR, from a thread or for another line', 'unanswered', { entry: LISTED, issues: [
       issue('Found by Manki in #421 at `src/a.ts:80`.'), issue('Found by Manki in #42.').replace('[review]', '[review thread]'), issue('Found by Manki in #42.', 'src/a.ts:81:abc123def456'),
