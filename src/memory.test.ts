@@ -4,8 +4,10 @@ import * as github from '@actions/github';
 import {
   appendMemoryLine,
   sanitizeForPromptEmbed,
+  MemoryEntry,
   MemoryStore,
   MemoryRefusedError,
+  NewMemoryEntry,
   openMemoryStore,
 } from './memory';
 import { pastRetryWait, realOctokit } from './test-utils';
@@ -65,7 +67,7 @@ function mockMemoryOctokit(files: Record<string, string>, concurrentWrite?: (sto
       repos: {
         getContent: jest.fn(async ({ path }: { path: string }) => {
           const text = stored.get(path);
-          if (text === undefined) throw new Error(`Not found: ${path}`);
+          if (text === undefined) throw Object.assign(new Error(`Not found: ${path}`), { status: 404 });
           return { data: { content: Buffer.from(text).toString('base64'), encoding: 'base64', sha: 'abc123' } };
         }),
         createOrUpdateFileContents: jest.fn(async ({ path, content }: { path: string; content: string }) => {
@@ -77,6 +79,7 @@ function mockMemoryOctokit(files: Record<string, string>, concurrentWrite?: (sto
           stored.set(path, Buffer.from(content, 'base64').toString('utf-8'));
         }),
       },
+      git: { getBlob: jest.fn(async () => { throw Object.assign(new Error('Server Error'), { status: 502 }); }) },
     },
     stored,
   } as unknown as MockOctokit;
@@ -120,10 +123,102 @@ describe('appends to a memory repo', () => {
 
   it('refuses to overwrite a file it could not read', async () => {
     const octokit = mockMemoryOctokit({});
-    jest.mocked(octokit.rest.repos.getContent).mockResolvedValue({ data: { sha: 'sha-unreadable', encoding: 'none', content: '' } } as never);
+    jest.mocked(octokit.rest.repos.getContent).mockResolvedValue({ data: { type: 'file', sha: 'sha-unreadable', encoding: 'none', content: '' } } as never);
 
     await expect(appendMemoryLine(await repoStore(octokit), 'metrics/fix-rate.jsonl', { pr: 3 }, 'Record fix rate')).rejects.toThrow('Cannot read metrics/fix-rate.jsonl to update it');
     expect(octokit.rest.repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+  });
+});
+
+/** A new fact with `fields`, tied to `src/a.ts`. */
+function newEntry(fields: Partial<NewMemoryEntry> = {}): NewMemoryEntry {
+  return {
+    kind: 'fact', text: 'The input is checked upstream.', words: '', scope: 'file', pattern: null, file: 'src/a.ts', start_line: null, end_line: null, hash: null,
+    category: null, severity: null, sources: [{ url: 'https://github.com/owner/test-repo/pull/1#discussion_r1', by: 'alice' }], ...fields,
+  };
+}
+
+describe('memory entries in a memory repo', () => {
+  const file = 'test-repo/entries.json';
+  const stored = (octokit: MockOctokit) => JSON.parse(storedText(octokit, file)!) as { next_id: number; entries: MemoryEntry[] };
+  afterEach(() => jest.useRealTimers());
+
+  it('writes entries with ids it never uses again, and reads the active ones on the paths and every scope without a file', async () => {
+    const octokit = mockMemoryOctokit({});
+    const store = await repoStore(octokit);
+
+    const first = await store.writeEntry(newEntry());
+    expect(first).toEqual({ ...newEntry(), id: 1, score: 2, hits: 0, last_hit: null, created_at: expect.any(String), status: 'active', retired_at: null });
+    await store.writeEntry(newEntry({ file: 'src/b.ts' }));
+    await store.writeEntry(newEntry({ scope: 'glob', pattern: 'lib/**', file: null }));
+    await store.writeEntry(newEntry({ scope: 'repo', file: null }));
+    await store.retireEntry(2);
+
+    expect((await store.readEntries(['src/a.ts', 'src/b.ts'])).map(e => e.id)).toEqual([1, 3, 4]);
+    expect((await store.readEntries([])).map(e => e.id)).toEqual([3, 4]);
+    expect(stored(octokit).next_id).toBe(5);
+    const [write] = jest.mocked(octokit.rest.repos.createOrUpdateFileContents).mock.calls[0] as unknown as [{ message: string }];
+    expect(write.message).toBe('Write a memory fact');
+  });
+
+  it('fails a read or write of the entries that meets an API error or a file it cannot read, and reads a missing file as empty', async () => {
+    const octokit = mockMemoryOctokit({});
+    const store = await repoStore(octokit);
+    expect(await store.readEntries(['src/a.ts'])).toEqual([]);
+
+    jest.mocked(octokit.rest.repos.getContent).mockRejectedValueOnce(Object.assign(new Error('Server Error'), { status: 502 }));
+    await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('Server Error');
+    // The contents API leaves out the content of a file over 1 MB, which is read as its blob.
+    const large = { data: { type: 'file', sha: 'sha-large', encoding: 'none', content: '' } } as never;
+    jest.mocked(octokit.rest.repos.getContent).mockResolvedValueOnce(large);
+    jest.mocked(octokit.rest.git.getBlob).mockResolvedValueOnce({ data: { encoding: 'base64', content: Buffer.from(JSON.stringify({ next_id: 2, entries: [{ ...newEntry(), id: 1, status: 'active' }] })).toString('base64') } } as never);
+    expect((await store.readEntries(['src/a.ts'])).map(e => e.id)).toEqual([1]);
+    expect(octokit.rest.git.getBlob).toHaveBeenCalledWith({ owner: 'owner', repo: 'memory', file_sha: 'sha-large' });
+    jest.mocked(octokit.rest.repos.getContent).mockResolvedValueOnce(large);
+    await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('Cannot read entries.json in owner/memory');
+
+    // A write reads the entries the same way, so an API error is never taken for a missing file.
+    jest.mocked(octokit.rest.repos.getContent).mockRejectedValueOnce(Object.assign(new Error('Server Error'), { status: 502 }));
+    await expect(store.writeEntry(newEntry())).rejects.toThrow('Server Error');
+    expect(octokit.rest.repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+  });
+
+  it('merges a source and the more precise sentence into an active entry, keeping its scope and lines', async () => {
+    const octokit = mockMemoryOctokit({});
+    const store = await repoStore(octokit);
+    const lines = { scope: 'lines' as const, start_line: 3, end_line: 4, hash: 'ab'.repeat(32) };
+    await store.writeEntry(newEntry(lines));
+    const bob = { url: 'https://github.com/owner/test-repo/pull/2#discussion_r2', by: 'bob' };
+
+    const merged = await store.mergeEntry(1, bob, 'The input is validated in `parse`.');
+    expect(merged).toMatchObject({ ...lines, score: 3, text: 'The input is validated in `parse`.', sources: [newEntry().sources[0], bob], last_hit: expect.any(String) });
+    // A source that is there already moves to the end, and no text keeps the sentence.
+    expect(await store.mergeEntry(1, newEntry().sources[0], null)).toMatchObject({ score: 4, text: 'The input is validated in `parse`.', sources: [bob, newEntry().sources[0]] });
+
+    await store.retireEntry(1);
+    await expect(store.mergeEntry(1, bob, null)).rejects.toThrow('memory entry 1 in owner/memory is retired');
+    await expect(store.mergeEntry(9, bob, null)).rejects.toThrow('there is no memory entry 9 in owner/memory');
+    await expect(store.retireEntry(9)).rejects.toThrow('there is no memory entry 9 in owner/memory');
+  });
+
+  it('retires the entries of a kind past its cap, unused the longest first, and removes entries retired for 30 days', async () => {
+    jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+    const old = Array.from({ length: 200 }, (_, i) => ({
+      ...newEntry({ kind: 'decision', scope: 'lines', start_line: 1, end_line: 1, hash: 'ab'.repeat(32), severity: 'warning' }),
+      id: i + 1, score: 2, hits: 0, last_hit: i === 0 ? '2025-12-31T00:00:00.000Z' : null, created_at: '2025-06-01T00:00:00.000Z', status: 'active' as const, retired_at: null,
+    }));
+    const retired = { ...old[1], id: 201, kind: 'fact' as const, severity: null, status: 'retired' as const, retired_at: '2025-12-01T00:00:00.000Z' };
+    const octokit = mockMemoryOctokit({ [file]: JSON.stringify({ next_id: 202, entries: [...old, retired] }) });
+    const store = await repoStore(octokit);
+
+    await store.writeEntry(newEntry({ kind: 'decision', scope: 'lines', start_line: 2, end_line: 2, hash: 'cd'.repeat(32), severity: 'warning' }));
+
+    const entries = stored(octokit).entries;
+    // Entry 1 was used yesterday, so entry 2 is the decision unused the longest. Entry 201 was retired 31 days ago.
+    expect(entries.filter(e => e.status === 'retired').map(e => e.id)).toEqual([2]);
+    expect(entries.filter(e => e.kind === 'decision' && e.status === 'active')).toHaveLength(200);
+    expect(entries.map(e => e.id)).not.toContain(201);
+    expect(stored(octokit).next_id).toBe(203);
   });
 });
 
@@ -217,6 +312,69 @@ describe('central memory through the token service', () => {
     await expect(read).rejects.toThrow('the token service answered 403 to `/memory/read`');
     await expect(read).rejects.not.toBeInstanceOf(MemoryRefusedError);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('central memory entries through the token service', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  /** Answers each `/memory/*` call with `reply`, and counts every call before answering it. */
+  function mockEntryService(reply: (endpoint: string, body: Record<string, unknown>) => Response) {
+    const requests: { endpoint: string; body: Record<string, unknown> }[] = [];
+    jest.spyOn(core, 'getIDToken').mockResolvedValue('oidc-token');
+    jest.spyOn(global, 'fetch').mockImplementation(async (url, init) => {
+      const endpoint = new URL(String(url)).pathname;
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      requests.push({ endpoint, body });
+      return reply(endpoint, body);
+    });
+    return requests;
+  }
+
+  const stored = (id: number, fields: Partial<MemoryEntry> = {}): MemoryEntry => ({
+    ...newEntry(), id, score: 2, hits: 0, last_hit: null, created_at: '2026-11-30T00:00:00.000Z', status: 'active', retired_at: null, ...fields,
+  });
+
+  it('reads the active entries on the paths, and writes, merges and retires through their endpoints for the run\'s PR', async () => {
+    const requests = mockEntryService((endpoint, body) => Response.json(endpoint === '/memory/read'
+      ? { entries: [stored(1), stored(2, { scope: 'repo', file: null }), stored(4, { status: 'retired', retired_at: '2026-11-30T00:00:00.000Z' })] }
+      : { entry: stored(Number(body.id ?? 3)) }));
+    const store = await centralStore();
+    const bob = { url: 'https://github.com/owner/test-repo/pull/2#discussion_r2', by: 'bob' };
+
+    expect((await store.readEntries(['src/a.ts'])).map(e => e.id)).toEqual([1, 2]);
+    expect(await store.writeEntry(newEntry())).toEqual(stored(3));
+    await store.mergeEntry(1, bob, 'A more precise sentence.');
+    await store.mergeEntry(1, bob, null);
+    await store.retireEntry(2);
+
+    const run = { owner: 'owner', repo: 'test-repo', pr: 7 };
+    expect(requests).toEqual([
+      { endpoint: '/memory/read', body: { ...run, paths: ['src/a.ts'] } },
+      { endpoint: '/memory/write', body: { ...run, entry: newEntry() } },
+      { endpoint: '/memory/merge', body: { ...run, id: 1, source: bob, text: 'A more precise sentence.' } },
+      { endpoint: '/memory/merge', body: { ...run, id: 1, source: bob } },
+      { endpoint: '/memory/retire', body: { ...run, id: 2 } },
+    ]);
+  });
+
+  it('reads every entry for more paths than one read takes, and keeps those on the paths', async () => {
+    const requests = mockEntryService(() => Response.json({ entries: [stored(1), stored(2, { file: 'src/other.ts' }), stored(3, { scope: 'glob', pattern: '**', file: null })] }));
+    const paths = ['src/a.ts', ...Array.from({ length: 5000 }, (_, i) => `gen/${i}.ts`)];
+
+    expect((await (await centralStore()).readEntries(paths)).map(e => e.id)).toEqual([1, 3]);
+    expect(requests[0].body).toEqual({ owner: 'owner', repo: 'test-repo', pr: 7 });
+  });
+
+  it('sends a failed write only once, and fails a merge the service refuses', async () => {
+    const requests = mockEntryService(endpoint => (endpoint === '/memory/write'
+      ? new Response('Bad Gateway', { status: 502 })
+      : Response.json({ error: 'entry 1 is retired' }, { status: 409 })));
+    const store = await centralStore();
+
+    await expect(pastRetryWait(() => store.writeEntry(newEntry()))).rejects.toThrow('answered 502 to `/memory/write`');
+    await expect(store.mergeEntry(1, newEntry().sources[0], null)).rejects.toThrow('answered 409 to `/memory/merge`');
+    expect(requests.map(r => r.endpoint)).toEqual(['/memory/write', '/memory/merge']);
   });
 });
 

@@ -9,17 +9,82 @@ type Octokit = ReturnType<typeof github.getOctokit>;
 
 interface StoredFile {
   sha?: string;
-  /** Decoded content, or `null` when the file is missing or too large to read. */
+  /** Decoded content, or `null` when the file is missing or cannot be read. */
   text: string | null;
 }
 
-/** Where a repo's review memory lives. `file` names a file of the repo's own folder, such as `metrics/fix-rate.jsonl`. */
+export type EntryKind = 'decision' | 'fact';
+export type EntryScope = 'lines' | 'file' | 'glob' | 'symbol' | 'repo';
+
+/** Where a memory comes from: the thread or comment, and the login of the person who decided. */
+export interface EntrySource {
+  url: string;
+  by: string;
+}
+
+/** A memory entry as a run writes it. The store sets the id, the counters, the times and the status. */
+export interface NewMemoryEntry {
+  /** A `decision` can hide the same finding on the same unchanged lines. A `fact` only informs reviewers. */
+  kind: EntryKind;
+  /** One short sentence. */
+  text: string;
+  /** The maintainer's own words, empty when none. */
+  words: string;
+  scope: EntryScope;
+  /** The path glob of a `glob` scope or the symbol of a `symbol` scope. Null for the other scopes. */
+  pattern: string | null;
+  file: string | null;
+  start_line: number | null;
+  end_line: number | null;
+  /** The `hashCitedLines` hash of the cited lines. */
+  hash: string | null;
+  category: string | null;
+  /** The severity of the finding a decision covers. Null for a fact. */
+  severity: 'warning' | 'note' | null;
+  sources: EntrySource[];
+}
+
+export interface MemoryEntry extends NewMemoryEntry {
+  id: number;
+  score: number;
+  hits: number;
+  last_hit: string | null;
+  created_at: string;
+  status: 'active' | 'retired';
+  retired_at: string | null;
+}
+
+/** The most active entries of each kind a store keeps. Past it, the entries unused the longest are retired. */
+const ENTRY_CAPS: Readonly<Record<EntryKind, number>> = { decision: 200, fact: 300 };
+/** The score of a new entry. */
+const START_SCORE = 2;
+/** The most sources an entry keeps. A merge past it drops the oldest. */
+const MAX_SOURCES = 20;
+/** A retired entry is removed this long after it was retired. */
+const RETIRED_PURGE_MS = 30 * 24 * 60 * 60_000;
+/** The most paths one read of the token service may name. */
+const MAX_READ_PATHS = 5000;
+
+/**
+ * Where a repo's review memory lives. `file` names a file of the repo's own folder, such as `metrics/fix-rate.jsonl`.
+ * The entry methods leave redaction to the caller.
+ */
 export interface MemoryStore {
   /** Names the memory repository in log lines. */
   readonly name: string;
   read(file: string): Promise<StoredFile>;
   /** Appends `lines` to `file`, creating it when missing. */
   append(file: string, lines: string[], message: string): Promise<void>;
+  /** Returns the active entries whose `file` is one of `paths`, and every entry of a `glob`, `symbol` or `repo` scope. */
+  readEntries(paths: string[]): Promise<MemoryEntry[]>;
+  /** Stores a new active entry and returns it with its id. Past its kind's cap, the entries unused the longest are retired. */
+  writeEntry(entry: NewMemoryEntry): Promise<MemoryEntry>;
+  /**
+   * Merges the same memory into active entry `id`: the score rises by 1, `source` is added and `text`, when given,
+   * replaces the sentence. Scope and cited lines never change.
+   */
+  mergeEntry(id: number, source: EntrySource, text: string | null): Promise<MemoryEntry>;
+  retireEntry(id: number): Promise<MemoryEntry>;
 }
 
 /** Why a run may not use memory. `message` names the reason and the fix, for the log and the review body. */
@@ -104,10 +169,38 @@ export async function openMemoryStore(
   return { store: serviceMemoryStore(owner, repo, pr) };
 }
 
+/** The file of a memory repo's folder that holds the memory entries. */
+const ENTRIES_FILE = 'entries.json';
+
+/** The entries of a memory repo's folder, with the id the next entry gets, so an id is never used again. */
+interface StoredEntries {
+  next_id: number;
+  entries: MemoryEntry[];
+}
+
+/** Orders entries unused the longest first: by the time of the last use, or of the write when there was none. */
+export function byLastUse(a: MemoryEntry, b: MemoryEntry): number {
+  return (a.last_hit ?? a.created_at).localeCompare(b.last_hit ?? b.created_at) || a.id - b.id;
+}
+
+/** Returns the active entries whose `file` is one of `paths`, and every active entry of a `glob`, `symbol` or `repo` scope. */
+function onPaths(entries: MemoryEntry[], paths: string[]): MemoryEntry[] {
+  const wanted = new Set(paths);
+  return entries.filter(e => e.status === 'active' && (e.scope === 'glob' || e.scope === 'symbol' || e.scope === 'repo' || (e.file !== null && wanted.has(e.file))));
+}
+
+/** Retires `entry` at `now`. An entry retired already keeps its time. */
+function retire(entry: MemoryEntry, now: number): void {
+  if (entry.status === 'retired') return;
+  entry.status = 'retired';
+  entry.retired_at = new Date(now).toISOString();
+}
+
 /** The memory in the folder `folder` of `memoryRepo`, read and written with `octokit`. */
 function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): MemoryStore {
   const [owner, repo] = memoryRepo.split('/');
-  const read = (file: string) => fetchStoredFile(octokit, owner, repo, `${folder}/${file}`);
+  const readStrict = (file: string) => fetchStoredFile(octokit, owner, repo, `${folder}/${file}`);
+  const read = (file: string): Promise<StoredFile> => readStrict(file).catch(() => ({ text: null }));
   /** Replaces `file`, read at `sha`. Returns `false` when the file changed since it was read. */
   const write = async (file: string, content: string, sha: string | undefined, message: string): Promise<boolean> => {
     try {
@@ -122,19 +215,71 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
       throw error;
     }
   };
+  /**
+   * Replaces `file` with what `change` makes of its text, `null` for a missing file. Each attempt reads the file again
+   * with `reader`, so a retry after a write conflict changes the latest version.
+   */
+  const update = async (file: string, change: (text: string | null) => string, message: string, reader = read): Promise<void> => {
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+      const { sha, text } = await reader(file);
+      if (sha && text === null) throw new Error(`Cannot read ${file} to update it`);
+      if (await write(file, change(text), sha, message)) return;
+      if (attempt < MAX_WRITE_ATTEMPTS) core.info(`Write conflict on ${file} in ${memoryRepo}, retrying (attempt ${attempt + 1}/${MAX_WRITE_ATTEMPTS})`);
+    }
+    throw new Error(`${file} in ${memoryRepo} changed during each of ${MAX_WRITE_ATTEMPTS} attempts, so the change was not saved`);
+  };
+  /** Applies `change` to the stored entries and returns what it returns. */
+  const updateEntries = async <T>(change: (stored: StoredEntries, now: number) => T, message: string): Promise<T> => {
+    let result: T;
+    await update(ENTRIES_FILE, (text) => {
+      const stored: StoredEntries = text ? JSON.parse(text) as StoredEntries : { next_id: 1, entries: [] };
+      const now = Date.now();
+      result = change(stored, now);
+      stored.entries = stored.entries.filter(e => e.retired_at === null || Date.parse(e.retired_at) > now - RETIRED_PURGE_MS);
+      return `${JSON.stringify(stored, null, 2)}\n`;
+    }, commitMessage(message), readStrict);
+    return result!;
+  };
+  /** Returns active entry `id` of `stored`, or throws when it is missing or retired. */
+  const activeEntry = (stored: StoredEntries, id: number): MemoryEntry => {
+    const entry = stored.entries.find(e => e.id === id);
+    if (!entry) throw new Error(`there is no memory entry ${id} in ${memoryRepo}`);
+    if (entry.status !== 'active') throw new Error(`memory entry ${id} in ${memoryRepo} is retired`);
+    return entry;
+  };
   return {
     name: memoryRepo,
     read,
-    // Each attempt reads the file again, so a retry after a write conflict appends to the latest version.
-    async append(file, lines, message) {
-      for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
-        const { sha, text } = await read(file);
-        if (sha && text === null) throw new Error(`Cannot read ${file} to update it`);
-        if (await write(file, `${text ?? ''}${lines.map(line => `${line}\n`).join('')}`, sha, message)) return;
-        if (attempt < MAX_WRITE_ATTEMPTS) core.info(`Write conflict on ${file} in ${memoryRepo}, retrying (attempt ${attempt + 1}/${MAX_WRITE_ATTEMPTS})`);
-      }
-      throw new Error(`${file} in ${memoryRepo} changed during each of ${MAX_WRITE_ATTEMPTS} attempts, so the change was not saved`);
+    append: (file, lines, message) => update(file, text => `${text ?? ''}${lines.map(line => `${line}\n`).join('')}`, message),
+    // Only a missing file has no entries. A file it cannot read throws, so no check runs on a partial store.
+    async readEntries(paths) {
+      const { sha, text } = await readStrict(ENTRIES_FILE);
+      if (sha && text === null) throw new Error(`Cannot read ${ENTRIES_FILE} in ${memoryRepo}`);
+      return onPaths(text ? (JSON.parse(text) as StoredEntries).entries : [], paths);
     },
+    writeEntry: (entry) => updateEntries((stored, now) => {
+      const written: MemoryEntry = {
+        ...entry, id: stored.next_id++, score: START_SCORE, hits: 0, last_hit: null, created_at: new Date(now).toISOString(), status: 'active', retired_at: null,
+      };
+      stored.entries.push(written);
+      const active = stored.entries.filter(e => e.kind === entry.kind && e.status === 'active').sort(byLastUse);
+      for (const capped of active.slice(0, Math.max(0, active.length - ENTRY_CAPS[entry.kind]))) retire(capped, now);
+      return { ...written };
+    }, `Write a memory ${entry.kind}`),
+    mergeEntry: (id, source, text) => updateEntries((stored, now) => {
+      const entry = activeEntry(stored, id);
+      entry.score += 1;
+      entry.sources = [...entry.sources.filter(known => known.url !== source.url || known.by !== source.by), source].slice(-MAX_SOURCES);
+      entry.text = text ?? entry.text;
+      entry.last_hit = new Date(now).toISOString();
+      return { ...entry };
+    }, `Merge into memory entry ${id}`),
+    retireEntry: (id) => updateEntries((stored, now) => {
+      const entry = stored.entries.find(e => e.id === id);
+      if (!entry) throw new Error(`there is no memory entry ${id} in ${memoryRepo}`);
+      retire(entry, now);
+      return { ...entry };
+    }, `Retire memory entry ${id}`),
   };
 }
 
@@ -157,6 +302,12 @@ function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStor
     if (response.status === 403) throw new MemoryRefusedError(endpoint);
     return response;
   };
+  /** Sends one entry change, never twice, and returns the entry as stored. */
+  const change = async (endpoint: string, body: object): Promise<MemoryEntry> => {
+    const response = await call(endpoint, body);
+    if (!response.ok) throw failed(endpoint, response.status);
+    return (response.data as { entry: MemoryEntry }).entry;
+  };
   return {
     name: 'the central memory',
     async read(file) {
@@ -168,6 +319,15 @@ function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStor
       const response = await call('append', { file, lines, message });
       if (!response.ok) throw failed('append', response.status);
     },
+    async readEntries(paths) {
+      // A read without paths returns every entry, which the caller filters the same way.
+      const response = await call('read', paths.length <= MAX_READ_PATHS ? { paths } : {});
+      if (!response.ok) throw failed('read', response.status);
+      return onPaths((response.data as { entries: MemoryEntry[] }).entries, paths);
+    },
+    writeEntry: (entry) => change('write', { entry }),
+    mergeEntry: (id, source, text) => change('merge', { id, source, ...(text !== null && { text }) }),
+    retireEntry: (id) => change('retire', { id }),
   };
 }
 
@@ -188,21 +348,32 @@ export async function appendMemoryLine(store: MemoryStore, file: string, entry: 
   await store.append(file, [JSON.stringify(redactSecretsDeep(entry))], commitMessage(message));
 }
 
+/**
+ * Reads `path`. A missing file gives no sha and no text, and any other failure of the read throws. A file over 1 MB,
+ * whose content the contents API leaves out, is read as its blob, and one whose blob fails gives its sha and no text.
+ */
 async function fetchStoredFile(
   octokit: Octokit,
   owner: string,
   repo: string,
   path: string,
 ): Promise<StoredFile> {
+  let data: Awaited<ReturnType<Octokit['rest']['repos']['getContent']>>['data'];
   try {
-    const { data } = await octokit.rest.repos.getContent({ owner, repo, path });
-    if (!('sha' in data)) return { text: null };
-    const text = 'content' in data && data.encoding === 'base64'
-      ? Buffer.from(data.content, 'base64').toString('utf-8')
-      : null;
-    return { sha: data.sha, text };
-  } catch {
-    return { text: null };
+    ({ data } = await octokit.rest.repos.getContent({ owner, repo, path }));
+  } catch (error: unknown) {
+    if ((error as { status?: number }).status === 404) return { text: null };
+    throw error;
+  }
+  if (!('sha' in data)) return { text: null };
+  if ('content' in data && data.encoding === 'base64') return { sha: data.sha, text: Buffer.from(data.content, 'base64').toString('utf-8') };
+  if (data.type !== 'file') return { sha: data.sha, text: null };
+  try {
+    const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: data.sha });
+    return { sha: data.sha, text: Buffer.from(blob.data.content, blob.data.encoding === 'base64' ? 'base64' : 'utf-8').toString('utf-8') };
+  } catch (error) {
+    core.info(`Could not read the blob of ${path}: ${error}`);
+    return { sha: data.sha, text: null };
   }
 }
 

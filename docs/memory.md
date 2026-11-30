@@ -63,6 +63,30 @@ memory:
   Each line carries `"format": 2`. A line written before Manki counted these outcomes has no `format`, and counts `fixed`, `dismissed` and `untouched` by the old rules, where any change to a finding's lines counted as fixed. Whether a resolve counted is decided with `author_clear_role` at the base branch commit GitHub recorded for the PR, which is from before the merge. A PR that changes the setting is therefore counted under the old value. It is recorded whenever `memory.enabled` is true. To read the totals, run `npm run fix-rate-report -- <path to fix-rate.jsonl> [more paths]` in a manki checkout, which prints one markdown table per dimension, and the lines without `format` in tables of their own under "Old format", so no table mixes the two.
 - **Fix-rate calibration**: At the start of each round Manki reads the newest 500 lines of `metrics/fix-rate.jsonl` and works out how often posted findings of each class were fixed. Only lines with `format` count, so a change to a finding's lines alone is never read as a fix. A class is the severity and the first reviewer's model, plus the category once that finer class has 20 posted findings. The round record stores the class and its fix rate in the `calibration` field of each posted blocker, warning and note, except a security finding or a tool alert. It sets `wouldLower` when the class has at least 20 posted findings and fewer than 30% of them were fixed, and the record's `meta.calibrationLowered` counts those findings. Manki only measures this for now: no grade, posting or approval changes. Without the file, or when it cannot be read, the round records nothing.
 
+## Memory entries
+
+Manki is building a memory of entries that it stores itself, each tied to code. Nothing writes or reads entries during a review yet, so they change no review for now.
+
+An entry is a **decision** or a **fact**. A decision says that a person with write access dismissed one warning or note on specific lines as intended. It will be able to hide the same finding on the same unchanged lines. A fact is something reviewers should know, such as "the input is already checked in `parse.ts:40`". It only informs and never hides anything.
+
+Each entry holds one short sentence (`text`), the maintainer's own words (`words`), its scope, the cited file and lines with a hash, the finding's `category`, the finding's severity for a decision, its sources (the thread or comment URL and who decided), a `score` that starts at 2, `hits`, `last_hit`, `created_at` and a status, `active` or `retired`. The hash covers the cited lines and two lines on each side with all whitespace removed, so a reformat keeps it and an edit changes it.
+
+**Scope.** Where a memory starts decides what it covers:
+
+- A line thread ties it to those lines and their hash. A decision always has this scope.
+- A file thread ties it to the file.
+- A comment in the PR conversation gets a scope inferred from its words and the PR's files: a path glob for a file, folder or module, which must match a file of the PR, or a symbol, which the words must name. It is repo-wide only when the words name no code. At most 20 repo-wide facts stay active, and past that the one unused the longest is retired.
+
+**Write-time check.** Code refuses a memory from a blocker, a security finding or a tool alert, and one from a person without write access, which it checks through the GitHub API. It also refuses cited lines that are not in the repository. Then one call on the `dedup` model writes the sentence, infers the scope of a PR conversation comment, and compares the memory with at most 10 existing entries that code picks: those on the same lines, in the same file, on an overlapping scope, and the repo-wide facts. The model's answer decides what happens:
+
+- **Same**: the memory merges into the existing entry. Its score rises by 1, the new source is added, and the more precise sentence is kept. A merge needs the same kind and the same scope on the same place, so it never widens a scope, and decisions merge only on the same lines with the same hash. Otherwise the memory is kept beside the existing entry.
+- **Contradicts**: the older entry is retired and the new one is written.
+- **Related**: both are kept.
+
+A failed or unclear check saves nothing. Secret values are redacted from the sentence, the words and the source before the entry is written.
+
+**Where entries live.** The token service keeps a public repo's entries. A repo with its own `memory.repo` keeps them in `entries.json` in the repo's folder, which holds the id the next entry gets so no id is used again. That file keeps at most 200 active decisions and 300 active facts, retiring the ones unused the longest past that, and drops an entry 30 days after it was retired.
+
 ## Review memory token
 
 Needed only for your own memory repository in `memory.repo`. The central memory needs no token, and a `memory_repo_token` without `memory.repo` is unused. This is a fine-grained PAT scoped to the memory repo only.
