@@ -198,9 +198,14 @@ function withoutStatementFold(answer: string): string {
 function latestAnswer(bot: BotIdentity, comments: ReadonlyArray<Pick<ThreadCommentNode, 'body' | 'author'>>): string | undefined {
   const answer = sinceLastRaise(bot, comments).filter(c => isBotLogin(bot, c.author?.login) && !!c.body
     && (REPLY_OUTCOME_RE.test(c.body) || !!ledOutcome(c.body) || hasOwnMarker(c.body, FOUND_AGAIN_MARKER, COMMENT_MARKER))).pop();
-  const text = answer && withoutStatementFold(answer.body.split('\n\n<!--')[0]).trim();
-  const outcome = answer && ledOutcome(answer.body);
-  return text !== undefined && outcome ? `${outcome}. ${text}` : text;
+  return answer && answerText(answer.body);
+}
+
+/** Returns the text of `body`, one of Manki's answers, without its markers and led by the outcome `ledOutcome` reads from it. */
+function answerText(body: string): string {
+  const text = withoutStatementFold(body.split('\n\n<!--')[0]).trim();
+  const outcome = ledOutcome(body);
+  return outcome ? `${outcome}. ${text}` : text;
 }
 
 /** Returns the issue of Manki's latest `filedIssueReply` since `sinceLastRaise`, which a later answer in the thread does not replace. */
