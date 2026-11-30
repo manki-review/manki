@@ -150,9 +150,9 @@ export function decisionOf(
 ): { reason: DecisionReason; by: string } | undefined {
   if (posted.outcome !== 'dismissed' || posted.changed !== false || !thread || !decidable(posted.entry)) return undefined;
   const replier = thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? thread.authorReplyLogin : undefined;
-  if (thread.decidedWithoutFix && thread.waiver === 'dismiss') return replier ? { reason: 'dismiss', by: replier } : undefined;
-  if (thread.decidedWithoutFix && thread.waiver === 'Withdrawn') return replier && thread.answerPlaces?.length ? { reason: 'withdrawn', by: replier } : undefined;
-  return thread.resolvedByLogin ? { reason: 'resolved', by: thread.resolvedByLogin } : undefined;
+  if (thread.waiver === 'dismiss') return replier ? { reason: 'dismiss', by: replier } : undefined;
+  if (thread.waiver === 'Withdrawn') return replier && thread.answerPlaces?.length ? { reason: 'withdrawn', by: replier } : undefined;
+  return !thread.waiver && thread.resolvedByLogin ? { reason: 'resolved', by: thread.resolvedByLogin } : undefined;
 }
 
 /**
@@ -164,7 +164,7 @@ export function factSources(posted: PostedOutcome[], threads: ReadonlyMap<string
   const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
   return posted.flatMap(({ entry, commitSha }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
-    const withdrawn = thread?.decidedWithoutFix && thread.waiver === 'Withdrawn' && thread.answer
+    const withdrawn = thread?.waiver === 'Withdrawn' && thread.answer
       && !!thread.authorReplyLogin && writers.has(thread.authorReplyLogin) ? [{ sentence: thread.answer, places: places(thread.answerPlaces) }] : [];
     const refuted = [entry.refutation, entry.pairRefutation].flatMap(r => (r && r.outcome !== 'unsettled' ? [{ sentence: r.reason, places: places(r.proof), commitSha }] : []));
     return [...withdrawn, ...refuted].filter(fact => fact.places.length > 0).map(fact => ({

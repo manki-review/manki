@@ -67,6 +67,7 @@ describe('decisionOf', () => {
     ['a tool alert', posted({}, { toolSource: 'eslint' }), thread({ resolvedByLogin: 'maintainer' }), undefined],
     ['changed lines', posted({ changed: true }), thread({ resolvedByLogin: 'maintainer' }), undefined],
     ['lines not compared', posted({ changed: undefined }), thread({ resolvedByLogin: 'maintainer' }), undefined],
+    ['a resolve after a recorded clearing by the PR author', posted(), thread({ waiver: 'override', resolvedByLogin: 'maintainer' }), undefined],
     ['a deferral', posted({ outcome: 'deferred' }), thread({ decidedWithoutFix: true, waiver: 'Agreed', authorReplyLogin: 'maintainer' }), undefined],
     ['a fix', posted({ outcome: 'fixed' }), thread({ resolvedByLogin: 'maintainer' }), undefined],
     ['no thread', posted(), undefined, undefined],
