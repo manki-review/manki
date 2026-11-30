@@ -2414,7 +2414,7 @@ describe('postReview body lead', () => {
 
   it('names why memory was skipped and the fix under the lead, and keeps the approval', async () => {
     const approved = await postedBody(ready);
-    const memorySkip = 'this repo is private, and the central memory repository keeps only public repos\' memory. Set `memory.repo` to a private memory repo of the same owner, and pass `memory_repo_token`.';
+    const memorySkip = 'this repo is private, and the central memory keeps only public repos\' memory. Set `memory.repo` to a private memory repo of the same owner, and pass `memory_repo_token`.';
     const { approvalHeld } = await postReview(mockOctokit, 'owner', 'repo', 1, 'abcdef1234', ready, diff, undefined, undefined, { memorySkip });
     const { body, event } = mockCreateReview.mock.calls.at(-1)![0] as { body: string; event: string };
     const [verdict, ...rest] = approved.body.split('\n\n');

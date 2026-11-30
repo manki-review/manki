@@ -6,16 +6,15 @@ import { stringifyFindingFingerprint } from './finding-fingerprint';
 import { authorClearRole, BotIdentity, fetchInterRoundDiff, fetchPRComments, isBotLogin } from './github';
 import { filedFromReviews } from './issue-tick';
 import { compareVersions } from './lockfile';
-import { appendMemoryLine, MemoryStore } from './memory';
+import { MemoryStore } from './memory';
 import { fetchRecapState, isGuarded, judgeAddressedThreadIds, PreviousFinding } from './recap';
 import { dismissedWarnings } from './review';
 import { AuthorClearRole, citesEvidence, Finding, FindingCalibration, FindingFingerprint, FindingFingerprintEntry, isSecurityFinding, migrateStoredSeverities, ParsedDiff, RoundContext } from './types';
-import { sanitizeTokens } from './utils';
+import { redactSecretsDeep, sanitizeTokens } from './utils';
 
 type Octokit = ReturnType<typeof github.getOctokit>;
 
-const FIX_RATE_FILE = 'metrics/fix-rate.jsonl';
-/** The newest lines of the fix-rate history a round reads. */
+/** The newest rows of the fix-rate history a round reads. */
 const HISTORY_LINES = 500;
 /** The fewest posted findings a class needs before its fix rate counts. */
 const MIN_POSTED = 20;
@@ -87,8 +86,8 @@ interface BodyFate {
 /**
  * Records the `OUTCOMES` of the posted findings of a merged pull request, per severity, specialist and category
  * (`counts`) and per severity, check status, tool evidence, category, effort, whether the finding had evidence and
- * whether the judge checked it (`calibration`). Writes one JSON line to the job summary, and appends it to
- * `metrics/fix-rate.jsonl` in the repo's memory when `memory` is given. The line carries the class, group and config
+ * whether the judge checked it (`calibration`). Writes one JSON line to the job summary, and records it as the PR's
+ * fix-rate row in the repo's memory when `memory` is given. The line carries the class, group and config
  * digest of the last round that recorded them, and the lowest Manki version of the rounds.
  */
 export async function recordFixRate(
@@ -178,7 +177,7 @@ export async function recordFixRate(
 
   if (!memory) return;
   try {
-    await appendMemoryLine(memory, FIX_RATE_FILE, record, `Record fix rate of ${owner}/${repo}#${pr.number}`);
+    await memory.appendFixRate(redactSecretsDeep(record) as typeof record, `Record fix rate of ${owner}/${repo}#${pr.number}`);
   } catch (error) {
     core.warning(`Failed to append the fix rate to ${memory.name}: ${sanitizeTokens(String(error))}`);
   }
@@ -375,14 +374,13 @@ export function aggregateFixRates(lines: string[]): FixRateHistory {
   return history;
 }
 
-/** Reads the newest `HISTORY_LINES` lines of the repo's fix-rate history. Returns nothing when the file is missing, and throws when it cannot be read. */
+/** Reads the newest `HISTORY_LINES` rows of the repo's fix-rate history. Returns nothing when there is none, and throws when it cannot be read. */
 export async function readFixRateHistory(memory: MemoryStore): Promise<FixRateHistory | undefined> {
-  const { text } = await memory.read(FIX_RATE_FILE);
-  if (text === null) {
+  const lines = await memory.readFixRate(HISTORY_LINES);
+  if (lines.length === 0) {
     core.info(`No fix-rate history in ${memory.name}, no calibration is recorded`);
     return undefined;
   }
-  const lines = text.split('\n').filter(line => line.trim()).slice(-HISTORY_LINES);
   const history = aggregateFixRates(lines);
   core.info(`Read ${lines.length} fix-rate lines from ${memory.name}`);
   return history;
