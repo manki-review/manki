@@ -20,6 +20,7 @@ import { handleBoxCommand, handleReviewCommentReply, handleReviewCommentCommand,
 import { isEmptyInterRoundDiff } from './judge';
 import { isParsedLockfile, LockfileDiff, lockfilesLast, readLockfileChanges, withLockfiles } from './lockfile';
 import { MemoryRefusedError, MemorySkip, openMemoryStore } from './memory';
+import type { MemoryAccess } from './memory-commands';
 import { githubLines, mergedRecords, saveMergedMemory } from './memory-merge';
 import type { MemoryWrites } from './memory-merge';
 import { MCP_SERVER_COMMAND, runMcpServer } from './mcp-server';
@@ -2716,7 +2717,30 @@ async function handleInteraction(): Promise<void> {
   if (!built) return;
   const { client } = built;
 
-  await handlePRComment(octokit, bot, client, owner, repo, prNumber, config, held, closedUnknown);
+  await handlePRComment(octokit, bot, client, owner, repo, prNumber, config, held, closedUnknown, memoryAccess(octokit, config, owner, repo, prNumber, true));
+}
+
+/**
+ * Returns `closedPaths` with the open path of each file pull request `prNumber` renames into or out of a closed path,
+ * which holds the closed file's text at the base or the head. Throws when the PR's diff cannot be read.
+ */
+async function closedWithMoves(octokit: Octokit, owner: string, repo: string, prNumber: number, closedPaths: readonly string[]): Promise<readonly string[]> {
+  return closedPaths.length > 0 ? reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths).closedPaths : closedPaths;
+}
+
+/**
+ * Returns how a memory command on `number`, a pull request when `isPr`, opens the repo's review memory as `config` sets
+ * it. It closes the paths a review of the PR closes, and builds the client of the `dedup` model only when a command needs it.
+ */
+function memoryAccess(octokit: Octokit, config: ReviewConfig, owner: string, repo: string, number: number, isPr: boolean): MemoryAccess {
+  return {
+    open: async () => {
+      const { store, skip } = await openMemoryStore(octokit, config.memory, owner, repo, number);
+      if (!store) return { skip: skip ? skip.message.replace(/\.$/, '') : 'review memory is off for this repository (`memory.enabled`)' };
+      const closedPaths = isPr ? await closedWithMoves(octokit, owner, repo, number, config.closed_paths ?? []) : config.closed_paths ?? [];
+      return { store, client: () => buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()), closedPaths };
+    },
+  };
 }
 
 async function handleIssueInteraction(): Promise<void> {
@@ -2733,7 +2757,7 @@ async function handleIssueInteraction(): Promise<void> {
   const { octokit, bot } = await getAuth();
   const { config, held } = await loadEventConfig(octokit, owner, repo, eventBranch(payload.repository?.default_branch, 'default branch'));
 
-  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, config, held);
+  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, config, held, undefined, memoryAccess(octokit, config, owner, repo, issueNumber, !!payload.issue?.pull_request));
 }
 
 /** Runs both tick handlers of an edited review or review comment, so one failing does not skip the other. The first error is rethrown. */
@@ -2866,7 +2890,7 @@ async function handleReviewCommentInteraction(): Promise<void> {
   const command = parseCommand(body);
   if (command.type !== 'generic') {
     if (prNumber) {
-      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, config.author_clear_role);
+      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, config.author_clear_role, memoryAccess(octokit, config, owner, repo, prNumber, true));
     } else {
       core.warning('Cannot handle command — pull request number not available');
     }
@@ -2879,10 +2903,9 @@ async function handleReviewCommentInteraction(): Promise<void> {
     // The reply handler replaces the payload's PR when its head moves, so the head is read on each call.
     const loadWorkspace = async (commit: string | undefined = payload.pull_request?.head?.sha) => {
       if (!commit || !baseRef) return undefined;
-      let closedPaths = config.closed_paths ?? [];
+      let closedPaths: readonly string[];
       try {
-        // The open path of a file the PR renames into or out of a closed path holds the closed file's text at the base or the head.
-        if (closedPaths.length > 0) closedPaths = reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths).closedPaths;
+        closedPaths = await closedWithMoves(octokit, owner, repo, prNumber, config.closed_paths ?? []);
       } catch (error) {
         core.warning(`Could not read the PR's diff to find the files it moves into or out of a closed path, so the reply runs without tools: ${failureReason(error)}`);
         return undefined;

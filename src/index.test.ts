@@ -158,6 +158,8 @@ jest.mock('./memory', () => ({
 }));
 
 const MEMORY_STORE = { name: 'test-owner/review-memory' } as memoryModule.MemoryStore;
+/** What a memory command gets to open the review memory with. */
+const MEMORY_ACCESS = { open: expect.any(Function) };
 
 jest.mock('./recap', () => ({
   fetchRecapState: jest.fn().mockResolvedValue({ previousFindings: [], priorRounds: [] }),
@@ -785,7 +787,7 @@ describe('run', () => {
 
       expect(jest.mocked(interaction.handlePRComment)).toHaveBeenCalledWith(
         expect.anything(), TEST_BOT, null, 'test-owner', 'test-repo', 10,
-        expect.anything(), false,
+        expect.anything(), false, undefined, MEMORY_ACCESS,
       );
     });
   });
@@ -1622,7 +1624,7 @@ describe('hasBotReviewOnCommit head-SHA dedupe gate', () => {
 
     expect(jest.mocked(ghUtils.hasBotReviewOnCommit)).not.toHaveBeenCalled();
     expect(jest.mocked(interaction.handleReviewCommentCommand)).toHaveBeenCalledWith(
-      expect.anything(), expect.anything(), 'test-owner', 'test-repo', 7, 99, { type: 'help', args: '' }, 'write',
+      expect.anything(), expect.anything(), 'test-owner', 'test-repo', 7, 99, { type: 'help', args: '' }, 'write', MEMORY_ACCESS,
     );
     const skipCalls = mockOctokitInstance.rest.issues.createComment.mock.calls.filter(
       (c: [{ body: string }]) => c[0].body.includes('Review skipped'),
@@ -8325,6 +8327,24 @@ describe('handleInteraction', () => {
     expect(jest.mocked(interaction.handlePRComment)).not.toHaveBeenCalled();
   });
 
+  it('closes for a memory command on a PR what a review of it closes, also a file the PR moved out of a closed path', async () => {
+    jest.mocked(core.getInput).mockImplementation((name: string) => (name === 'claude_code_oauth_token' ? 'oauth-tok' : ''));
+    jest.mocked(configModule.loadConfig).mockReturnValueOnce({ ...jest.requireActual<typeof import('./config')>('./config').DEFAULT_CONFIG, memory: { enabled: true, repo: '' }, closed_paths: ['secret/**'] });
+    // The review's rule adds the open path of the moved file.
+    jest.mocked(ghUtils.fetchPRDiff).mockResolvedValueOnce('the diff');
+    const reviewable = jest.mocked(diffModule.reviewableDiff).getMockImplementation()!;
+    jest.mocked(diffModule.reviewableDiff).mockImplementationOnce((raw, exclude, closed) => ({ ...reviewable(raw, exclude, closed), closedPaths: [...closed ?? [], '/src/moved.ts'] }));
+    setContext({ eventName: 'issue_comment', payload: { action: 'created', comment: { body: '@manki remember x' }, issue: { number: 7, pull_request: { url: 'https://...' } } } });
+
+    await handleInteraction();
+
+    const { open } = jest.mocked(interaction.handlePRComment).mock.calls[0][9]!;
+    jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
+    const opened = await open();
+    expect('closedPaths' in opened && opened.closedPaths).toEqual(['secret/**', '/src/moved.ts']);
+    expect(diffModule.reviewableDiff).toHaveBeenLastCalledWith('the diff', [], ['secret/**']);
+  });
+
   it('routes PR comment to handlePRComment with correct params', async () => {
     jest.mocked(core.getInput).mockImplementation((name: string) =>
       name === 'claude_code_oauth_token' ? 'oauth-tok' : '',
@@ -8353,6 +8373,7 @@ describe('handleInteraction', () => {
       expect.anything(),  // config
       false,              // the config was read
       undefined,          // the config says which paths it closes
+      MEMORY_ACCESS,
     );
 
     // A config that cannot be read reaches the command handler as held, so its check approves nothing.
@@ -8624,7 +8645,7 @@ describe('handleIssueInteraction', () => {
       TEST_BOT,
       null,               // no claude client for issue interactions
       'test-owner', 'test-repo', 15,
-      expect.anything(), false,
+      expect.anything(), false, undefined, MEMORY_ACCESS,
     );
   });
 
@@ -8638,9 +8659,18 @@ describe('handleIssueInteraction', () => {
     await handleIssueInteraction();
 
     expect(jest.mocked(ghUtils.readConfigFile).mock.calls.map(call => call[3])).toEqual(['trunk']);
-    // A command saves nothing to review memory, so it never opens the store.
+    // Only a memory command opens the store, when it runs, with the config of the default branch.
     expect(memoryModule.openMemoryStore).not.toHaveBeenCalled();
     expect(jest.mocked(interaction.handlePRComment).mock.calls[0][6]?.memory?.enabled).toBe(true);
+    const { open } = jest.mocked(interaction.handlePRComment).mock.calls[0][9]!;
+    jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
+    // An issue has no diff, so only `closed_paths` closes files.
+    expect(await open()).toEqual({ store: MEMORY_STORE, client: expect.any(Function), closedPaths: [] });
+    expect(memoryModule.openMemoryStore).toHaveBeenLastCalledWith(expect.anything(), { enabled: true, repo: '' }, 'test-owner', 'test-repo', 15);
+    jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ skip: { reason: 'refused', message: 'the token service refused memory.' } });
+    expect(await open()).toEqual({ skip: 'the token service refused memory' });
+    jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({});
+    expect(await open()).toEqual({ skip: 'review memory is off for this repository (`memory.enabled`)' });
 
     jest.mocked(interaction.handlePRComment).mockClear();
     setContext({ eventName: 'issue_comment', payload: { action: 'created', comment, issue: { number: 15 } } });
