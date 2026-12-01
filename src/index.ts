@@ -2721,6 +2721,14 @@ async function handleInteraction(): Promise<void> {
 }
 
 /**
+ * Returns `closedPaths` with the open path of each file pull request `prNumber` renames into or out of a closed path,
+ * which holds the closed file's text at the base or the head. Throws when the PR's diff cannot be read.
+ */
+async function closedWithMoves(octokit: Octokit, owner: string, repo: string, prNumber: number, closedPaths: readonly string[]): Promise<readonly string[]> {
+  return closedPaths.length > 0 ? reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths).closedPaths : closedPaths;
+}
+
+/**
  * Returns how a memory command on `number` opens the repo's review memory as `config` sets it, and builds the client
  * of the `dedup` model only when a command needs it.
  */
@@ -2895,10 +2903,9 @@ async function handleReviewCommentInteraction(): Promise<void> {
     // The reply handler replaces the payload's PR when its head moves, so the head is read on each call.
     const loadWorkspace = async (commit: string | undefined = payload.pull_request?.head?.sha) => {
       if (!commit || !baseRef) return undefined;
-      let closedPaths = config.closed_paths ?? [];
+      let closedPaths: readonly string[];
       try {
-        // The open path of a file the PR renames into or out of a closed path holds the closed file's text at the base or the head.
-        if (closedPaths.length > 0) closedPaths = reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths).closedPaths;
+        closedPaths = await closedWithMoves(octokit, owner, repo, prNumber, config.closed_paths ?? []);
       } catch (error) {
         core.warning(`Could not read the PR's diff to find the files it moves into or out of a closed path, so the reply runs without tools: ${failureReason(error)}`);
         return undefined;
