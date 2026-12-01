@@ -20,7 +20,7 @@ const INPUT = { words: 'The caller checks the input of `parse`.', by: 'alice', u
 /** Memory that opens `store`, with `src/secret.ts` closed. */
 function access(store: Partial<MemoryStore> = {}): MemoryAccess & { client: jest.Mock } {
   const client = jest.fn(() => CLIENT);
-  return { open: async () => ({ store: store as MemoryStore, client }), closedPaths: ['src/secret.ts'], client };
+  return { open: async () => ({ store: store as MemoryStore, client, closedPaths: ['src/secret.ts'] }), client };
 }
 
 describe('memory commands', () => {
@@ -75,7 +75,7 @@ describe('memory commands', () => {
     expect(await remember(octokit, 'o', 'r', { ...INPUT, by: 'visitor' }, at, access())).toBe('Nothing was saved, since only people with write access can save memory.');
     expect(await remember(octokit, 'o', 'r', { ...INPUT, by: undefined }, at, access())).toBe('Nothing was saved, since only people with write access can save memory.');
     expect(await remember(octokit, 'o', 'r', INPUT, at, undefined)).toBe('Nothing was saved, since review memory is off for this repository (`memory.enabled`).');
-    const skipped: MemoryAccess = { open: async () => ({ skip: 'the memory repo is not private' }), closedPaths: [] };
+    const skipped: MemoryAccess = { open: async () => ({ skip: 'the memory repo is not private' }) };
     expect(await remember(octokit, 'o', 'r', INPUT, at, skipped)).toBe('Nothing was saved, since the memory repo is not private.');
     expect(at).not.toHaveBeenCalled();
     expect(saveMemory).not.toHaveBeenCalled();
@@ -83,7 +83,7 @@ describe('memory commands', () => {
     jest.mocked(saveMemory).mockRejectedValue(new Error('the token service answered 502'));
     expect(await remember(octokit, 'o', 'r', INPUT, at, access())).toBe('Could not save this memory. The run log has the reason.');
     expect(core.warning).toHaveBeenCalledWith(`Failed to save the memory from ${INPUT.url}: Error: the token service answered 502`);
-    const failing: MemoryAccess = { open: async () => { throw new Error('no dedup credentials'); }, closedPaths: [] };
+    const failing: MemoryAccess = { open: async () => { throw new Error('no dedup credentials'); } };
     expect(await remember(octokit, 'o', 'r', INPUT, at, failing)).toBe('Could not save this memory. The run log has the reason.');
   });
 

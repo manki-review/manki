@@ -223,6 +223,19 @@ const MAX_REPLY_DEPTH = 20;
 
 type ReviewComment = Awaited<ReturnType<Octokit['rest']['pulls']['getReviewComment']>>['data'];
 
+/** Answers a memory command in a comment someone other than its author edited, which runs nothing. */
+const EDITED_BY_OTHER = 'Nothing changed, since a memory command runs only for the author of its comment, and someone else edited this one.';
+
+/**
+ * Returns the author of the comment that runs a memory command, who is credited with it and needs write access. An
+ * edit by anyone else gives nobody, since the words are not the editor's.
+ */
+function memoryCommandAuthor(): string | undefined {
+  const { action, comment, sender } = github.context.payload;
+  const author: string | undefined = comment?.user?.login;
+  return action === 'edited' && sender?.login?.toLowerCase() !== author?.toLowerCase() ? undefined : author;
+}
+
 /**
  * Returns where a fact remembered in the review thread of comment `commentId` is tied: the lines of the thread's first
  * comment at its commit, the file of a thread on a file or on removed lines, or the lines an outdated thread was posted on.
@@ -1001,16 +1014,18 @@ export async function handlePRComment(
       break;
     }
     case 'remember':
+    case 'forget': {
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
-      await postNote(await remember(
-        octokit, owner, repo, { words: rememberedWords(body), by: payload.sender?.login, url: comment.html_url ?? '' },
-        () => conversationPlace(octokit, owner, repo, issueNumber), memory,
-      ));
+      const by = memoryCommandAuthor();
+      if (!by) await postNote(EDITED_BY_OTHER);
+      else if (command.type === 'forget') await postNote(await forget(octokit, owner, repo, command.args, by, memory));
+      else {
+        await postNote(await remember(
+          octokit, owner, repo, { words: rememberedWords(body), by, url: comment.html_url ?? '' }, () => conversationPlace(octokit, owner, repo, issueNumber), memory,
+        ));
+      }
       break;
-    case 'forget':
-      await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
-      await postNote(await forget(octokit, owner, repo, command.args, payload.sender?.login, memory));
-      break;
+    }
     case 'check':
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
       await answerOrSayWhy(octokit, owner, repo, issueNumber, () => handleCheck(octokit, bot, owner, repo, issueNumber, config, configHeld));
@@ -1421,8 +1436,8 @@ export async function handleReviewCommentCommand(
     case 'forget': {
       await reactToReviewComment(octokit, owner, repo, commentId, 'eyes');
       const { comment } = github.context.payload;
-      const by: string | undefined = github.context.payload.sender?.login;
-      const note = command.type === 'remember'
+      const by = memoryCommandAuthor();
+      const note = !by ? EDITED_BY_OTHER : command.type === 'remember'
         ? await remember(octokit, owner, repo, { words: rememberedWords(comment?.body ?? ''), by, url: comment?.html_url ?? '' }, () => threadPlace(octokit, owner, repo, commentId), memory)
         : await forget(octokit, owner, repo, command.args, by, memory);
       await octokit.rest.pulls.createReplyForReviewComment({ owner, repo, pull_number: prNumber, comment_id: commentId, body: withMarkers(note, BOT_MARKER) });

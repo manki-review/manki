@@ -639,13 +639,13 @@ describe('handlePRComment', () => {
     // The fake answer shows what the command got and where it ties the fact.
     jest.mocked(memoryCommands.remember).mockImplementation(async (_octokit, _owner, _repo, input, at) => JSON.stringify({ input, at: await at() }));
     jest.mocked(memoryCommands.forget).mockImplementation(async (_octokit, _owner, _repo, args, by) => `forget ${args} by ${by}`);
-    const memory = { open: jest.fn(), closedPaths: [] };
+    const memory = { open: jest.fn() };
     const answer = (input: object, at: object) => `${JSON.stringify({ input, at })}\n\n<!-- manki -->`;
     const words = '`Parse` returns null\non empty input.';
 
     // In the PR conversation the check infers the scope from the PR's files, read at the PR head.
     const said = { words, by: 'alice', url: 'https://github.com/o/r/pull/1#issuecomment-42' };
-    setContext({ comment: { id: 42, body: `@manki remember ${words}`, html_url: said.url, user: { type: 'User' } }, sender: { login: 'alice' } });
+    setContext({ comment: { id: 42, body: `@manki remember ${words}`, html_url: said.url, user: { type: 'User', login: 'alice' } }, sender: { login: 'alice' } });
     const onPr = createMockOctokit();
     onPr.rest.pulls.get.mockResolvedValue({ data: { head: { sha: 'head-sha' } } });
     onPr.paginate.mockResolvedValue([{ filename: 'src/parse.ts' }, { filename: 'src/main.ts' }]);
@@ -657,12 +657,12 @@ describe('handlePRComment', () => {
     expect(jest.mocked(memoryCommands.remember).mock.calls[0][5]).toBe(memory);
 
     // On an issue there are no PR files, and lines are read on the default branch.
-    setContext({ comment: { id: 43, body: `@manki remember ${words}`, html_url: said.url, user: { type: 'User' } }, sender: { login: 'alice' }, issue: { number: 5 }, repository: { default_branch: 'trunk' } });
+    setContext({ comment: { id: 43, body: `@manki remember ${words}`, html_url: said.url, user: { type: 'User', login: 'alice' } }, sender: { login: 'alice' }, issue: { number: 5 }, repository: { default_branch: 'trunk' } });
     const onIssue = createMockOctokit();
     await handlePRComment(onIssue, TEST_BOT, null, 'test-owner', 'test-repo', 5, undefined, false, undefined, memory);
     expect(jest.mocked(onIssue.rest.issues.createComment).mock.calls[0][0].body).toBe(answer(said, { origin: { from: 'comment', prFiles: [] }, ref: 'trunk' }));
 
-    setContext({ comment: { id: 44, body: '@manki forget 7', user: { type: 'User' } }, sender: { login: 'alice' } });
+    setContext({ comment: { id: 44, body: '@manki forget 7', user: { type: 'User', login: 'alice' } }, sender: { login: 'alice' } });
     const forgot = createMockOctokit();
     await handlePRComment(forgot, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, false, undefined, memory);
     expect(jest.mocked(forgot.rest.issues.createComment).mock.calls[0][0].body).toBe('forget 7 by alice\n\n<!-- manki -->');
@@ -670,7 +670,7 @@ describe('handlePRComment', () => {
 
     // In a review thread the fact is tied to the thread's first comment, and the answer goes into the thread.
     const inThread = async (root: object, reply = false) => {
-      setContext({ comment: { id: 56, body: `/manki remember ${words}`, html_url: said.url, ...(reply && { in_reply_to_id: 50 }) }, sender: { login: 'alice' } });
+      setContext({ comment: { id: 56, body: `/manki remember ${words}`, html_url: said.url, user: { login: 'alice' }, ...(reply && { in_reply_to_id: 50 }) }, sender: { login: 'alice' } });
       const octokit = createMockOctokit();
       octokit.rest.pulls.getReviewComment.mockImplementation(async ({ comment_id }: { comment_id: number }) => ({
         data: comment_id === 56 && reply ? { in_reply_to_id: 50 } : { path: 'src/parse.ts', commit_id: 'head-sha', original_commit_id: 'old-sha', side: 'RIGHT', subject_type: 'line', start_line: null, original_start_line: null, ...root },
@@ -692,6 +692,34 @@ describe('handlePRComment', () => {
     // An outdated thread ties it to the lines it was posted on, at the commit it was posted on.
     expect(await inThread({ line: null, original_line: 8, original_start_line: 6 })).toEqual(lines(6, 8, 'old-sha'));
     expect(await inThread({ line: null, original_line: null })).toEqual(file);
+  });
+
+  it.each([
+    ['created by its author', 'created', 'alice', 'alice'],
+    ['edited by its author', 'edited', 'Alice', 'alice'],
+    ['edited by someone else', 'edited', 'bob', undefined],
+  ])('credits a memory command in a comment %s to the comment\'s author only', async (_, action, editor, credited) => {
+    jest.mocked(memoryCommands.remember).mockImplementation(async (_octokit, _owner, _repo, input) => `remember by ${input.by}`);
+    jest.mocked(memoryCommands.forget).mockImplementation(async (_octokit, _owner, _repo, args, by) => `forget by ${by}`);
+    const edited = 'Nothing changed, since a memory command runs only for the author of its comment, and someone else edited this one.';
+    for (const command of ['remember the input is checked', 'forget 7']) {
+      jest.mocked(memoryCommands.remember).mockClear();
+      jest.mocked(memoryCommands.forget).mockClear();
+      // The words are the author's, so an edit by a writer never saves them as the writer's.
+      setContext({ action, comment: { id: 42, body: `@manki ${command}`, user: { type: 'User', login: 'alice' } }, sender: { login: editor } });
+      const octokit = createMockOctokit();
+      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, false, undefined, { open: jest.fn() });
+      const name = command.split(' ')[0];
+      expect(jest.mocked(octokit.rest.issues.createComment).mock.calls[0][0].body).toBe(`${credited ? `${name} by ${credited}` : edited}\n\n<!-- manki -->`);
+
+      const inThread = createMockOctokit();
+      await handleReviewCommentCommand(inThread, TEST_BOT, 'test-owner', 'test-repo', 1, 56, parseCommand(`@manki ${command}`), undefined, { open: jest.fn() });
+      expect(jest.mocked(inThread.rest.pulls.createReplyForReviewComment).mock.calls[0][0].body).toBe(`${credited ? `${name} by ${credited}` : edited}\n\n<!-- manki -->`);
+      if (!credited) {
+        expect(memoryCommands.remember).not.toHaveBeenCalled();
+        expect(memoryCommands.forget).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it('dispatches check command', async () => {

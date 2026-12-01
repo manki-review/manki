@@ -10,12 +10,11 @@ import type { LLMClient } from './providers';
 type Octokit = ReturnType<typeof github.getOctokit>;
 
 /**
- * What a memory command needs, opened only when one runs: the store and a builder of the `dedup` model's client, or
- * why the repo uses no memory. `closedPaths` are the repo's `closed_paths`, whose files a fact never cites.
+ * What a memory command needs, opened only when one runs: the store, a builder of the `dedup` model's client and the
+ * paths closed as a review closes them, whose files a fact never cites. Or why the repo uses no memory.
  */
 export interface MemoryAccess {
-  open: () => Promise<{ store: MemoryStore; client: () => LLMClient } | { skip: string }>;
-  closedPaths: readonly string[];
+  open: () => Promise<{ store: MemoryStore; client: () => LLMClient; closedPaths: readonly string[] } | { skip: string }>;
 }
 
 /** Where a fact was posted: its origin, and the commit at which the lines it cites are read. */
@@ -64,7 +63,7 @@ export async function remember(
     const opened = memory ? await memory.open() : { skip: MEMORY_OFF };
     if ('skip' in opened) return `Nothing was saved, since ${opened.skip}.`;
     const { origin, ref } = await at();
-    const files = openRepoFiles(githubRepoFiles(octokit, owner, repo, ref), memory?.closedPaths ?? []);
+    const files = openRepoFiles(githubRepoFiles(octokit, owner, repo, ref), opened.closedPaths);
     const saved = await saveMemory(
       { kind: 'fact', words, origin, source: { url, by } },
       { store: opened.store, client: opened.client(), octokit, owner, repo, readFile: path => files.read(path) },
