@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 
+import { findClosedPattern } from './diff';
 import { githubRepoFiles, hasWriteAccess, openRepoFiles, sanitizeMarkdown } from './github';
 import type { MemoryStore } from './memory';
 import { describeScope, saveMemory } from './memory-entries';
@@ -62,7 +63,10 @@ export async function remember(
   try {
     const opened = memory ? await memory.open() : { skip: MEMORY_OFF };
     if ('skip' in opened) return `Nothing was saved, since ${opened.skip}.`;
-    const { origin, ref } = await at();
+    const { origin: posted, ref } = await at();
+    // A closed file's name never reaches the check, so no inferred scope can name or match it. A thread on a closed file
+    // reads as citing no code, which refuses the fact before the check.
+    const origin = posted.from === 'comment' ? { ...posted, prFiles: posted.prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) } : posted;
     const files = openRepoFiles(githubRepoFiles(octokit, owner, repo, ref), opened.closedPaths);
     const saved = await saveMemory(
       { kind: 'fact', words, origin, source: { url, by } },

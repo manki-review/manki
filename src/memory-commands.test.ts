@@ -59,6 +59,27 @@ describe('memory commands', () => {
     expect(await ctx.readFile('src/secret.ts')).toBeNull();
   });
 
+  it('keeps closed files out of the check of a fact from the PR conversation, so a glob only a closed file matches is refused', async () => {
+    jest.mocked(saveMemory).mockImplementation(jest.requireActual<typeof import('./memory-entries')>('./memory-entries').saveMemory);
+    const sendMessage = jest.fn(async () => ({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'glob', pattern: 'src/secret*' }) }));
+    const store = { readEntries: jest.fn(async () => []), writeEntry: jest.fn() };
+    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts'] }) };
+    const at = async () => ({ origin: { from: 'comment' as const, prFiles: ['src/secret.ts', 'src/parse.ts'] }, ref: 'head-sha' });
+
+    expect(await remember(octokit, 'o', 'r', INPUT, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
+    const [, message] = sendMessage.mock.calls[0] as unknown as [string, string];
+    expect(message).toContain('- src/parse.ts');
+    expect(message).not.toContain('secret');
+    expect(store.readEntries).toHaveBeenCalledWith(['src/parse.ts']);
+    expect(store.writeEntry).not.toHaveBeenCalled();
+
+    // A thread on a closed file cites no code it may read, so the fact is refused before the check.
+    sendMessage.mockClear();
+    const onClosed = async () => ({ origin: { from: 'lines' as const, file: 'src/secret.ts', start_line: 1, end_line: 1 }, ref: 'head-sha' });
+    expect(await remember(octokit, 'o', 'r', INPUT, onClosed, memory)).toBe('Nothing was saved, since the lines it is about are not in the repository.');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['merges into an existing entry', { outcome: 'merged' as const, entry: ENTRY, retired: [] }, 'This says the same as memory entry 7, so it was merged into it: The caller checks the input of `parse`.\n\nScope: lines src/parse.ts:3-4.\n\nRemove it with `/manki forget 7`. Saved facts are used once memory is switched on.'],
     ['is refused for its scope', { outcome: 'refused' as const, reason: 'scope' as const }, 'Nothing was saved, since it could not be tied to code. Name a file or function this PR changes, post it in a review thread on the lines it is about, or name no code for a fact about the whole repository.'],
