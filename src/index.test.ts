@@ -159,7 +159,7 @@ jest.mock('./memory', () => ({
 
 const MEMORY_STORE = { name: 'test-owner/review-memory' } as memoryModule.MemoryStore;
 /** What a memory command gets to open the review memory with. */
-const MEMORY_ACCESS = { open: expect.any(Function), closedPaths: expect.any(Array) };
+const MEMORY_ACCESS = { open: expect.any(Function) };
 
 jest.mock('./recap', () => ({
   fetchRecapState: jest.fn().mockResolvedValue({ previousFindings: [], priorRounds: [] }),
@@ -8327,6 +8327,24 @@ describe('handleInteraction', () => {
     expect(jest.mocked(interaction.handlePRComment)).not.toHaveBeenCalled();
   });
 
+  it('closes for a memory command on a PR what a review of it closes, also a file the PR moved out of a closed path', async () => {
+    jest.mocked(core.getInput).mockImplementation((name: string) => (name === 'claude_code_oauth_token' ? 'oauth-tok' : ''));
+    jest.mocked(configModule.loadConfig).mockReturnValueOnce({ ...jest.requireActual<typeof import('./config')>('./config').DEFAULT_CONFIG, memory: { enabled: true, repo: '' }, closed_paths: ['secret/**'] });
+    // The review's rule adds the open path of the moved file.
+    jest.mocked(ghUtils.fetchPRDiff).mockResolvedValueOnce('the diff');
+    const reviewable = jest.mocked(diffModule.reviewableDiff).getMockImplementation()!;
+    jest.mocked(diffModule.reviewableDiff).mockImplementationOnce((raw, exclude, closed) => ({ ...reviewable(raw, exclude, closed), closedPaths: [...closed ?? [], '/src/moved.ts'] }));
+    setContext({ eventName: 'issue_comment', payload: { action: 'created', comment: { body: '@manki remember x' }, issue: { number: 7, pull_request: { url: 'https://...' } } } });
+
+    await handleInteraction();
+
+    const { open } = jest.mocked(interaction.handlePRComment).mock.calls[0][9]!;
+    jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
+    const opened = await open();
+    expect('closedPaths' in opened && opened.closedPaths).toEqual(['secret/**', '/src/moved.ts']);
+    expect(diffModule.reviewableDiff).toHaveBeenLastCalledWith('the diff', [], ['secret/**']);
+  });
+
   it('routes PR comment to handlePRComment with correct params', async () => {
     jest.mocked(core.getInput).mockImplementation((name: string) =>
       name === 'claude_code_oauth_token' ? 'oauth-tok' : '',
@@ -8646,7 +8664,8 @@ describe('handleIssueInteraction', () => {
     expect(jest.mocked(interaction.handlePRComment).mock.calls[0][6]?.memory?.enabled).toBe(true);
     const { open } = jest.mocked(interaction.handlePRComment).mock.calls[0][9]!;
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
-    expect(await open()).toEqual({ store: MEMORY_STORE, client: expect.any(Function) });
+    // An issue has no diff, so only `closed_paths` closes files.
+    expect(await open()).toEqual({ store: MEMORY_STORE, client: expect.any(Function), closedPaths: [] });
     expect(memoryModule.openMemoryStore).toHaveBeenLastCalledWith(expect.anything(), { enabled: true, repo: '' }, 'test-owner', 'test-repo', 15);
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ skip: { reason: 'refused', message: 'the token service refused memory.' } });
     expect(await open()).toEqual({ skip: 'the token service refused memory' });

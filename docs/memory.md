@@ -98,7 +98,7 @@ Entries are saved one at a time, so each is compared with the ones saved before 
 
 ## Remembered facts
 
-`/manki remember <fact>` saves a fact reviewers should know, such as "`parse` never gets empty input, since `main` checks it". It works for someone with write access, which Manki checks through the GitHub API. Anyone else gets an answer that only people with write access can save memory. Memory must be on (`memory.enabled`). The fact goes through the write-time check above, and where the command is posted decides its scope:
+`/manki remember <fact>` saves a fact reviewers should know, such as "`parse` never gets empty input, since `main` checks it". It works for someone with write access, which Manki checks through the GitHub API, and is credited to the author of the comment. Anyone else gets an answer that only people with write access can save memory. An edited comment runs the command only when its author edited it, so a writer's edit never saves another person's words as the writer's. For a fact, Manki never reads a file that `closed_paths` closes, including a file the PR moved out of a closed path, the same as a review. Memory must be on (`memory.enabled`). The fact goes through the write-time check above, and where the command is posted decides its scope:
 
 - In a review thread on lines, the fact is tied to the lines of the thread's first comment and their hash, at the commit that comment is on. An outdated thread ties it to the lines it was posted on. A thread on a file, or on lines the PR removed, ties it to the file.
 - In the PR conversation, the check infers the scope from the words and the PR's files: a path glob that matches a file of the PR, a function or type the words name, or the whole repository only when the words name no code. At most 20 repo-wide facts stay active.
@@ -108,7 +108,7 @@ A remembered fact ends with its scope: when the hash of its lines changes, when 
 
 Manki answers with the saved sentence, its scope and `/manki forget <id>` to remove it. When the fact says the same as an existing entry, the answer says it was merged into that entry. When saving it retired other entries, as a contradicted entry or past the cap of repo-wide facts, the answer names them. When nothing was saved, the answer says why. Saved facts are used once memory is switched on.
 
-`/manki forget <id>` retires the entry with that id, for someone with write access. A Forget this learning box on an older message names no entry, so it answers with how to name one. A failed save or removal answers that it failed and logs the reason as a warning.
+`/manki forget <id>` retires the entry with that id, for someone with write access, under the same rule for edits. A Forget this learning box on an older message names no entry, so it answers with how to name one. A failed save or removal answers that it failed and logs the reason as a warning.
 
 ## Review memory token
 

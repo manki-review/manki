@@ -2717,7 +2717,7 @@ async function handleInteraction(): Promise<void> {
   if (!built) return;
   const { client } = built;
 
-  await handlePRComment(octokit, bot, client, owner, repo, prNumber, config, held, closedUnknown, memoryAccess(octokit, config, owner, repo, prNumber));
+  await handlePRComment(octokit, bot, client, owner, repo, prNumber, config, held, closedUnknown, memoryAccess(octokit, config, owner, repo, prNumber, true));
 }
 
 /**
@@ -2729,17 +2729,17 @@ async function closedWithMoves(octokit: Octokit, owner: string, repo: string, pr
 }
 
 /**
- * Returns how a memory command on `number` opens the repo's review memory as `config` sets it, and builds the client
- * of the `dedup` model only when a command needs it.
+ * Returns how a memory command on `number`, a pull request when `isPr`, opens the repo's review memory as `config` sets
+ * it. It closes the paths a review of the PR closes, and builds the client of the `dedup` model only when a command needs it.
  */
-function memoryAccess(octokit: Octokit, config: ReviewConfig, owner: string, repo: string, number: number): MemoryAccess {
+function memoryAccess(octokit: Octokit, config: ReviewConfig, owner: string, repo: string, number: number, isPr: boolean): MemoryAccess {
   return {
     open: async () => {
       const { store, skip } = await openMemoryStore(octokit, config.memory, owner, repo, number);
       if (!store) return { skip: skip ? skip.message.replace(/\.$/, '') : 'review memory is off for this repository (`memory.enabled`)' };
-      return { store, client: () => buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()) };
+      const closedPaths = isPr ? await closedWithMoves(octokit, owner, repo, number, config.closed_paths ?? []) : config.closed_paths ?? [];
+      return { store, client: () => buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()), closedPaths };
     },
-    closedPaths: config.closed_paths ?? [],
   };
 }
 
@@ -2757,7 +2757,7 @@ async function handleIssueInteraction(): Promise<void> {
   const { octokit, bot } = await getAuth();
   const { config, held } = await loadEventConfig(octokit, owner, repo, eventBranch(payload.repository?.default_branch, 'default branch'));
 
-  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, config, held, undefined, memoryAccess(octokit, config, owner, repo, issueNumber));
+  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, config, held, undefined, memoryAccess(octokit, config, owner, repo, issueNumber, !!payload.issue?.pull_request));
 }
 
 /** Runs both tick handlers of an edited review or review comment, so one failing does not skip the other. The first error is rethrown. */
@@ -2890,7 +2890,7 @@ async function handleReviewCommentInteraction(): Promise<void> {
   const command = parseCommand(body);
   if (command.type !== 'generic') {
     if (prNumber) {
-      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, config.author_clear_role, memoryAccess(octokit, config, owner, repo, prNumber));
+      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, config.author_clear_role, memoryAccess(octokit, config, owner, repo, prNumber, true));
     } else {
       core.warning('Cannot handle command — pull request number not available');
     }
