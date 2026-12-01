@@ -174,7 +174,7 @@ function pickCandidates(entries: MemoryEntry[], memory: NewMemory, nearText: str
 }
 
 /** Describes where `entry` is tied to, such as `lines src/a.ts:3-5`. */
-function placeOf(entry: Anchor): string {
+export function describeScope(entry: Pick<NewMemoryEntry, 'scope' | 'pattern' | 'file' | 'start_line' | 'end_line'>): string {
   switch (entry.scope) {
     case 'lines': return `lines ${entry.file}:${entry.start_line}-${entry.end_line}`;
     case 'file': return `file ${entry.file}`;
@@ -205,7 +205,7 @@ function checkMessage(memory: NewMemory, cited: CitedCode | null, candidates: Me
     ...(memory.statement ? [`What Manki established about the cited code:\n${fenceText(memory.statement)}`] : []),
     ...(finding ? [`The finding:\n${fenceText(`${finding.title}\n\n${finding.description}`)}`] : []),
     ...(cited ? [`The cited code:\n${fenceText(cited.code)}`] : []),
-    `## Existing memories\n${candidates.map((entry, i) => `${i + 1}. [${entry.kind}, ${sanitizeForPromptEmbed(placeOf(entry))}] ${sanitizeForPromptEmbed(entry.text)}`).join('\n') || '(none)'}`,
+    `## Existing memories\n${candidates.map((entry, i) => `${i + 1}. [${entry.kind}, ${sanitizeForPromptEmbed(describeScope(entry))}] ${sanitizeForPromptEmbed(entry.text)}`).join('\n') || '(none)'}`,
   ];
   return parts.join('\n\n');
 }

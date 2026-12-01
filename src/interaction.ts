@@ -15,6 +15,7 @@ import { AuthorClearRole, FindingFingerprintEntry, FindingSeverity, isGuardedFin
 import { relatedRepoOutcomes, relatedRepoTools, repoTools } from './related-repos';
 import { stringifyFindingFingerprint } from './finding-fingerprint';
 import { CheckedReply, MAX_REPLY_STATEMENTS, MAX_TERM_CHARS, MIN_TERM_CHARS, ThreadState, checkFixedElsewhere, checkReply, fixedElsewhereText, statementFold, statementRecords, unsettledLead, withoutOutcomeOpener } from './reply-check';
+import { forget, FORGET_USAGE, MemoryAccess, remember, RememberedAt, rememberedWords } from './memory-commands';
 import { formatReplyRecord } from './review-record';
 import { buildRoundUsage, withReads } from './round-context';
 import { MessageBox } from './settings';
@@ -218,13 +219,42 @@ const DISMISS_PR_CLOSED = 'Nothing was dismissed, since this pull request is mer
 
 const DISMISS_LOOKUP_FAILED = 'Could not read the findings Manki posted on this PR, so nothing was dismissed. The run log has the reason.';
 
-const REMEMBER_REBUILT = 'Nothing was saved, since Manki\'s review memory is being rebuilt.';
-
-const FORGET_REBUILT = 'Nothing was removed, since Manki\'s review memory is being rebuilt and holds no entries.';
-
 const MAX_REPLY_DEPTH = 20;
 
 type ReviewComment = Awaited<ReturnType<Octokit['rest']['pulls']['getReviewComment']>>['data'];
+
+/**
+ * Returns where a fact remembered in the review thread of comment `commentId` is tied: the lines of the thread's first
+ * comment at its commit, the file of a thread on a file or on removed lines, or the lines an outdated thread was posted on.
+ */
+async function threadPlace(octokit: Octokit, owner: string, repo: string, commentId: number): Promise<RememberedAt> {
+  const { data } = await octokit.rest.pulls.getReviewComment({ owner, repo, comment_id: commentId });
+  const root = (await fetchThreadRoot(octokit, owner, repo, commentId, data))?.comment;
+  if (!root) throw new Error(`the thread of comment ${commentId} is deeper than ${MAX_REPLY_DEPTH} replies`);
+  const file = { origin: { from: 'file' as const, file: root.path }, ref: root.commit_id };
+  if (root.subject_type === 'file' || root.side === 'LEFT') return file;
+  if (root.line) return { origin: { from: 'lines', file: root.path, start_line: root.start_line ?? root.line, end_line: root.line }, ref: root.commit_id };
+  if (!root.original_line) return file;
+  return {
+    origin: { from: 'lines', file: root.path, start_line: root.original_start_line ?? root.original_line, end_line: root.original_line },
+    ref: root.original_commit_id,
+  };
+}
+
+/**
+ * Returns where a fact remembered in the conversation of `number` is tied: on a PR the scope the write-time check
+ * infers from its words and the PR's files, at the PR head, and on an issue the default branch with no PR files.
+ */
+async function conversationPlace(octokit: Octokit, owner: string, repo: string, number: number): Promise<RememberedAt> {
+  if (!github.context.payload.issue?.pull_request) {
+    return { origin: { from: 'comment', prFiles: [] }, ref: github.context.payload.repository?.default_branch ?? 'HEAD' };
+  }
+  const [{ data: pr }, files] = await Promise.all([
+    octokit.rest.pulls.get({ owner, repo, pull_number: number }),
+    octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 }),
+  ]);
+  return { origin: { from: 'comment', prFiles: files.map(f => f.filename) }, ref: pr.head.sha };
+}
 
 /** Follows `in_reply_to_id` from `comment` to the first comment of its thread. Returns null past `MAX_REPLY_DEPTH`. */
 async function fetchThreadRoot(octokit: Octokit, owner: string, repo: string, id: number, comment: ReviewComment): Promise<{ id: number; comment: ReviewComment } | null> {
@@ -908,7 +938,7 @@ export async function handleReviewCommentReply(
 /**
  * Handle `/manki` commands in PR comments. `configHeld` says that the base branch's config could not be read or loaded,
  * so `config` holds the defaults and `check` approves nothing. With `closedUnknown`, a command that asks a model is
- * answered with that note instead.
+ * answered with that note instead. `memory` opens the review memory for `remember` and `forget`.
  */
 export async function handlePRComment(
   octokit: Octokit,
@@ -920,6 +950,7 @@ export async function handlePRComment(
   config?: ReviewConfig,
   configHeld = false,
   closedUnknown?: string,
+  memory?: MemoryAccess,
 ): Promise<void> {
   const payload = github.context.payload;
   const comment = payload.comment;
@@ -971,11 +1002,14 @@ export async function handlePRComment(
     }
     case 'remember':
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
-      await postNote(REMEMBER_REBUILT);
+      await postNote(await remember(
+        octokit, owner, repo, { words: rememberedWords(body), by: payload.sender?.login, url: comment.html_url ?? '' },
+        () => conversationPlace(octokit, owner, repo, issueNumber), memory,
+      ));
       break;
     case 'forget':
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
-      await postNote(FORGET_REBUILT);
+      await postNote(await forget(octokit, owner, repo, command.args, payload.sender?.login, memory));
       break;
     case 'check':
       await reactToIssueComment(octokit, owner, repo, commentId, 'eyes');
@@ -1178,7 +1212,7 @@ async function handleHelp(
     owner,
     repo,
     issue_number: prNumber,
-    body: withMarkers(`| Command | What it does |\n|---|---|\n| \`/manki review\` | Reviews the head commit unless Manki's newest review of it is complete, and otherwise checks whether it can approve. Tick the review box in the settings block to review it again |\n| \`/manki explain [topic]\` | Explains something about this PR |\n| \`/manki check\` | Checks for open blocking threads and approves when there are none |\n| \`/manki dismiss [finding]\` | Dismisses a finding |\n| \`/manki remember <instruction>\` | Saves nothing while review memory is being rebuilt |\n| \`/manki forget <text>\` | Removes nothing while review memory is being rebuilt |\n| \`/manki allow @<login>\` | Lets an account without write access use Manki in this repository. Needs the \`maintain\` or \`admin\` role |\n| \`/manki disallow @<login>\` | Takes that back. Needs the \`maintain\` or \`admin\` role |\n| \`/manki allowed\` | Lists the accounts allowed to use Manki here, for anyone with write access or on that list |\n| \`/manki help\` | Shows this message |\n\n\`@manki-review\` works as the prefix too. A reply to a Manki review comment gets an answer in its thread.`, BOT_MARKER),
+    body: withMarkers(`| Command | What it does |\n|---|---|\n| \`/manki review\` | Reviews the head commit unless Manki's newest review of it is complete, and otherwise checks whether it can approve. Tick the review box in the settings block to review it again |\n| \`/manki explain [topic]\` | Explains something about this PR |\n| \`/manki check\` | Checks for open blocking threads and approves when there are none |\n| \`/manki dismiss [finding]\` | Dismisses a finding |\n| \`/manki remember <fact>\` | Saves a fact reviewers should know, tied to the lines or file of its review thread or to the code it names. Needs write access |\n| \`/manki forget <id>\` | Removes the memory entry with that id. Needs write access |\n| \`/manki allow @<login>\` | Lets an account without write access use Manki in this repository. Needs the \`maintain\` or \`admin\` role |\n| \`/manki disallow @<login>\` | Takes that back. Needs the \`maintain\` or \`admin\` role |\n| \`/manki allowed\` | Lists the accounts allowed to use Manki here, for anyone with write access or on that list |\n| \`/manki help\` | Shows this message |\n\n\`@manki-review\` works as the prefix too. A reply to a Manki review comment gets an answer in its thread.`, BOT_MARKER),
   });
 }
 
@@ -1358,6 +1392,7 @@ export async function handleReviewCommentCommand(
   commentId: number,
   command: ParsedCommand,
   clearRole?: AuthorClearRole,
+  memory?: MemoryAccess,
 ): Promise<void> {
   const prOnlyCommands = new Set(['check', 'explain']);
   if (prOnlyCommands.has(command.type)) {
@@ -1383,12 +1418,16 @@ export async function handleReviewCommentCommand(
       break;
     }
     case 'remember':
-    case 'forget':
+    case 'forget': {
       await reactToReviewComment(octokit, owner, repo, commentId, 'eyes');
-      await octokit.rest.issues.createComment({
-        owner, repo, issue_number: prNumber, body: withMarkers(command.type === 'remember' ? REMEMBER_REBUILT : FORGET_REBUILT, BOT_MARKER),
-      });
+      const { comment } = github.context.payload;
+      const by: string | undefined = github.context.payload.sender?.login;
+      const note = command.type === 'remember'
+        ? await remember(octokit, owner, repo, { words: rememberedWords(comment?.body ?? ''), by, url: comment?.html_url ?? '' }, () => threadPlace(octokit, owner, repo, commentId), memory)
+        : await forget(octokit, owner, repo, command.args, by, memory);
+      await octokit.rest.pulls.createReplyForReviewComment({ owner, repo, pull_number: prNumber, comment_id: commentId, body: withMarkers(note, BOT_MARKER) });
       break;
+    }
     case 'help':
       await reactToReviewComment(octokit, owner, repo, commentId, '+1');
       await handleHelp(octokit, owner, repo, prNumber);
@@ -1429,7 +1468,8 @@ export async function handleBoxCommand(
       return !!thread?.changed;
     }
     case 'forget':
-      await octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber, body: withMarkers(FORGET_REBUILT, BOT_MARKER) });
+      // A Forget box names no entry, so it answers with how to name one.
+      await octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber, body: withMarkers(FORGET_USAGE, BOT_MARKER) });
       return true;
   }
 }

@@ -19,6 +19,7 @@ import { clearRecordMarker, latestAnswer, REOPENED_MARKER, SEEN_MARKERS, UNBACKE
 import { makeFindingFingerprintEntry, makeRoundContext, TEST_BOT, TEST_LINKS } from './test-utils';
 import { stringifyFindingFingerprint } from './finding-fingerprint';
 import { scopeWarnings } from './scope';
+import * as memoryCommands from './memory-commands';
 
 jest.mock('@actions/core', () => ({
   info: jest.fn(),
@@ -83,6 +84,8 @@ jest.mock('./github', () => ({
   authorClearRole: jest.fn().mockResolvedValue(undefined),
   hasWriteAccess: jest.fn(),
 }));
+
+jest.mock('./memory-commands', () => ({ ...jest.requireActual('./memory-commands'), remember: jest.fn(), forget: jest.fn() }));
 
 jest.mock('./review', () => ({
   bodyWarnings: jest.requireActual('./review').bodyWarnings,
@@ -632,24 +635,63 @@ describe('handlePRComment', () => {
     expect(core.warning).toHaveBeenCalledWith('Claude client required for explain command');
   });
 
-  it.each(['remember always check for SQL injection in queries', 'forget old learning'])('answers `%s` that review memory is being rebuilt, from anyone', async command => {
-    const note = command.startsWith('remember')
-      ? 'Nothing was saved, since Manki\'s review memory is being rebuilt.'
-      : 'Nothing was removed, since Manki\'s review memory is being rebuilt and holds no entries.';
-    for (const association of ['OWNER', 'CONTRIBUTOR']) {
-      setContext({ comment: { id: 42, body: `@manki ${command}`, user: { type: 'User' }, author_association: association } });
-      const octokit = createMockOctokit();
-      await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
-      expect(ghUtils.reactToIssueComment).toHaveBeenLastCalledWith(octokit, 'test-owner', 'test-repo', 42, 'eyes');
-      expect(jest.mocked(octokit.rest.issues.createComment).mock.calls).toEqual([[expect.objectContaining({ issue_number: 1, body: `${note}\n\n<!-- manki -->` })]]);
+  it('answers remember and forget through the memory commands, tied to the PR, the issue or the thread they were posted in', async () => {
+    // The fake answer shows what the command got and where it ties the fact.
+    jest.mocked(memoryCommands.remember).mockImplementation(async (_octokit, _owner, _repo, input, at) => JSON.stringify({ input, at: await at() }));
+    jest.mocked(memoryCommands.forget).mockImplementation(async (_octokit, _owner, _repo, args, by) => `forget ${args} by ${by}`);
+    const memory = { open: jest.fn(), closedPaths: [] };
+    const answer = (input: object, at: object) => `${JSON.stringify({ input, at })}\n\n<!-- manki -->`;
+    const words = '`Parse` returns null\non empty input.';
 
-      // In a review thread the answer goes to the PR conversation.
-      const inThread = createMockOctokit();
-      await handleReviewCommentCommand(inThread, TEST_BOT, 'test-owner', 'test-repo', 1, 56, parseCommand(`@manki ${command}`));
-      expect(ghUtils.reactToReviewComment).toHaveBeenLastCalledWith(inThread, 'test-owner', 'test-repo', 56, 'eyes');
-      expect(jest.mocked(inThread.rest.issues.createComment).mock.calls).toEqual([[expect.objectContaining({ issue_number: 1, body: `${note}\n\n<!-- manki -->` })]]);
-      expect(inThread.rest.pulls.createReplyForReviewComment).not.toHaveBeenCalled();
-    }
+    // In the PR conversation the check infers the scope from the PR's files, read at the PR head.
+    const said = { words, by: 'alice', url: 'https://github.com/o/r/pull/1#issuecomment-42' };
+    setContext({ comment: { id: 42, body: `@manki remember ${words}`, html_url: said.url, user: { type: 'User' } }, sender: { login: 'alice' } });
+    const onPr = createMockOctokit();
+    onPr.rest.pulls.get.mockResolvedValue({ data: { head: { sha: 'head-sha' } } });
+    onPr.paginate.mockResolvedValue([{ filename: 'src/parse.ts' }, { filename: 'src/main.ts' }]);
+    await handlePRComment(onPr, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, false, undefined, memory);
+    expect(ghUtils.reactToIssueComment).toHaveBeenLastCalledWith(onPr, 'test-owner', 'test-repo', 42, 'eyes');
+    expect(jest.mocked(onPr.rest.issues.createComment).mock.calls).toEqual([[expect.objectContaining({
+      issue_number: 1, body: answer(said, { origin: { from: 'comment', prFiles: ['src/parse.ts', 'src/main.ts'] }, ref: 'head-sha' }),
+    })]]);
+    expect(jest.mocked(memoryCommands.remember).mock.calls[0][5]).toBe(memory);
+
+    // On an issue there are no PR files, and lines are read on the default branch.
+    setContext({ comment: { id: 43, body: `@manki remember ${words}`, html_url: said.url, user: { type: 'User' } }, sender: { login: 'alice' }, issue: { number: 5 }, repository: { default_branch: 'trunk' } });
+    const onIssue = createMockOctokit();
+    await handlePRComment(onIssue, TEST_BOT, null, 'test-owner', 'test-repo', 5, undefined, false, undefined, memory);
+    expect(jest.mocked(onIssue.rest.issues.createComment).mock.calls[0][0].body).toBe(answer(said, { origin: { from: 'comment', prFiles: [] }, ref: 'trunk' }));
+
+    setContext({ comment: { id: 44, body: '@manki forget 7', user: { type: 'User' } }, sender: { login: 'alice' } });
+    const forgot = createMockOctokit();
+    await handlePRComment(forgot, TEST_BOT, null, 'test-owner', 'test-repo', 1, undefined, false, undefined, memory);
+    expect(jest.mocked(forgot.rest.issues.createComment).mock.calls[0][0].body).toBe('forget 7 by alice\n\n<!-- manki -->');
+    expect(jest.mocked(memoryCommands.forget).mock.calls[0][5]).toBe(memory);
+
+    // In a review thread the fact is tied to the thread's first comment, and the answer goes into the thread.
+    const inThread = async (root: object, reply = false) => {
+      setContext({ comment: { id: 56, body: `/manki remember ${words}`, html_url: said.url, ...(reply && { in_reply_to_id: 50 }) }, sender: { login: 'alice' } });
+      const octokit = createMockOctokit();
+      octokit.rest.pulls.getReviewComment.mockImplementation(async ({ comment_id }: { comment_id: number }) => ({
+        data: comment_id === 56 && reply ? { in_reply_to_id: 50 } : { path: 'src/parse.ts', commit_id: 'head-sha', original_commit_id: 'old-sha', side: 'RIGHT', subject_type: 'line', start_line: null, original_start_line: null, ...root },
+      }));
+      await handleReviewCommentCommand(octokit, TEST_BOT, 'test-owner', 'test-repo', 1, 56, parseCommand(`/manki remember ${words}`), undefined, memory);
+      expect(ghUtils.reactToReviewComment).toHaveBeenLastCalledWith(octokit, 'test-owner', 'test-repo', 56, 'eyes');
+      expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
+      const [[{ comment_id, body }]] = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls;
+      expect(comment_id).toBe(56);
+      return JSON.parse(body.replace(/\n\n<!-- manki -->$/, '')).at;
+    };
+    const lines = (start_line: number, end_line: number, ref = 'head-sha') => ({ origin: { from: 'lines', file: 'src/parse.ts', start_line, end_line }, ref });
+    const file = { origin: { from: 'file', file: 'src/parse.ts' }, ref: 'head-sha' };
+    expect(await inThread({ line: 12, start_line: 10 })).toEqual(lines(10, 12));
+    expect(await inThread({ line: 12 }, true)).toEqual(lines(12, 12));
+    expect(await inThread({ subject_type: 'file', line: null })).toEqual(file);
+    // Removed lines are not in the code a fact is kept for, so the thread ties it to the file.
+    expect(await inThread({ side: 'LEFT', line: 12 })).toEqual(file);
+    // An outdated thread ties it to the lines it was posted on, at the commit it was posted on.
+    expect(await inThread({ line: null, original_line: 8, original_start_line: 6 })).toEqual(lines(6, 8, 'old-sha'));
+    expect(await inThread({ line: null, original_line: null })).toEqual(file);
   });
 
   it('dispatches check command', async () => {
@@ -2882,10 +2924,10 @@ describe('handleBoxCommand', () => {
     expect(await handleBoxCommand(dismissed, TEST_BOT, 'test-owner', 'test-repo', 1, 'dismiss', { config, configHeld: false, commentId: 99 })).toBe(false);
     expect(state.resolveReviewThread).not.toHaveBeenCalled();
 
-    // Forget this learning on an older message answers as `/manki forget` does, since memory holds no learning to remove.
+    // Forget this learning on an older message names no entry, so it answers with how to name one.
     const forgot = createMockOctokit();
     expect(await handleBoxCommand(forgot, TEST_BOT, 'test-owner', 'test-repo', 1, 'forget', { config, configHeld: false, commentId: 99 })).toBe(true);
-    expect(comments(forgot)).toEqual(['Nothing was removed, since Manki\'s review memory is being rebuilt and holds no entries.\n\n<!-- manki -->']);
+    expect(comments(forgot)).toEqual([`${memoryCommands.FORGET_USAGE}\n\n<!-- manki -->`]);
   });
 });
 

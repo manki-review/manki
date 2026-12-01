@@ -20,6 +20,7 @@ import { handleBoxCommand, handleReviewCommentReply, handleReviewCommentCommand,
 import { isEmptyInterRoundDiff } from './judge';
 import { isParsedLockfile, LockfileDiff, lockfilesLast, readLockfileChanges, withLockfiles } from './lockfile';
 import { MemoryRefusedError, MemorySkip, openMemoryStore } from './memory';
+import type { MemoryAccess } from './memory-commands';
 import { githubLines, mergedRecords, saveMergedMemory } from './memory-merge';
 import type { MemoryWrites } from './memory-merge';
 import { MCP_SERVER_COMMAND, runMcpServer } from './mcp-server';
@@ -2716,7 +2717,22 @@ async function handleInteraction(): Promise<void> {
   if (!built) return;
   const { client } = built;
 
-  await handlePRComment(octokit, bot, client, owner, repo, prNumber, config, held, closedUnknown);
+  await handlePRComment(octokit, bot, client, owner, repo, prNumber, config, held, closedUnknown, memoryAccess(octokit, config, owner, repo, prNumber));
+}
+
+/**
+ * Returns how a memory command on `number` opens the repo's review memory as `config` sets it, and builds the client
+ * of the `dedup` model only when a command needs it.
+ */
+function memoryAccess(octokit: Octokit, config: ReviewConfig, owner: string, repo: string, number: number): MemoryAccess {
+  return {
+    open: async () => {
+      const { store, skip } = await openMemoryStore(octokit, config.memory, owner, repo, number);
+      if (!store) return { skip: skip ? skip.message.replace(/\.$/, '') : 'review memory is off for this repository (`memory.enabled`)' };
+      return { store, client: () => buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()) };
+    },
+    closedPaths: config.closed_paths ?? [],
+  };
 }
 
 async function handleIssueInteraction(): Promise<void> {
@@ -2733,7 +2749,7 @@ async function handleIssueInteraction(): Promise<void> {
   const { octokit, bot } = await getAuth();
   const { config, held } = await loadEventConfig(octokit, owner, repo, eventBranch(payload.repository?.default_branch, 'default branch'));
 
-  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, config, held);
+  await handlePRComment(octokit, bot, null, owner, repo, issueNumber, config, held, undefined, memoryAccess(octokit, config, owner, repo, issueNumber));
 }
 
 /** Runs both tick handlers of an edited review or review comment, so one failing does not skip the other. The first error is rethrown. */
@@ -2866,7 +2882,7 @@ async function handleReviewCommentInteraction(): Promise<void> {
   const command = parseCommand(body);
   if (command.type !== 'generic') {
     if (prNumber) {
-      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, config.author_clear_role);
+      await handleReviewCommentCommand(octokit, bot, owner, repo, prNumber, comment.id, command, config.author_clear_role, memoryAccess(octokit, config, owner, repo, prNumber));
     } else {
       core.warning('Cannot handle command — pull request number not available');
     }
