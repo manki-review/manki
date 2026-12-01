@@ -48,6 +48,8 @@ export interface Fact {
   /** The lines the sentence cites. The fact is void once any of them changed. */
   anchors: Anchor[];
   source?: string;
+  /** The person with write access whose reply Manki withdrew a finding on, for a fact from that withdrawal. */
+  by?: string;
 }
 
 /** A fact before its cited lines are read: the sentence, the `file:line` places it cites and the commit they cite. */
@@ -60,6 +62,8 @@ export interface FactSource {
    */
   commits: string[];
   source?: string;
+  /** The person with write access whose reply Manki withdrew a finding on, for a fact from that withdrawal. */
+  by?: string;
 }
 
 /** What a finding a decision hides turned out to be: `harm` a real defect, `benefit` noise, `unknown` neither for certain. */
@@ -75,6 +79,8 @@ export interface BodyFate {
   filed?: boolean;
   /** Someone with write access dismissed it, or a later round ended it as dismissed. Unset when the PR comments could not be read and no round ended it. */
   dismissed?: boolean;
+  /** Who dismissed it, when Manki's dismiss record names them. */
+  dismissedBy?: string;
 }
 
 /**
@@ -139,16 +145,17 @@ function decidable(entry: FindingFingerprintEntry): boolean {
 
 /**
  * Returns why the posted finding `posted` makes a decision, and who made it, or nothing. It must be a warning or note,
- * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss`
- * counts only when its record names someone in `writers`, and a Withdrawn answer only when its `withdrawal` settled a
- * reply by someone in `writers`.
+ * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss`,
+ * in its thread or of a finding listed in a review body (`dismissedBy`), counts only when its record names someone in
+ * `writers`, and a Withdrawn answer only when its `withdrawal` settled a reply by someone in `writers`.
  * A resolve counts as `dismissed` only by someone `postedOutcomes` confirmed in `author_clear_role`, which takes write
  * access. Reply text alone never makes a decision.
  */
 export function decisionOf(
   posted: PostedOutcome, thread: PreviousFinding | undefined, writers: ReadonlySet<string>,
 ): { reason: DecisionReason; by: string } | undefined {
-  if (posted.outcome !== 'dismissed' || posted.changed !== false || !thread || !decidable(posted.entry)) return undefined;
+  if (posted.outcome !== 'dismissed' || posted.changed !== false || !decidable(posted.entry)) return undefined;
+  if (!thread) return posted.dismissedBy && writers.has(posted.dismissedBy) ? { reason: 'dismiss', by: posted.dismissedBy } : undefined;
   if (thread.waiver === 'dismiss') return thread.dismissedBy && writers.has(thread.dismissedBy) ? { reason: 'dismiss', by: thread.dismissedBy } : undefined;
   if (thread.waiver === 'Withdrawn') {
     const by = thread.withdrawal?.repliedBy;
@@ -160,20 +167,23 @@ export function decisionOf(
 /**
  * Returns the facts the posted findings of a merged pull request give: the text and the cited lines of Manki's
  * `withdrawal` of a finding on a reply by someone in `writers`, and the reason and the proof of each refuter's answer
- * that settled any round's copy of a finding, at that round's commit. A withdrawal's lines may refer to any commit
- * `headsAfter` gives, and it gives no fact when that is unknown. A refuter's answer only counts with
+ * that settled any round's copy of a finding, at that round's commit. A withdrawal's lines refer to the head its record
+ * names. Without one they may refer to any commit `headsAfter` gives, and it gives no fact when that is unknown. A refuter's answer only counts with
  * the lines it cites, and once per finding. A finding or copy no memory may come from, as `findingRefusal` says, gives none.
  */
 export function factSources(
   posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>,
   rounds: readonly RoundContext[], commits: readonly PrCommit[] | undefined, head: string,
 ): FactSource[] {
-  const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
+  // The same lines cited twice are one place.
+  const places = (cited: readonly string[] | undefined) => [...new Map((cited ?? []).flatMap(at => parseLocation(at) ?? [])
+    .map(p => [`${p.file}:${p.start}:${p.end}`, p] as const)).values()];
   return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, copies }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
     const withdrawal = thread?.waiver === 'Withdrawn' && thread.withdrawal && writers.has(thread.withdrawal.repliedBy) ? thread.withdrawal : undefined;
-    const heads = withdrawal && thread?.originalCommit && headsAfter(thread.originalCommit, commits, head);
-    const withdrawn = withdrawal && heads ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: heads }] : [];
+    // An answer whose record names the head it read cites lines of that head. An older one may have read any later head.
+    const heads = withdrawal && (withdrawal.head ? [withdrawal.head] : thread?.originalCommit && headsAfter(thread.originalCommit, commits, head));
+    const withdrawn = withdrawal && heads ? [{ sentence: withdrawal.answer, places: places(withdrawal.places), commits: heads, by: withdrawal.repliedBy }] : [];
     const keys = new Set(copies.map(stringifyFindingFingerprint));
     const answers = new Set<string>();
     const refuted = rounds.flatMap(round => round.findings.entries

@@ -13,18 +13,22 @@ import type { LLMClient, ProviderAuth, ProviderInputs } from './providers';
 import { cancelOpenReviewCheck, CheckReport, completeReviewCheck, failedReport, hasQueuedCheck, outcomeReport, reportCheck, ReviewCheck, startReviewCheck } from './check-run';
 import { extractCurrentCodeWindow, locatePostedFile, locatePostedLine } from './code-window';
 import { FixRateHistory, readFixRateHistory, recordFixRate } from './fix-rate';
+import type { MergedRead } from './fix-rate';
 import { APPROVAL_CHECK_ACTION, dispatchedInputs, dispatchedNumber, eventPrClosed, isDispatchedRun, restoreDispatchedEvent, startedByCatchUp } from './dispatch';
 import { addCodeContext, changeDigest, hideSeenNotes, onlyCommitChanging, parsePRDiff, filterDiff, filterRawDiff, ownChangeSince, rebuildRawDiff, reviewableDiff, shortenLongLines, tagFindingOrigins, findClosedPattern } from './diff';
 import { handleBoxCommand, handleReviewCommentReply, handleReviewCommentCommand, handlePRComment, isReviewRequest, isBotMentionNonReview, hasBotMention, mentionsMankiUser, parseCommand, isLLMAccessAllowed } from './interaction';
 import { isEmptyInterRoundDiff } from './judge';
 import { isParsedLockfile, LockfileDiff, lockfilesLast, readLockfileChanges, withLockfiles } from './lockfile';
 import { MemoryRefusedError, MemorySkip, openMemoryStore } from './memory';
+import { githubLines, mergedRecords, saveMergedMemory } from './memory-merge';
+import type { MemoryWrites } from './memory-merge';
 import { MCP_SERVER_COMMAND, runMcpServer } from './mcp-server';
 import { findRelatedWork } from './related-work';
 import { currentFindingLine, fetchRecapState, FOUND_AGAIN_MARKER, isGuarded, parseContextBlocks, PreviousFinding, pushTouchesThread, RAISED_MARKER, RecapState, replyClassOf, replyShownToJudge, securityOverridesIn } from './recap';
 import { bodyWarnings, carryBodyWarnings, citedPlaces, dismissedWarnings, filesChangedByPush, RETRY_HINT, ReviewClients, ReviewOptions, ROUND_TIME_MS, runReview } from './review';
+import type { WarningDismissal } from './review';
 import { findPriorThreadId, stringifyFindingFingerprint } from './finding-fingerprint';
-import { buildReviewClients, warmUpClients } from './review-clients';
+import { buildLLMClient, buildReviewClients, warmUpClients } from './review-clients';
 import { roundReplyMarker } from './review-record';
 import { buildRoundContext, mergedDuplicateCount, RoundRecordInput } from './round-context';
 import { formatRunner, recordQueueWait, runnerDiagnostics, startMemorySampler } from './run-diagnostics';
@@ -735,13 +739,36 @@ async function handleMergedPullRequest(): Promise<void> {
   const { store: memory } = await openMemoryStore(octokit, config.memory, owner, repo, pr.number);
   if (!memory) core.info('The fix rate goes to the job summary only');
 
-  await recordFixRate(octokit, bot, owner, repo, {
+  const merged = {
     number: pr.number,
     headSha: pr.head.sha,
     mergedSha: pr.merge_commit_sha ?? '',
     authorLogin: pr.user?.login,
     clearRole: before.author_clear_role,
-  }, memory);
+  };
+  // A PR closed without a merge saves no memory.
+  const remember = memory && pr.merged && pr.merge_commit_sha ? async (read: MergedRead): Promise<MemoryWrites> => {
+    const skipped = (why: string, error: unknown) => {
+      core.warning(`No memory is saved, since ${why}: ${error instanceof Error ? error.message : error}`);
+      return { written: [], merged: [], refused: [], skipped: why };
+    };
+    let client: LLMClient;
+    try {
+      client = buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs());
+    } catch (error) {
+      return skipped('the dedup model has no client', error);
+    }
+    try {
+      const records = await mergedRecords(octokit, owner, repo, merged, read, login => hasWriteAccess(octokit, owner, repo, login));
+      return await saveMergedMemory(records, {
+        store: memory, client, octokit, owner, repo, readLines: githubLines(octokit, owner, repo), mergedBy: pr.merged_by?.login,
+        prUrl: pr.html_url ?? `https://github.com/${owner}/${repo}/pull/${pr.number}`,
+      });
+    } catch (error) {
+      return skipped('the records of the merge could not be read', error);
+    }
+  } : undefined;
+  await recordFixRate(octokit, bot, owner, repo, merged, memory, remember);
 }
 
 /** The answer to a review command on a merged or closed PR. Its Review again box, labelled Review anyway, reviews it once. */
@@ -1335,7 +1362,7 @@ const REVIEW_BOXES: readonly SettingsBox[] = ['again', 'deeper'];
  * Returns the warnings dismissed on the PR, by `dismissedWarnings`, when the last round carries any warning from a review
  * body. A failed read returns none, so every carried warning stays listed.
  */
-async function warningDismissals(target: RunTarget, priorRounds: RoundContext[]): Promise<Map<string, number>> {
+async function warningDismissals(target: RunTarget, priorRounds: RoundContext[]): Promise<Map<string, WarningDismissal>> {
   const { octokit, bot, owner, repo, prNumber } = target;
   if (bodyWarnings(priorRounds).length === 0) return new Map();
   try {

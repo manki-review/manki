@@ -531,6 +531,8 @@ describe('run', () => {
         expect.anything(), TEST_BOT, 'test-owner', 'test-repo',
         { number: 7, headSha: 'head', mergedSha: 'merged', authorLogin: 'author', clearRole: baseSha ? 'maintain' : 'admin' },
         toMemory ? MEMORY_STORE : undefined,
+        // Memory entries are saved only with a store to save them in.
+        toMemory ? expect.any(Function) : undefined,
       );
       expect(ghUtils.postProgressComment).not.toHaveBeenCalled();
     });

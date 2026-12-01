@@ -7,8 +7,10 @@ import type { FindingFingerprintEntry, RoundContext } from '../src/types';
 import * as github from '@actions/github';
 import { createHash } from 'crypto';
 
-import { githubLines, GoneCommit, memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
-import type { MergedRecords, ReadLines } from './memory-replay';
+import { githubLines, GoneCommit } from '../src/memory-merge';
+import type { ReadLines } from '../src/memory-merge';
+import { memoryOf, renderReplay, replay, watchFailures } from './memory-replay';
+import type { MergedRecords } from './memory-replay';
 
 // `hashCitedLines` covers two lines around the cited ones, so the cited lines sit away from the ends of the file.
 const A = ['// Parses the input.', '', 'function parse(input) {', '  if (!input) return null;', '  return input.trim();', '}', '', 'export { parse };'];
@@ -85,7 +87,7 @@ describe('memory replay', () => {
 
   // Each commit's parent is the one before it.
   const chain = (...shas: string[]): PrCommit[] => shas.map((sha, i) => ({ sha, parents: [i > 0 ? shas[i - 1] : 'base'] }));
-  it.each<[string, PrCommit[] | undefined, string, string, number, boolean]>([
+  it.each<[string, PrCommit[] | undefined, string | string[], string, number, boolean]>([
     ['lines the PR added before the thread, unchanged after it', chain('c0', 'c1', 'p1'), 'src/b.ts:1', 'maintainer', 1, false],
     ['the same commits listed out of order', chain('c0', 'c1', 'p1').reverse(), 'src/b.ts:1', 'maintainer', 1, false],
     ['lines a later commit changed', chain('c1', 'p1x', 'p1'), 'src/b.ts:1', 'maintainer', 0, false],
@@ -93,6 +95,7 @@ describe('memory replay', () => {
     ['lines of a file the merge deleted', chain('c1', 'p1'), 'src/c.ts:1', 'maintainer', 0, false],
     ['a commit GitHub no longer has', chain('c1', 'gone', 'p1'), 'src/b.ts:1', 'maintainer', 0, true],
     ['a reply by a contributor that a writer commented on', chain('c1', 'p1'), 'src/b.ts:1', 'contributor', 0, false],
+    ['two cited places', chain('c1', 'p1'), ['src/b.ts:1', 'src/a.ts:5'], 'maintainer', 0, false],
   ])('anchors the fact of a withdrawal with %s', async (_, commits, cited, repliedBy, facts, readInPart) => {
     const withdrawn = entry('Main returns null', 'src/b.ts', 2, 2, { threadId: 'T3' });
     // The thread is on `c1`, and the answer may have read it or any commit after it, up to the last head `p1`.
@@ -100,12 +103,14 @@ describe('memory replay', () => {
       ...FIRST, headSha: 'p1', ...(commits && { commits }),
       posted: [{ entry: withdrawn, commitSha: 'c1', round: 1, copies: [withdrawn.fingerprint], outcome: 'dismissed', changed: false }],
       threads: [thread('T3', {
-        file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Kept. A later answer.', answerPlaces: [cited], originalCommit: 'c1',
-        withdrawal: { answer: 'Withdrawn. Main checks the input.', places: [cited], repliedBy },
+        file: 'src/b.ts', resolvedByLogin: 'bot', waiver: 'Withdrawn', authorReplyLogin: 'maintainer', answer: 'Kept. A later answer.', answerPlaces: [cited].flat(), originalCommit: 'c1',
+        withdrawal: { answer: 'Withdrawn. Main checks the input.', places: [cited].flat(), repliedBy, reply: 'Main checks it.' },
       })],
       writers: new Set(['maintainer']),
     }, readLines);
     expect(first.facts.map(f => f.sentence)).toEqual(Array(facts).fill('Withdrawn. Main checks the input.'));
+    // A fact that cites several places is left out and counted.
+    expect(first.multiPlace).toBe(Array.isArray(cited) ? 1 : 0);
     expect(!!first.readInPart).toBe(readInPart);
   });
 
@@ -114,7 +119,7 @@ describe('memory replay', () => {
     const sameDefects = jest.fn(async (pairs: unknown[]) => pairs.map(() => true));
     const report = await replay(prs, readLines, sameDefects);
 
-    expect(report).toMatchObject({ prs: 2, decisions: 1, facts: 1, checked: true });
+    expect(report).toMatchObject({ prs: 2, decisions: 1, facts: 1, multiPlace: 0, checked: true });
     expect(sameDefects).toHaveBeenCalledTimes(1);
     expect(sameDefects.mock.calls[0][0]).toEqual([[
       { title: 'Input is not checked', file: 'src/a.ts', line: 5, description: 'The input is used unchecked.' },
@@ -183,6 +188,7 @@ describe('memory replay', () => {
     expect(text).toContain('2 merged PRs, 3 rounds. Their merges wrote 1 decisions and 1 facts.');
     expect(text).toContain('- Findings to hide without the same-defect check: 1 (harm 1, benefit 0, unknown 0)');
     expect(text).toContain('- Decision checks voided by changed lines: 1');
+    expect(text).toContain('- Facts left out for citing several places: 0');
     expect(text).toContain('- Rounds that would carry facts: 1 of 3');
     expect(text).toContain('- Facts whose lines changed before use: 1 of 2 considered');
     expect(text).toContain('  - may hide "Input still unchecked" (src/a.ts:6), harm. Decision: resolved without a fix by maintainer in #1 https://example.test/T1');

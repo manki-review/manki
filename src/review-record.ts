@@ -75,6 +75,12 @@ export function settledReplyId(body: string): number | undefined {
   return typeof answers === 'number' ? answers : undefined;
 }
 
+/** Returns the PR head the settling answer in `body` read, which records written before it was kept do not name. */
+export function settledHead(body: string): string | undefined {
+  const head = settlingRecord(body)?.head;
+  return typeof head === 'string' && /^[0-9a-f]{40}$/.test(head) ? head : undefined;
+}
+
 /**
  * Returns the lines of the PR that the settling answer in `body` cited for the statements it checked, each as
  * `path:line` or `path:start-end`, and leaves out a related repo's line. It returns nothing when the answer checked no

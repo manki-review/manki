@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 
 import { aggregateFixRates, calibrate, finderModel, OUTCOMES, readFixRateHistory, recordFixRate } from './fix-rate';
+import type { PostedOutcome } from './fix-rate';
 import { MemoryStore } from './memory';
 import { fetchRecapState, PreviousFinding } from './recap';
 import { BOT_LOGIN } from './github';
@@ -80,7 +81,7 @@ function outcomes(counts: Partial<Record<(typeof OUTCOMES)[number], number>>): R
 }
 
 function summaryLine(): Record<string, unknown> {
-  return JSON.parse(jest.mocked(core.summary.addCodeBlock).mock.calls[0][0]);
+  return JSON.parse(jest.mocked(core.summary.addCodeBlock).mock.calls.at(-1)![0]);
 }
 
 describe('recordFixRate', () => {
@@ -158,6 +159,13 @@ describe('recordFixRate', () => {
     expect(fetchRecapState).toHaveBeenCalledWith(expect.anything(), TEST_BOT, 'owner', 'repo', 42, 'author', 'maintain');
 
     expect(memory.append).toHaveBeenCalledWith('metrics/fix-rate.jsonl', [JSON.stringify(expected)], 'Record fix rate of owner/repo#42');
+
+    // The memory the merge saves from what was read is listed in the line.
+    const writes = { written: [{ id: 3, kind: 'decision' as const }], merged: [], refused: [{ kind: 'fact' as const, reason: 'no_code' as const }] };
+    const remember = jest.fn().mockResolvedValue(writes);
+    await recordFixRate(github.octokit, TEST_BOT, 'owner', 'repo', PR, memory, remember);
+    expect(remember).toHaveBeenCalledWith(expect.objectContaining({ posted: expect.any(Array), partial: false }));
+    expect(summaryLine()).toEqual({ ...expected, memory: writes });
   });
 
   const addressed = (threadId: string, status: ThreadEvaluation['status'] = 'addressed'): ThreadEvaluation => ({ threadId, status, reason: 'r' });
@@ -166,7 +174,7 @@ describe('recordFixRate', () => {
   const LISTED = { threadId: undefined, posted: 'body' } as const;
   // The key and the issue box id of the finding at `src/a.ts:80`.
   const KEY = 'src/a.ts:80:80:F';
-  const dismissedIn = (round: number, key = KEY) => `Dismissed on this PR.\n\n<!-- manki -->\n${dismissedWarningMarker(round, key)}`;
+  const dismissedIn = (round: number, key = KEY) => `Dismissed on this PR.\n\n<!-- manki -->\n${dismissedWarningMarker(round, key, 'maintainer')}`;
   const issue = (found: string, id = 'src/a.ts:80:abc123def456') => `The finding.\n\n${found} Requested by @maintainer. See the [review](https://github.com/o/r/pull/42#r).\n\n${filedIssueMarker(id)}`;
 
   interface Case {
@@ -192,6 +200,8 @@ describe('recordFixRate', () => {
     restated?: 'sameAs' | 'thread' | 'ended' | 'raised';
     failComments?: boolean;
     failIssues?: boolean;
+    /** Who the dismiss record names as having dismissed the listed finding. */
+    by?: string;
   }
 
   it.each<[string, (typeof OUTCOMES)[number], Case]>([
@@ -234,24 +244,25 @@ describe('recordFixRate', () => {
     ['changed: a listed finding whose lines changed', 'changed', { entry: { ...LISTED, lineStart: 10 } }],
     ['fixed: a later round found the listed finding fixed', 'fixed', { entry: LISTED, ended: 'fixed' }],
     ['dismissed: a later round ended the listed finding as dismissed', 'dismissed', { entry: LISTED, ended: 'dismissed' }],
-    ['dismissed: a writer dismissed the listed finding in a PR comment', 'dismissed', { entry: LISTED, comments: [dismissedIn(1)] }],
+    ['dismissed: a writer dismissed the listed finding in a PR comment', 'dismissed', { entry: LISTED, comments: [dismissedIn(1)], by: 'maintainer' }],
+    ['dismissed: a dismiss recorded before Manki stored who made it', 'dismissed', { entry: LISTED, comments: [`<!-- manki -->\n<!-- manki-dismissed-warning:1:${encodeURIComponent(KEY)} -->`] }],
     ['unanswered: a dismissal against a round before the one that listed it again', 'unanswered', { entry: LISTED, round: 2, comments: [dismissedIn(1)] }],
-    ['dismissed: a dismissal against the round a restated listing first appeared in', 'dismissed', { entry: { ...LISTED, raisedIn: 1 }, round: 2, comments: [dismissedIn(1)] }],
+    ['dismissed: a dismissal against the round a restated listing first appeared in', 'dismissed', { entry: { ...LISTED, raisedIn: 1 }, round: 2, comments: [dismissedIn(1)], by: 'maintainer' }],
     ['deferred: Manki filed an issue from the box in a review body', 'deferred', { entry: LISTED, issues: [issue('Found by Manki in #42 at `src/a.ts:80`.')] }],
     ['unanswered: an issue filed from another PR, from a thread or for another line', 'unanswered', { entry: LISTED, issues: [
       issue('Found by Manki in #421 at `src/a.ts:80`.'), issue('Found by Manki in #42.').replace('[review]', '[review thread]'), issue('Found by Manki in #42.', 'src/a.ts:81:abc123def456'),
     ] }],
     ['unknown: an issue filed at a place two listed findings share', 'unknown', { entry: LISTED, twin: true, issues: [issue('Found by Manki in #42.')] }],
     ['deferred: an issue filed from the box of a listing before the finding moved', 'deferred', { entry: LISTED, relisted: 85, issues: [issue('Found by Manki in #42.')] }],
-    ['dismissed: a restatement under another title, dismissed in a PR comment, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: 'sameAs', comments: [dismissedIn(2, 'src/a.ts:80:80:G')] }],
+    ['dismissed: a restatement under another title, dismissed in a PR comment, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: 'sameAs', comments: [dismissedIn(2, 'src/a.ts:80:80:G')], by: 'maintainer' }],
     ['dismissed: a restatement in the same thread counts once', 'dismissed', { thread: RESOLVED, relisted: 80, restated: 'thread' }],
-    ['dismissed: a restatement that ended the listing as restated, with no link, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: 'ended', comments: [dismissedIn(2, 'src/a.ts:80:80:G')] }],
+    ['dismissed: a restatement that ended the listing as restated, with no link, counts once', 'dismissed', { entry: LISTED, relisted: 80, restated: 'ended', comments: [dismissedIn(2, 'src/a.ts:80:80:G')], by: 'maintainer' }],
     ['unknown: a restatement in a new thread that the old thread was raised to counts once', 'unknown', { thread: { ...SETTLED, raised: true }, relisted: 80, restated: 'raised' }],
     ['unknown: a listed finding whose PR comments could not be read', 'unknown', { entry: LISTED, failComments: true }],
     ['unknown: a listed finding whose issues could not be read', 'unknown', { entry: LISTED, failIssues: true }],
     ['fixed: a later round found the listed finding fixed, though the PR comments and issues could not be read', 'fixed', { entry: LISTED, ended: 'fixed', failComments: true, failIssues: true }],
     ['dismissed: a later round ended the listed finding as dismissed, though the PR comments could not be read', 'dismissed', { entry: LISTED, ended: 'dismissed', failComments: true }],
-  ])('counts %s', async (_case, expected, { entry: { lineStart = 80, ...fields } = {}, thread: found, evaluations = [], ended, round = 1, comments, issues, twin, relisted, restated, failComments, failIssues }) => {
+  ])('counts %s', async (_case, expected, { entry: { lineStart = 80, ...fields } = {}, thread: found, evaluations = [], ended, round = 1, comments, issues, twin, relisted, restated, failComments, failIssues, by }) => {
     const entry = { ...makeFindingFingerprintEntry({ title: 'F', file: 'src/a.ts', lineStart, severity: 'warning', specialist: 'S', threadId: 'T', posted: 'thread', ...fields }), ...fields };
     const entries = [entry, ...(twin ? [{ ...entry, fingerprint: { ...entry.fingerprint, slug: 'G' } }] : [])];
     const later = Array.from({ length: Math.max(evaluations.length, ended ? 1 : 0) }, (_, i) => makeRoundContext(round + i + 1, {
@@ -276,8 +287,11 @@ describe('recordFixRate', () => {
     if (failComments) github.issues.listComments.mockRejectedValueOnce(new Error('502'));
     if (failIssues) github.issues.listForRepo.mockRejectedValueOnce(new Error('502'));
 
-    await recordFixRate(github.octokit, TEST_BOT, 'owner', 'repo', PR);
+    const remember = jest.fn().mockResolvedValue(undefined);
+    await recordFixRate(github.octokit, TEST_BOT, 'owner', 'repo', PR, undefined, remember);
 
+    // A dismissed listed finding names who dismissed it, as the dismiss record does.
+    expect(remember.mock.calls[0][0].posted.flatMap((p: PostedOutcome) => p.dismissedBy ?? [])).toEqual(by ? [by] : []);
     const totals = (summaryLine().counts as Array<Record<string, number>>).reduce((sum, row) => OUTCOMES.map((o, i) => sum[i] + row[o]), OUTCOMES.map(() => 0));
     expect(Object.fromEntries(OUTCOMES.map((o, i) => [o, totals[i]]))).toEqual(outcomes({ [expected]: entries.length }));
     expect(summaryLine().partial).toBe(failComments || failIssues || undefined);
@@ -325,10 +339,13 @@ describe('recordFixRate', () => {
     jest.mocked(fetchRecapState).mockResolvedValue({ priorRounds: [], previousFindings: [] });
     const memory = mockMemoryStore();
 
-    await recordFixRate(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR, memory);
+    const remember = jest.fn();
+
+    await recordFixRate(mockOctokit().octokit, TEST_BOT, 'owner', 'repo', PR, memory, remember);
 
     expect(core.summary.write).not.toHaveBeenCalled();
     expect(memory.append).not.toHaveBeenCalled();
+    expect(remember).not.toHaveBeenCalled();
   });
 });
 

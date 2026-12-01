@@ -1124,8 +1124,8 @@ describe('handleReviewCommentReply', () => {
     const body = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     const fate = allowed ? 'resolves' : kind === 'warning' ? 'no_permission' : 'stays_open';
     expect(extractReplyRecords(body).map(r => (JSON.parse(r) as ReplyRecord).decision)).toEqual([{ outcome: 'Agreed', thread: fate }]);
-    // The record names the reply it answers, so a later reply never reads as settled by it.
-    expect(extractReplyRecords(body).map(r => (JSON.parse(r) as ReplyRecord).answers)).toEqual([1]);
+    // The record names the reply it answers, so a later reply never reads as settled by it, and the head it read.
+    expect(extractReplyRecords(body).map(r => { const { answers, head } = JSON.parse(r) as ReplyRecord; return { answers, head }; })).toEqual([{ answers: 1, head: 'a'.repeat(40) }]);
     expect(accessQuestions()).toEqual([{ owner: 'test-owner', repo: 'test-repo', user_id: 31 }]);
   });
 
@@ -2456,7 +2456,8 @@ describe('handleDismiss (via handlePRComment)', () => {
       await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
       return { body: jest.mocked(octokit.rest.issues.createComment).mock.calls[0][0].body, reacted: jest.mocked(ghUtils.reactToIssueComment).mock.calls.length };
     };
-    const marker = (e: FindingFingerprintEntry) => `<!-- manki-dismissed-warning:3:${encodeURIComponent(stringifyFindingFingerprint(e.fingerprint))} -->`;
+    // The record names who dismissed it, which a merge credits the memory decision to.
+    const marker = (e: FindingFingerprintEntry) => `<!-- manki-dismissed-warning:3:${encodeURIComponent(stringifyFindingFingerprint(e.fingerprint))}:owner -->`;
 
     expect(await dismiss('retry never')).toEqual({
       body: `Dismissed on this PR: \`Retry never ends\`. Later reviews of this PR no longer list it as an earlier warning. Other PRs can still raise it.\n\n<!-- manki -->\n${marker(retry)}`,

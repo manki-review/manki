@@ -25,7 +25,7 @@ const fact = (sentence: string, file = 'src/a.ts'): Fact => ({ sentence, anchors
 /** A thread posted on `c1` that Manki resolved with a `Withdrawn` answer to a reply by `repliedBy`. */
 const withdrawnOn = (repliedBy: string, overrides: Partial<PreviousFinding> = {}): PreviousFinding => thread({
   decidedWithoutFix: true, waiver: 'Withdrawn', authorReplyLogin: repliedBy, answerPlaces: ['src/main.ts:4-5'], originalCommit: 'c1',
-  withdrawal: { answer: 'Withdrawn. The caller checks the input.\n\nMore detail.', places: ['src/main.ts:4-5'], repliedBy },
+  withdrawal: { answer: 'Withdrawn. The caller checks the input.\n\nMore detail.', places: ['src/main.ts:4-5'], repliedBy, reply: 'The caller checks it.' },
   ...overrides,
 });
 
@@ -82,6 +82,15 @@ describe('decisionOf', () => {
     ['a deferral', posted({ outcome: 'deferred' }), thread({ decidedWithoutFix: true, waiver: 'Agreed', authorReplyLogin: 'maintainer' }), undefined],
     ['a fix', posted({ outcome: 'fixed' }), thread({ resolvedByLogin: 'maintainer' }), undefined],
     ['no thread', posted(), undefined, undefined],
+    // A warning listed in a review body has no thread, and only a dismiss record of a writer decides it.
+    ['a dismiss of a listed warning by a writer', posted({ dismissedBy: 'maintainer' }, { threadId: undefined }), undefined, { reason: 'dismiss', by: 'maintainer' }],
+    ['a dismiss of a listed warning by someone without write access', posted({ dismissedBy: 'visitor' }, { threadId: undefined }), undefined, undefined],
+    ['a dismiss of a listed note', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, severity: 'note' }), undefined, { reason: 'dismiss', by: 'maintainer' }],
+    ['a dismiss of a listed blocker', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, severity: 'blocker' }), undefined, undefined],
+    ['a dismiss of a listed security finding', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, tags: [SECURITY_TAG] }), undefined, undefined],
+    ['a dismiss of a listed tool alert', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, toolSource: 'eslint' }), undefined, undefined],
+    ['a dismiss of a listed warning on changed lines', posted({ dismissedBy: 'maintainer', changed: true }, { threadId: undefined }), undefined, undefined],
+    ['a dismiss of a listed warning, then an issue filed for it', posted({ dismissedBy: 'maintainer', outcome: 'deferred' }, { threadId: undefined }), undefined, undefined],
   ])('reads %s', (_, given, onThread, expected) => {
     expect(decisionOf(given, onThread, writers)).toEqual(expected);
   });
@@ -112,9 +121,17 @@ describe('factSources', () => {
     ];
     // The withdrawal's lines may refer to the thread's commit, the commits after it and the last head.
     expect(factsOf(given, new Map([['T1', withdrawn]]), commits)).toEqual([
-      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commits: ['c1', 'c2', 'c3'], source: 'https://example.test/t1' },
+      { sentence: 'Withdrawn. The caller checks the input.', places: [{ file: 'src/main.ts', start: 4, end: 5 }], commits: ['c1', 'c2', 'c3'], source: 'https://example.test/t1', by: 'maintainer' },
       { sentence: 'The caller checks the input first.', places: [{ file: 'src/main.ts', start: 4, end: 4 }], commits: ['c2'] },
       { sentence: 'It fails.', places: [{ file: 'src/b.ts', start: 9, end: 9 }], commits: ['c2'] },
+    ]);
+    // An answer whose record names the head it read cites lines of that head only, also without the PR's commits.
+    const onHead = withdrawnOn('maintainer', { withdrawal: { ...withdrawn.withdrawal!, head: 'c2' } });
+    expect(factsOf([posted()], new Map([['T1', onHead]]), undefined).map(f => f.commits)).toEqual([['c2']]);
+    // The same lines cited twice are one place, so the fact still cites one.
+    const twice = withdrawnOn('maintainer', { withdrawal: { ...withdrawn.withdrawal!, places: ['src/main.ts:4-5', 'src/main.ts:4-5', 'src/main.ts:4'] } });
+    expect(factsOf([posted()], new Map([['T1', twice]]), commits).map(f => f.places)).toEqual([
+      [{ file: 'src/main.ts', start: 4, end: 5 }, { file: 'src/main.ts', start: 4, end: 4 }],
     ]);
   });
 
