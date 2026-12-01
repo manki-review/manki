@@ -119,6 +119,11 @@ describe('factSources', () => {
     // An answer whose record names the head it read cites lines of that head only, also without the PR's commits.
     const onHead = withdrawnOn('maintainer', { withdrawal: { ...withdrawn.withdrawal!, head: 'c2' } });
     expect(factsOf([posted()], new Map([['T1', onHead]]), undefined).map(f => f.commits)).toEqual([['c2']]);
+    // The same lines cited twice are one place, so the fact still cites one.
+    const twice = withdrawnOn('maintainer', { withdrawal: { ...withdrawn.withdrawal!, places: ['src/main.ts:4-5', 'src/main.ts:4-5', 'src/main.ts:4'] } });
+    expect(factsOf([posted()], new Map([['T1', twice]]), commits).map(f => f.places)).toEqual([
+      [{ file: 'src/main.ts', start: 4, end: 5 }, { file: 'src/main.ts', start: 4, end: 4 }],
+    ]);
   });
 
   it('takes a refuter answer from any round\'s copy of a finding, at that round\'s commit, once', () => {

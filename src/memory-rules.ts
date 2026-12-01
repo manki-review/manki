@@ -172,7 +172,9 @@ export function factSources(
   posted: PostedOutcome[], threads: ReadonlyMap<string, PreviousFinding>, writers: ReadonlySet<string>,
   rounds: readonly RoundContext[], commits: readonly PrCommit[] | undefined, head: string,
 ): FactSource[] {
-  const places = (cited: readonly string[] | undefined) => (cited ?? []).flatMap(at => parseLocation(at) ?? []);
+  // The same lines cited twice are one place.
+  const places = (cited: readonly string[] | undefined) => [...new Map((cited ?? []).flatMap(at => parseLocation(at) ?? [])
+    .map(p => [`${p.file}:${p.start}:${p.end}`, p] as const)).values()];
   return posted.filter(({ entry }) => !findingRefusal(entry)).flatMap(({ entry, copies }) => {
     const thread = entry.threadId ? threads.get(entry.threadId) : undefined;
     const withdrawal = thread?.waiver === 'Withdrawn' && thread.withdrawal && writers.has(thread.withdrawal.repliedBy) ? thread.withdrawal : undefined;

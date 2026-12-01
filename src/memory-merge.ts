@@ -174,11 +174,16 @@ export interface MemoryWrites {
  * Saves the memory the merge of `pr` writes, as `mergedMemory` decides it, each entry through `saveMemory` at the merge
  * commit. A decision is credited to who made it. A fact from a withdrawal is credited to the writer whose reply Manki
  * withdrew on, and any other fact to `mergedBy`, who merged the PR. A failed entry is logged and listed as `failed`, and
- * the others are still saved.
+ * the others are still saved. A merge whose records were read only in part saves nothing.
  */
 export async function saveMergedMemory(
   pr: MergedRecords, { readLines, mergedBy, prUrl, ...ctx }: Omit<MemoryWriteContext, 'readFile'> & { readLines: ReadLines; mergedBy?: string; prUrl: string },
 ): Promise<MemoryWrites> {
+  // An outcome that could not be read may be the one that rules an entry out.
+  if (pr.readInPart) {
+    core.warning(`The records of #${pr.number} were read only in part, so no memory is saved`);
+    return { written: [], merged: [], refused: [], skipped: 'the records of the merge were read only in part' };
+  }
   let memory: MergedMemory;
   try {
     memory = await mergedMemory(pr, readLines);

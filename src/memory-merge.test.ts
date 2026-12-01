@@ -108,7 +108,7 @@ describe('saveMergedMemory', () => {
     expect(await jest.mocked(saveMemory).mock.calls[0][1].readFile('src/a.ts')).toBe(['// moved down', ...A].join('\n'));
   });
 
-  it('credits a refuter\'s fact to nobody without who merged, and saves nothing when the code cannot be read', async () => {
+  it('credits a refuter\'s fact to nobody without who merged, and saves nothing when the code or the records cannot be read', async () => {
     jest.mocked(saveMemory).mockResolvedValue({ outcome: 'refused', reason: 'no_write_access' });
 
     const unmerged = await saveMergedMemory(RECORDS, CTX);
@@ -120,6 +120,8 @@ describe('saveMergedMemory', () => {
       throw new Error('Could not read src/a.ts at c1');
     };
     expect(await saveMergedMemory(RECORDS, { ...CTX, readLines: failing })).toEqual({ written: [], merged: [], refused: [], skipped: 'the code of the merge could not be read' });
+    // An outcome that could not be read may rule an entry out, so a merge read in part saves nothing.
+    expect(await saveMergedMemory({ ...RECORDS, readInPart: true }, CTX)).toEqual({ written: [], merged: [], refused: [], skipped: 'the records of the merge were read only in part' });
     expect(saveMemory).not.toHaveBeenCalled();
   });
 });
