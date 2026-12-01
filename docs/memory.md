@@ -1,6 +1,6 @@
 # Review memory
 
-Review memory keeps the fix-rate history of a repo and saves decisions and facts at merge. With memory enabled, each PR round [records candidate facts](#facts-in-shadow-mode) after grading. They never enter a review prompt, hide a finding or change an approval. `/manki remember` and `/manki forget` save and remove nothing, and `/manki dismiss` ends a finding on its own PR only.
+Review memory keeps the fix-rate history of a repo and saves decisions and facts at merge. With memory enabled, each PR round [records candidate facts](#facts-in-shadow-mode) after grading. They never enter a review prompt, hide a finding or change an approval. `/manki remember` saves a fact and `/manki forget` removes one, as [Remembered facts](#remembered-facts) says, and `/manki dismiss` ends a finding on its own PR only.
 
 ## Turn it on
 
@@ -78,7 +78,7 @@ The shadow pass has at most 2% of the elapsed review time, capped at 5 seconds a
 
 ## Memory entries
 
-Manki stores entries at merge, as **Saved at merge** below describes. Only facts are candidates during PR reviews.
+Manki stores entries at merge, as **Saved at merge** below describes, and on `/manki remember`, as [Remembered facts](#remembered-facts) says. Only facts are candidates during PR reviews.
 
 An entry is a **decision** or a **fact**. A decision says that a person with write access dismissed one warning or note on specific lines as intended. It will be able to hide the same finding on the same unchanged lines. A fact is something reviewers should know, such as "the input is already checked in `parse.ts:40`". It only informs and never hides anything.
 
@@ -107,6 +107,18 @@ A failed or unclear check saves nothing. Secret values are redacted from the sen
 Entries are saved one at a time, so each is compared with the ones saved before it. A failed save of one entry logs a warning and the others are still saved. When the `dedup` model has no client, or the records of the merge cannot be read or were read only in part (as the replay's read in part describes), nothing is saved and a warning says why, since an outcome that could not be read may be the one that rules an entry out. The merge's fix-rate row lists what happened in `memory`: the entries `written` and `merged`, each with its id and kind, the ones `refused` with the reason (`failed` for a save that failed, `multi_place` for a fact citing several places), and `skipped` with the reason nothing was saved.
 
 **Where entries live.** The token service keeps a public repo's entries. A repo with its own `memory.repo` keeps them in `entries.json` in the repo's folder, which holds the id the next entry gets so no id is used again. That file keeps at most 200 active decisions and 300 active facts, retiring the ones unused the longest past that, and drops an entry 30 days after it was retired.
+
+## Remembered facts
+
+`/manki remember <fact>` saves a fact reviewers should know, such as "`parse` never gets empty input, since `main` checks it". It works for someone with write access, which Manki checks through the GitHub API. Anyone else gets an answer that only people with write access can save memory. Memory must be on (`memory.enabled`). The fact goes through the write-time check above, and where the command is posted decides its scope:
+
+- In a review thread on lines, the fact is tied to the lines of the thread's first comment and their hash, at the commit that comment is on. An outdated thread ties it to the lines it was posted on. A thread on a file, or on lines the PR removed, ties it to the file.
+- In the PR conversation, the check infers the scope from the words and the PR's files: a path glob that matches a file of the PR, a function or type the words name, or the whole repository only when the words name no code. At most 20 repo-wide facts stay active.
+- On an issue there are no PR files, so the fact is tied to a function or type the words name, or to the whole repository.
+
+Manki answers with the saved sentence, its scope and `/manki forget <id>` to remove it. When the fact says the same as an existing entry, the answer says it was merged into that entry. When saving it retired other entries, as a contradicted entry or past the cap of repo-wide facts, the answer names them. When nothing was saved, the answer says why. Saved facts are used once memory is switched on.
+
+`/manki forget <id>` retires the entry with that id, for someone with write access. A Forget this learning box on an older message names no entry, so it answers with how to name one. A failed save or removal answers that it failed and logs the reason as a warning.
 
 ## Review memory token
 
