@@ -104,6 +104,8 @@ Entries are saved one at a time, so each is compared with the ones saved before 
 - In the PR conversation, the check infers the scope from the words and the PR's files: a path glob that matches a file of the PR, a function or type the words name, or the whole repository only when the words name no code. At most 20 repo-wide facts stay active.
 - On an issue there are no PR files, so the fact is tied to a function or type the words name, or to the whole repository.
 
+A remembered fact ends with its scope: when the hash of its lines changes, when its file is gone, or with `/manki forget`. Other code its words mention does not end it.
+
 Manki answers with the saved sentence, its scope and `/manki forget <id>` to remove it. When the fact says the same as an existing entry, the answer says it was merged into that entry. When saving it retired other entries, as a contradicted entry or past the cap of repo-wide facts, the answer names them. When nothing was saved, the answer says why. Saved facts are used once memory is switched on.
 
 `/manki forget <id>` retires the entry with that id, for someone with write access. A Forget this learning box on an older message names no entry, so it answers with how to name one. A failed save or removal answers that it failed and logs the reason as a warning.
