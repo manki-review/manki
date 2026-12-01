@@ -106,13 +106,16 @@ export async function mergedMemory(pr: MergedRecords, readLines: ReadLines): Pro
 
 /**
  * Returns the records of the merged `pr` from what `postedOutcomes` read: the people with write access, as `mayWrite`
- * says, among those a dismiss or a withdrawal credits, and the PR's commits when a withdrawal needs them.
+ * says, among those a dismiss, in a thread or of a finding listed in a review body, or a withdrawal credits, and the PR's commits when a withdrawal needs them.
  */
 export async function mergedRecords(
   octokit: Octokit, owner: string, repo: string, pr: MergedPullRequest,
   { recap, posted, partial }: MergedRead, mayWrite: (login: string) => Promise<boolean>,
 ): Promise<MergedRecords> {
-  const credited = recap.previousFindings.flatMap(t => (t.waiver === 'dismiss' ? [t.dismissedBy ?? []] : t.waiver === 'Withdrawn' ? [t.withdrawal?.repliedBy ?? []] : []).flat());
+  const credited = [
+    ...recap.previousFindings.flatMap(t => (t.waiver === 'dismiss' ? [t.dismissedBy ?? []] : t.waiver === 'Withdrawn' ? [t.withdrawal?.repliedBy ?? []] : []).flat()),
+    ...posted.flatMap(p => p.dismissedBy ?? []),
+  ];
   const writers = new Set((await Promise.all([...new Set(credited)].map(async login => (await mayWrite(login) ? [login] : [])))).flat());
   const commits = recap.previousFindings.some(t => t.withdrawal) ? await commitsOf(octokit, owner, repo, pr.number) : undefined;
   const readInPart = partial || !!recap.priorRoundsIncomplete;

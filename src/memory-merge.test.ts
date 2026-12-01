@@ -4,7 +4,7 @@ import type { PostedOutcome } from './fix-rate';
 import type { MemoryStore } from './memory';
 import { saveMemory } from './memory-entries';
 import type { NewMemory } from './memory-entries';
-import { saveMergedMemory } from './memory-merge';
+import { mergedRecords, saveMergedMemory } from './memory-merge';
 import type { MergedRecords, ReadLines } from './memory-merge';
 import type { LLMClient } from './providers';
 import type { PreviousFinding } from './recap';
@@ -44,10 +44,15 @@ const checked = entry('Main passes null', 'src/b.ts', 4, {
   refutation: { outcome: 'disproved', reason: 'Parse returns early on null.', proof: ['src/a.ts:4'], files: ['src/a.ts'], codeDigest: 'd' },
 });
 const changed = entry('Trim drops tabs', 'src/a.ts', 5, { threadId: 'T3' });
+// A warning listed in a review body that a writer dismissed, credited by the dismiss record.
+const listed = entry('Main logs the input', 'src/b.ts', 3, { posted: 'body' });
 const RECORDS: MergedRecords = {
   number: 1, headSha: 'c1', mergedSha: 'm1',
-  rounds: [makeRoundContext(1, { meta: { prNumber: 1, commitSha: 'c1', round: 1, timestamp: '2026-11-30T00:00:00Z', mankiVersion: '7.10.0' }, findings: { count: 5, severityCounts: {}, entries: [resolved, withdrawn, refuted, checked, changed] } })],
-  posted: [outcome(resolved), outcome(withdrawn), outcome(refuted, 'unanswered'), outcome(checked, 'unanswered'), outcome(changed, 'dismissed', true)],
+  rounds: [makeRoundContext(1, { meta: { prNumber: 1, commitSha: 'c1', round: 1, timestamp: '2026-11-30T00:00:00Z', mankiVersion: '7.10.0' }, findings: { count: 6, severityCounts: {}, entries: [resolved, withdrawn, refuted, checked, changed, listed] } })],
+  posted: [
+    outcome(resolved), outcome(withdrawn), outcome(refuted, 'unanswered'), outcome(checked, 'unanswered'), outcome(changed, 'dismissed', true),
+    { ...outcome(listed), dismissedBy: 'maintainer' },
+  ],
   threads: [
     thread('T1', { resolvedByLogin: 'maintainer' }),
     thread('T2', {
@@ -56,7 +61,7 @@ const RECORDS: MergedRecords = {
     }),
     thread('T3', { resolvedByLogin: 'maintainer' }),
   ],
-  writers: new Set(['alice']),
+  writers: new Set(['alice', 'maintainer']),
 };
 
 const CTX = {
@@ -91,6 +96,11 @@ describe('saveMergedMemory', () => {
         kind: 'decision', words: 'Main checks it first.', origin: { from: 'lines', file: 'src/b.ts', start_line: 4, end_line: 4 },
         source: { url: 'https://github.com/o/r/pull/1#T2', by: 'alice' }, finding: expect.objectContaining({ title: 'Main skips the check' }),
       },
+      // A dismissed listed warning has no thread, so its source is the PR.
+      {
+        kind: 'decision', words: '', origin: { from: 'lines', file: 'src/b.ts', start_line: 3, end_line: 3 }, source: { url: CTX.prUrl, by: 'maintainer' },
+        finding: expect.objectContaining({ title: 'Main logs the input' }),
+      },
       {
         kind: 'fact', words: '', statement: 'Withdrawn. Main checks the input.', origin: { from: 'lines', file: 'src/b.ts', start_line: 4, end_line: 4 },
         source: { url: 'https://github.com/o/r/pull/1#T2', by: 'alice' },
@@ -99,7 +109,7 @@ describe('saveMergedMemory', () => {
       { kind: 'fact', words: '', statement: 'Parse returns early on null.', origin: { from: 'lines', file: 'src/a.ts', start_line: 5, end_line: 5 }, source: { url: CTX.prUrl, by: 'merger' } },
     ]);
     expect(writes).toEqual({
-      written: [{ id: 1, kind: 'decision' }],
+      written: [{ id: 1, kind: 'decision' }, { id: 3, kind: 'decision' }],
       merged: [{ id: 2, kind: 'decision' }],
       refused: [{ kind: 'fact', reason: 'multi_place' }, { kind: 'fact', reason: 'no_code' }, { kind: 'fact', reason: 'failed' }],
     });
@@ -112,8 +122,8 @@ describe('saveMergedMemory', () => {
     jest.mocked(saveMemory).mockResolvedValue({ outcome: 'refused', reason: 'no_write_access' });
 
     const unmerged = await saveMergedMemory(RECORDS, CTX);
-    expect(jest.mocked(saveMemory).mock.calls.map(([memory]) => memory.source.by)).toEqual(['maintainer', 'alice', 'alice']);
-    expect(unmerged.refused).toEqual([{ kind: 'fact', reason: 'multi_place' }, ...Array(4).fill(expect.objectContaining({ reason: 'no_write_access' }))]);
+    expect(jest.mocked(saveMemory).mock.calls.map(([memory]) => memory.source.by)).toEqual(['maintainer', 'alice', 'maintainer', 'alice']);
+    expect(unmerged.refused).toEqual([{ kind: 'fact', reason: 'multi_place' }, ...Array(5).fill(expect.objectContaining({ reason: 'no_write_access' }))]);
 
     jest.mocked(saveMemory).mockClear();
     const failing: ReadLines = async () => {
@@ -123,5 +133,19 @@ describe('saveMergedMemory', () => {
     // An outcome that could not be read may rule an entry out, so a merge read in part saves nothing.
     expect(await saveMergedMemory({ ...RECORDS, readInPart: true }, CTX)).toEqual({ written: [], merged: [], refused: [], skipped: 'the records of the merge were read only in part' });
     expect(saveMemory).not.toHaveBeenCalled();
+  });
+});
+
+describe('mergedRecords', () => {
+  it('asks for write access of each person a thread dismiss or a review body dismiss credits, once each', async () => {
+    const mayWrite = jest.fn(async (login: string) => login !== 'visitor');
+    const recap = { priorRounds: RECORDS.rounds, previousFindings: [thread('T1', { waiver: 'dismiss', dismissedBy: 'maintainer' }), thread('T3', { waiver: 'dismiss', dismissedBy: 'visitor' })] };
+    const posted = [{ ...outcome(listed), dismissedBy: 'maintainer' }, { ...outcome(resolved), dismissedBy: 'carol' }];
+
+    const records = await mergedRecords({} as never, 'o', 'r', { number: 1, headSha: 'c1', mergedSha: 'm1' }, { recap, posted, partial: false }, mayWrite);
+
+    expect(mayWrite.mock.calls.map(([login]) => login)).toEqual(['maintainer', 'visitor', 'carol']);
+    expect([...records.writers]).toEqual(['maintainer', 'carol']);
+    expect(records.readInPart).toBeUndefined();
   });
 });

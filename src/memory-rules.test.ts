@@ -82,6 +82,15 @@ describe('decisionOf', () => {
     ['a deferral', posted({ outcome: 'deferred' }), thread({ decidedWithoutFix: true, waiver: 'Agreed', authorReplyLogin: 'maintainer' }), undefined],
     ['a fix', posted({ outcome: 'fixed' }), thread({ resolvedByLogin: 'maintainer' }), undefined],
     ['no thread', posted(), undefined, undefined],
+    // A warning listed in a review body has no thread, and only a dismiss record of a writer decides it.
+    ['a dismiss of a listed warning by a writer', posted({ dismissedBy: 'maintainer' }, { threadId: undefined }), undefined, { reason: 'dismiss', by: 'maintainer' }],
+    ['a dismiss of a listed warning by someone without write access', posted({ dismissedBy: 'visitor' }, { threadId: undefined }), undefined, undefined],
+    ['a dismiss of a listed note', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, severity: 'note' }), undefined, { reason: 'dismiss', by: 'maintainer' }],
+    ['a dismiss of a listed blocker', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, severity: 'blocker' }), undefined, undefined],
+    ['a dismiss of a listed security finding', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, tags: [SECURITY_TAG] }), undefined, undefined],
+    ['a dismiss of a listed tool alert', posted({ dismissedBy: 'maintainer' }, { threadId: undefined, toolSource: 'eslint' }), undefined, undefined],
+    ['a dismiss of a listed warning on changed lines', posted({ dismissedBy: 'maintainer', changed: true }, { threadId: undefined }), undefined, undefined],
+    ['a dismiss of a listed warning, then an issue filed for it', posted({ dismissedBy: 'maintainer', outcome: 'deferred' }, { threadId: undefined }), undefined, undefined],
   ])('reads %s', (_, given, onThread, expected) => {
     expect(decisionOf(given, onThread, writers)).toEqual(expected);
   });

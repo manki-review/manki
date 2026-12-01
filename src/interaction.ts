@@ -1109,8 +1109,9 @@ async function handleDismiss(
     return { note: `No warning the last review body listed matches ${inline(sanitizedPattern)}, so nothing was dismissed. A finding with its own thread is dismissed by a reply in that thread.\n\n${DISMISS_USAGE}`, markers: [] };
   }
 
+  const login: string | undefined = github.context.payload.sender?.login;
   const isTrusted = await commenterCanWrite(octokit, owner, repo);
-  const markers = isTrusted ? warnings.entries.map(e => dismissedWarningMarker(warnings.round, stringifyFindingFingerprint(e.fingerprint))) : [];
+  const markers = isTrusted && login ? warnings.entries.map(e => dismissedWarningMarker(warnings.round, stringifyFindingFingerprint(e.fingerprint), login)) : [];
   return { note: listedDismissNote(warnings.entries, isTrusted), markers };
 }
 

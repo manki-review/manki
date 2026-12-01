@@ -79,6 +79,8 @@ export interface BodyFate {
   filed?: boolean;
   /** Someone with write access dismissed it, or a later round ended it as dismissed. Unset when the PR comments could not be read and no round ended it. */
   dismissed?: boolean;
+  /** Who dismissed it, when Manki's dismiss record names them. */
+  dismissedBy?: string;
 }
 
 /**
@@ -143,16 +145,17 @@ function decidable(entry: FindingFingerprintEntry): boolean {
 
 /**
  * Returns why the posted finding `posted` makes a decision, and who made it, or nothing. It must be a warning or note,
- * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss`
- * counts only when its record names someone in `writers`, and a Withdrawn answer only when its `withdrawal` settled a
- * reply by someone in `writers`.
+ * no security finding or tool alert, its outcome `dismissed` and its lines unchanged by the merge. A `/manki dismiss`,
+ * in its thread or of a finding listed in a review body (`dismissedBy`), counts only when its record names someone in
+ * `writers`, and a Withdrawn answer only when its `withdrawal` settled a reply by someone in `writers`.
  * A resolve counts as `dismissed` only by someone `postedOutcomes` confirmed in `author_clear_role`, which takes write
  * access. Reply text alone never makes a decision.
  */
 export function decisionOf(
   posted: PostedOutcome, thread: PreviousFinding | undefined, writers: ReadonlySet<string>,
 ): { reason: DecisionReason; by: string } | undefined {
-  if (posted.outcome !== 'dismissed' || posted.changed !== false || !thread || !decidable(posted.entry)) return undefined;
+  if (posted.outcome !== 'dismissed' || posted.changed !== false || !decidable(posted.entry)) return undefined;
+  if (!thread) return posted.dismissedBy && writers.has(posted.dismissedBy) ? { reason: 'dismiss', by: posted.dismissedBy } : undefined;
   if (thread.waiver === 'dismiss') return thread.dismissedBy && writers.has(thread.dismissedBy) ? { reason: 'dismiss', by: thread.dismissedBy } : undefined;
   if (thread.waiver === 'Withdrawn') {
     const by = thread.withdrawal?.repliedBy;

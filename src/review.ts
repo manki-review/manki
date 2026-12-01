@@ -4072,22 +4072,32 @@ function carriedNext(entry: FindingFingerprintEntry): boolean {
 const DISMISSED_WARNING_OPENER = '<!-- manki-dismissed-warning:';
 
 /**
- * Marks Manki's answer to a dismiss of the warning with the fingerprint `key`, which the review body of round `round`
- * listed or carried. Manki writes it only for someone with write access. The key is URI-encoded, so it holds no close.
+ * Marks Manki's answer to a dismiss by `login` of the warning with the fingerprint `key`, which the review body of round
+ * `round` listed or carried. Manki writes it only for someone with write access. The key is URI-encoded, so it holds no
+ * close and no colon.
  */
-export function dismissedWarningMarker(round: number, key: string): string {
-  return `${DISMISSED_WARNING_OPENER}${round}:${encodeURIComponent(key)} -->`;
+export function dismissedWarningMarker(round: number, key: string, login: string): string {
+  return `${DISMISSED_WARNING_OPENER}${round}:${encodeURIComponent(key)}:${login} -->`;
+}
+
+/** A warning listed in a review body that someone with write access dismissed, by `dismissedWarnings`. */
+export interface WarningDismissal {
+  /** The latest round the warning was dismissed against. */
+  round: number;
+  /** Who dismissed it against that round. A marker written before Manki stored the login names nobody. */
+  by?: string;
 }
 
 /**
  * Returns the warnings that Manki's own `comments` record as dismissed, by `dismissedWarningMarker`: for each key, the
- * latest round it was dismissed against. Only lines below Manki's comment marker count, since a person can type a marker.
+ * latest round it was dismissed against and who dismissed it then. Only lines below Manki's comment marker count, since
+ * a person can type a marker.
  */
-export function dismissedWarnings(bot: BotIdentity, comments: ReadonlyArray<{ body?: string | null; user?: { login?: string | null } | null }>): Map<string, number> {
-  const dismissed = new Map<string, number>();
+export function dismissedWarnings(bot: BotIdentity, comments: ReadonlyArray<{ body?: string | null; user?: { login?: string | null } | null }>): Map<string, WarningDismissal> {
+  const dismissed = new Map<string, WarningDismissal>();
   for (const c of comments.filter(c => isBotLogin(bot, c.user?.login))) {
     for (const line of linesBelow(c.body ?? '', COMMENT_MARKER)) {
-      const match = line.startsWith(DISMISSED_WARNING_OPENER) ? line.slice(DISMISSED_WARNING_OPENER.length).match(/^(\d{1,6}):([\w.~!*'()%-]+) -->$/) : null;
+      const match = line.startsWith(DISMISSED_WARNING_OPENER) ? line.slice(DISMISSED_WARNING_OPENER.length).match(/^(\d{1,6}):([\w.~!*'()%-]+)(?::([\w-]+))? -->$/) : null;
       if (!match) continue;
       let key: string;
       try {
@@ -4095,7 +4105,9 @@ export function dismissedWarnings(bot: BotIdentity, comments: ReadonlyArray<{ bo
       } catch {
         continue;
       }
-      dismissed.set(key, Math.max(dismissed.get(key) ?? 0, Number(match[1])));
+      const round = Number(match[1]);
+      const known = dismissed.get(key);
+      if (!known || round > known.round || (round === known.round && !known.by)) dismissed.set(key, { round, ...(match[3] && { by: match[3] }) });
     }
   }
   return dismissed;
@@ -4121,7 +4133,7 @@ export function bodyWarnings(priorRounds: RoundContext[]): FindingFingerprintEnt
  * A warning in `dismissed`, from `dismissedWarnings`, ends as `dismissed` when the round it was dismissed against is not
  * older than the round that first listed it. So a dismissal never ends a later listing of the same warning.
  */
-export async function carryBodyWarnings(result: ReviewResult, priorRounds: RoundContext[], head: Pick<RepoFiles, 'read'>, dismissed: ReadonlyMap<string, number> = new Map()): Promise<void> {
+export async function carryBodyWarnings(result: ReviewResult, priorRounds: RoundContext[], head: Pick<RepoFiles, 'read'>, dismissed: ReadonlyMap<string, WarningDismissal> = new Map()): Promise<void> {
   const last = priorRounds.at(-1);
   if (!last) return;
   const warnings = bodyWarnings(priorRounds);
@@ -4149,7 +4161,7 @@ export async function carryBodyWarnings(result: ReviewResult, priorRounds: Round
     const currentLine = places?.length === 1 ? places[0] : undefined;
     const located: Located = { title: entry.title ?? '', file, line: currentLine ?? entry.fingerprint.lineStart, evidence: entry.evidence };
     const names = (f: Finding) => f.sameAs === key || (!!f.sameAs && f.sameAs === entry.sameAs) || sameProblem(located, f);
-    const dismissedIn = dismissed.get(key);
+    const dismissedIn = dismissed.get(key)?.round;
     const dismissedNow = dismissedIn !== undefined && dismissedIn >= (entry.raisedIn ?? last.meta.round);
     const reason = judged.find(([, findings]) => findings.some(names))?.[0]
       ?? (dismissedNow ? 'dismissed' : entry.citedLine && lines?.length === 0 ? 'file_gone' : fixed.has(key) ? 'fixed' : undefined);

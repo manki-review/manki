@@ -2456,7 +2456,8 @@ describe('handleDismiss (via handlePRComment)', () => {
       await handlePRComment(octokit, TEST_BOT, null, 'test-owner', 'test-repo', 1);
       return { body: jest.mocked(octokit.rest.issues.createComment).mock.calls[0][0].body, reacted: jest.mocked(ghUtils.reactToIssueComment).mock.calls.length };
     };
-    const marker = (e: FindingFingerprintEntry) => `<!-- manki-dismissed-warning:3:${encodeURIComponent(stringifyFindingFingerprint(e.fingerprint))} -->`;
+    // The record names who dismissed it, which a merge credits the memory decision to.
+    const marker = (e: FindingFingerprintEntry) => `<!-- manki-dismissed-warning:3:${encodeURIComponent(stringifyFindingFingerprint(e.fingerprint))}:owner -->`;
 
     expect(await dismiss('retry never')).toEqual({
       body: `Dismissed on this PR: \`Retry never ends\`. Later reviews of this PR no longer list it as an earlier warning. Other PRs can still raise it.\n\n<!-- manki -->\n${marker(retry)}`,

@@ -10450,7 +10450,8 @@ describe('carryBodyWarnings', () => {
   it('ends a warning dismissed against a round that listed or carried it, never a later listing of it', async () => {
     const carryDismissed = async (priorRounds: RoundContext[], dismissed: Map<string, number>, judged: Partial<ReviewResult> = {}) => {
       const result = { findings: [], ...judged } as unknown as ReviewResult;
-      await carryBodyWarnings(result, priorRounds, { read: async (path: string) => `${then[path].join('\n')}\n` }, dismissed);
+      const records = new Map([...dismissed].map(([key, round]) => [key, { round, by: 'maintainer' }]));
+      await carryBodyWarnings(result, priorRounds, { read: async (path: string) => `${then[path].join('\n')}\n` }, records);
       return { titles: result.carried?.map(e => e.title), ended: result.carriedEnded?.map(e => [e.key, e.reason]) };
     };
     const second = round(2, [], [{ ...retry, raisedIn: 1 }, { ...nothing, raisedIn: 1 }]);
@@ -10466,17 +10467,20 @@ describe('carryBodyWarnings', () => {
 
   it('reads the dismissed warnings only from Manki\'s own comments, below its comment marker', () => {
     const key = 'src/x.ts:2:2:Retry-never-ends';
-    const marker = dismissedWarningMarker(3, key);
-    expect(marker).toBe('<!-- manki-dismissed-warning:3:src%2Fx.ts%3A2%3A2%3ARetry-never-ends -->');
+    const marker = dismissedWarningMarker(3, key, 'maintainer');
+    expect(marker).toBe('<!-- manki-dismissed-warning:3:src%2Fx.ts%3A2%3A2%3ARetry-never-ends:maintainer -->');
     const own = (body: string) => ({ body, user: { login: 'manki-review[bot]' } });
+    // A marker written before Manki stored the login names nobody.
+    const unnamed = (round: number, at: string) => `<!-- manki-dismissed-warning:${round}:${encodeURIComponent(at)} -->`;
     expect(dismissedWarnings(TEST_BOT, [
-      own(`Dismissed.\n\n<!-- manki -->\n${marker}\n${dismissedWarningMarker(2, key)}`),
-      own(`Dismissed.\n\n<!-- manki -->\n${dismissedWarningMarker(5, 'src/y.ts:4:4:Other')}`),
+      own(`Dismissed.\n\n<!-- manki -->\n${unnamed(3, key)}\n${marker}\n${dismissedWarningMarker(2, key, 'alice')}`),
+      own(`Dismissed.\n\n<!-- manki -->\n${unnamed(5, 'src/y.ts:4:4:Other')}`),
       // Quoted above the marker, or written by a person, it is text.
-      own(`${dismissedWarningMarker(9, key)}\n\n<!-- manki -->`),
-      { body: `<!-- manki -->\n${dismissedWarningMarker(9, key)}`, user: { login: 'mallory' } },
+      own(`${dismissedWarningMarker(9, key, 'mallory')}\n\n<!-- manki -->`),
+      { body: `<!-- manki -->\n${dismissedWarningMarker(9, key, 'mallory')}`, user: { login: 'mallory' } },
       own('<!-- manki -->\n<!-- manki-dismissed-warning:7:%E0%A4%A --> '),
-    ])).toEqual(new Map([[key, 3], ['src/y.ts:4:4:Other', 5]]));
+      own(`<!-- manki -->\n<!-- manki-dismissed-warning:8:${encodeURIComponent(key)}:a b -->`),
+    ])).toEqual(new Map([[key, { round: 3, by: 'maintainer' }], ['src/y.ts:4:4:Other', { round: 5 }]]));
   });
 });
 
