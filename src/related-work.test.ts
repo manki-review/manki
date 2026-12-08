@@ -83,6 +83,9 @@ describe('findRelatedWork', () => {
     expect(search).toHaveBeenCalledWith({ q: 'repo:o/r is:issue is:open (fetchLinkedIssues OR overlapping OR requests)', per_page: 6, request });
     expect(work.items.filter(i => i.kind === 'issue')).toEqual([{ kind: 'issue', number: 42, title: 'Duplicate PRs go unnoticed', excerpt: '' }]);
     expect(work.skipped).toBeUndefined();
+    // A body that links the issue by its URL links it as well.
+    const byUrl = await findRelatedWork(octokit, target(diff, { body: 'Closes https://github.com/o/r/issues/40' }));
+    expect(byUrl.items.filter(i => i.kind === 'issue').map(i => i.number)).toEqual([42]);
 
     // GitHub refuses a query of more than 256 characters. A name that no longer fits is left out and a shorter one after
     // it still searched, so long names cannot switch the search off. Six terms are searched at most.
