@@ -137,7 +137,7 @@ async function findOverlappingPrs(octokit: Octokit, { owner, repo, prNumber, dif
 async function searchIssues(octokit: Octokit, { owner, repo, title, body, diff }: RelatedWorkTarget, request: LookupRequest): Promise<RelatedItem[]> {
   const terms = searchTerms(title, diff);
   if (terms.length === 0) return [];
-  const linked = linkedIssueNumbers(body);
+  const linked = linkedIssueNumbers(body, owner, repo);
   const { data } = await octokit.rest.search.issuesAndPullRequests({
     q: `repo:${owner}/${repo} is:issue is:open (${terms.join(' OR ')})`,
     per_page: MAX_RELATED_ISSUES + linked.size,

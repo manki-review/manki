@@ -4580,9 +4580,22 @@ export interface LinkedIssue {
 const MAX_ISSUE_BODY_LENGTH = 2000;
 const MAX_LINKED_ISSUES = 5;
 
-/** Returns the issue numbers the PR body links with a closing keyword or "part of". */
-export function linkedIssueNumbers(prBody: string): Set<number> {
-  return new Set([...prBody.matchAll(/(?:closes?|fixes?|resolves?|part\s+of)\s+#(\d+)/gi)].map(match => parseInt(match[1], 10)));
+const LINKED_ISSUE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of):?\s+(?:https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/|([\w.-]+)\/([\w.-]+)#|#)(\d+)\b/gi;
+
+/**
+ * Returns the numbers of the issues of `owner`/`repo` that the PR body links with a closing keyword or "part of".
+ * Like GitHub, it reads `#N`, `owner/repo#N` and the issue's URL. A link to another repository's issue is left out.
+ */
+export function linkedIssueNumbers(prBody: string, owner: string, repo: string): Set<number> {
+  const numbers = new Set<number>();
+  for (const [, urlOwner, urlRepo, refOwner, refRepo, issue] of prBody.matchAll(LINKED_ISSUE)) {
+    const linkOwner = urlOwner ?? refOwner;
+    const linkRepo = urlRepo ?? refRepo;
+    if (linkOwner === undefined || (linkOwner.toLowerCase() === owner.toLowerCase() && linkRepo.toLowerCase() === repo.toLowerCase())) {
+      numbers.add(parseInt(issue, 10));
+    }
+  }
+  return numbers;
 }
 
 /**
@@ -4596,7 +4609,7 @@ export async function fetchLinkedIssues(
 ): Promise<LinkedIssue[]> {
   if (!prBody) return [];
 
-  const issueNumbers = linkedIssueNumbers(prBody);
+  const issueNumbers = linkedIssueNumbers(prBody, owner, repo);
   if (issueNumbers.size === 0) return [];
 
   const results: LinkedIssue[] = [];

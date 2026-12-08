@@ -3448,6 +3448,19 @@ describe('fetchLinkedIssues', () => {
     expect(result.map(r => r.number)).toEqual([1, 2, 3]);
   });
 
+  it('reads every form GitHub links and leaves out other repositories', async () => {
+    mockGet.mockImplementation(({ issue_number }: { issue_number: number }) =>
+      Promise.resolve({ data: { number: issue_number, title: `Issue ${issue_number}`, body: '' } }),
+    );
+
+    const body = [
+      'Closes https://github.com/Owner/Repo/issues/1', 'Fixed owner/repo#2', 'Resolved: #3',
+      'Closes https://github.com/owner/other/issues/4', 'fixes someone/repo#5', 'prefixes #6', 'Closes #7abc',
+    ].join('\n');
+    const result = await fetchLinkedIssues(octokit, 'owner', 'repo', body);
+    expect(result.map(r => r.number)).toEqual([1, 2, 3]);
+  });
+
   it('deduplicates same issue referenced twice', async () => {
     mockGet.mockResolvedValue({ data: { number: 42, title: 'Bug', body: 'Body' } });
 
