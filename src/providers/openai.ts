@@ -9,7 +9,7 @@ import * as core from '@actions/core';
 
 import { registerSecret, safeJsonParse } from '../utils';
 import { advisedWaitMs, buildExitDiagnostics, callWithTimeout, carryReadings, CliExit, cliEnv, cliHome, closedCallsFile, fileReadBy, HARD_TIMEOUT_MS, MankiCommand, matchQuotaText, pause, registerAuthFileSecrets, relatedReadsFile, repoToolsPrompt, resultChars, runCli, sanitizeLogOutput, seedAuthFile, STALE_TIMEOUT_MS, toolServerCommand, toolServerReadings, warnReplyTail, withExitCode, withPromptDir } from './cli-utils';
-import { LimitUsage, LLMClient, LLMResponse, LLMUsage, OpenAIAuth, oneRequest, QuotaError, readCount, RefusalError, SendMessageOptions, TimeoutError, ToolStep, withLargestRequest, ZERO_USAGE } from './types';
+import { LimitUsage, LLMClient, LLMResponse, LLMUsage, LoginError, OpenAIAuth, oneRequest, QuotaError, readCount, RefusalError, SendMessageOptions, TimeoutError, ToolStep, withLargestRequest, ZERO_USAGE } from './types';
 import { checkLoginFilePath, withLoginFile } from './codex-login-file';
 
 const execFileAsync = promisify(execFile);
@@ -233,6 +233,8 @@ function openAITimeoutError(error: unknown, requestTimeoutMs: number): TimeoutEr
 const CAPACITY_ERROR = 'Selected model is at capacity. Please try a different model.';
 // Codex's own words once every try of one request met a 429. The endpoint named no wait with it.
 const THROTTLED_ERROR = /^exceeded retry limit, last status: 429\b/;
+// Codex's own words when it cannot renew a ChatGPT login, for a refresh token that was used, expired or revoked.
+const LOGIN_EXPIRED_ERROR = /^Your access token could not be refreshed\b.*\bPlease log out and sign in again\.$/;
 
 // The events `codex exec --json` prints on stdout, one JSON object per line, in the runs measured with Codex 0.166.0.
 const CODEX_EVENTS = new Set(['thread.started', 'turn.started', 'item.started', 'item.completed', 'error', 'turn.completed', 'turn.failed']);
@@ -585,6 +587,15 @@ export class OpenAIClient implements LLMClient {
     }
   }
 
+  /** Returns a `LoginError` when `failure`, Codex's final error, says it could not renew the ChatGPT login. */
+  private loginError(failure: string | undefined): LoginError | undefined {
+    if (!failure || !LOGIN_EXPIRED_ERROR.test(failure)) return undefined;
+    const [fix, hint] = this.auth.kind === 'oauthFile'
+      ? ['its ChatGPT login could not be renewed, so the login file of `openai_oauth_file` needs a fresh `codex login`', 'Run `codex login` again under the Codex home that holds that file.']
+      : ['its ChatGPT login could not be renewed, so the secret given as `openai_oauth_token` needs a fresh login', OPENAI_OAUTH_BOOTSTRAP_HINT];
+    return new LoginError(`ChatGPT login could not be renewed: ${failure} ${hint}`, fix);
+  }
+
   private async sendViaCLI(systemPrompt: string, userMessage: string, options?: SendMessageOptions): Promise<LLMResponse> {
     const repoTools = options?.repoTools;
     const toolsPrompt = repoTools ? `\n\n${repoToolsPrompt(repoTools, '`read_file`, `grep` and `glob`')}` : '';
@@ -732,6 +743,11 @@ export class OpenAIClient implements LLMClient {
       if (limitError) {
         core.warning(limitError.message);
         throw carryReadings(limitError, { relatedReads, closedCalls, ...fileReadings(), ...limits });
+      }
+      const loginError = this.loginError(events.failure);
+      if (loginError) {
+        core.warning(loginError.message);
+        throw carryReadings(loginError, { relatedReads, closedCalls, ...fileReadings(), ...limits });
       }
       const msg = buildExitDiagnostics({
         exitCode: code,
