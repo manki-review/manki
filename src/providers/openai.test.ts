@@ -1147,7 +1147,7 @@ describe('sendViaCLI (Codex CLI path)', () => {
       const stale = await client.sendMessage('sys', 'user').then(() => null, (e: Error) => e);
       expect(stale).toBeInstanceOf(LoginError);
       expect(stale).toMatchObject({ fix: 'its ChatGPT login could not be renewed, so the secret given as `openai_oauth_token` needs a fresh login' });
-      expect(stale?.message).toContain(`ChatGPT login could not be renewed: ${text} Bootstrap with \`codex login\``);
+      expect(stale?.message).toContain(`ChatGPT login could not be renewed: ${text} Bootstrap with \`CODEX_HOME=~/.codex-ci codex login\``);
     }
     // Other errors that mention a login stay plain failures.
     setupSpawnMock('', { exitCode: 1, stdout: failedTurn('unexpected status 401 Unauthorized: Please log out and sign in again.') });

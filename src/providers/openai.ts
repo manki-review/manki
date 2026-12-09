@@ -140,7 +140,7 @@ function readCodexRequestInputs(codexHome: string, session: string, since: numbe
 }
 
 const OPENAI_OAUTH_BOOTSTRAP_HINT =
-  'Bootstrap with `codex login` then `cat ~/.codex/auth.json | base64 | gh secret set OPENAI_OAUTH_TOKEN`. Codex rotates the tokens when it refreshes them, so the stored copy goes stale: re-run the bootstrap when Codex fails to authenticate, or use openai_api_key instead.';
+  'Bootstrap with `CODEX_HOME=~/.codex-ci codex login` then `cat ~/.codex-ci/auth.json | base64 | gh secret set OPENAI_OAUTH_TOKEN`. Codex rotates the tokens when it refreshes them, so the stored copy goes stale: re-run the bootstrap when Codex fails to authenticate, or use openai_api_key instead.';
 
 // Pin Codex CLI to a known-good version and disable lifecycle scripts on install
 // to mitigate supply-chain risk if a compromised release is published. Keep this
