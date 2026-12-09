@@ -498,6 +498,7 @@ function limitEnd(groups: ReadonlyArray<{ error: QuotaError; readers: string[] }
 /** The end of a round whose judge call failed. `what` names what the call graded when that is not the finders' findings. */
 function judgeFailureEnd(error: unknown, automatic: boolean, what = ''): RoundEnd {
   if (error instanceof QuotaError) return limitEnd([{ error, readers: [] }], automatic);
+  if (error instanceof LoginError) return { summary: `The judge failed${what && ` on ${what}`} and was not retried: ${error.fix}. ${retryHint(automatic)}` };
   return { summary: `The judge ${error instanceof TimeoutError ? 'ran out of time' : 'failed'}${what && ` on ${what}`}. ${retryHint(automatic)}` };
 }
 

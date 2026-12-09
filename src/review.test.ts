@@ -4228,7 +4228,7 @@ describe('runReview', () => {
 
     // A judge that fails on the sweep's findings ends the round incomplete, so no blocker the sweep found is lost
     // behind an approval. The record keeps what the first judge call graded, and nothing is posted.
-    for (const [error, summary] of [[new Error('Judge left out 1 of 3 findings twice'), 'The judge failed on the findings of the sweep. Retry with /manki review.'], [new TimeoutError('Codex CLI timed out after 900s'), 'The judge ran out of time on the findings of the sweep. Retry with /manki review.'], [new QuotaError('rate limited', 'requests'), expect.stringContaining('requests')]] as const) {
+    for (const [error, summary] of [[new Error('Judge left out 1 of 3 findings twice'), 'The judge failed on the findings of the sweep. Retry with /manki review.'], [new TimeoutError('Codex CLI timed out after 900s'), 'The judge ran out of time on the findings of the sweep. Retry with /manki review.'], [new LoginError('ChatGPT login could not be renewed', 'the secret needs a fresh login'), 'The judge failed on the findings of the sweep and was not retried: the secret needs a fresh login. Retry with /manki review.'], [new QuotaError('rate limited', 'requests'), expect.stringContaining('requests')]] as const) {
       const failed = (await run('blockers', false, error)).result;
       expect([failed.outcome, failed.verdict, failed.reviewComplete, failed.findings]).toEqual(['INCOMPLETE', 'COMMENT', false, []]);
       expect(failed.summary).toEqual(summary);
