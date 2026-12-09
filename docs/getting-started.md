@@ -126,12 +126,12 @@ Reasoning models (o-series and GPT-5 onwards, such as `gpt-5.6-terra` or `gpt-6.
 
 If you have a ChatGPT Plus or Pro subscription and the Codex CLI installed:
 
-1. Run `codex login` and complete the browser flow. This populates `~/.codex/auth.json`.
+1. Run `CODEX_HOME=~/.codex-ci codex login` and complete the browser flow. This populates `~/.codex-ci/auth.json`. A Codex home of its own means a local Codex never renews the login the secret holds.
 2. Bootstrap the secret from that file:
    ```bash
-   cat ~/.codex/auth.json | base64 | gh secret set OPENAI_OAUTH_TOKEN --repo <owner>/<repo>
+   cat ~/.codex-ci/auth.json | base64 | gh secret set OPENAI_OAUTH_TOKEN --repo <owner>/<repo>
    ```
-   The secret must be the base64-encoded contents of `~/.codex/auth.json`, which contains `tokens.access_token` and `tokens.refresh_token`. Re-run this step and re-upload the secret whenever Codex fails to authenticate in CI.
+   The secret must be the base64-encoded contents of `~/.codex-ci/auth.json`, which contains `tokens.access_token` and `tokens.refresh_token`. Re-run steps 1 and 2 and re-upload the secret whenever Codex fails to authenticate in CI. Manki then does not retry the call, and the round's summary says that the secret needs a fresh login.
 3. Manki installs the pinned Codex CLI when the runner has none. An install step in the workflow keeps that out of the review's time (see [Step 3](#step-3-add-the-workflow))
 
 > **Security note:** The base64 encoding is for transport format only — it is not encrypted. Anyone with access to repository secrets can decode the full credential, including the refresh token, which grants ongoing access to your ChatGPT Plus/Pro subscription. If this secret is ever compromised, revoke the OAuth session immediately at [platform.openai.com/account/sessions](https://platform.openai.com/account/sessions). For production use, prefer the API key path (`OPENAI_API_KEY`), which can be rotated without affecting your account session.
@@ -587,7 +587,7 @@ Provide credentials for the providers you actually use. The model ID in `.manki.
 | Provider | API key | OAuth alternative |
 |----------|---------|-------------------|
 | Anthropic | `ANTHROPIC_API_KEY` | `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) |
-| OpenAI | `OPENAI_API_KEY` | `OPENAI_OAUTH_TOKEN` (base64 of `~/.codex/auth.json`). Experimental, and only for a trusted private runner, not for a public or open-source repository, see [where this login may be used](#codex-cli-oauth-token-subscription-experimental). |
+| OpenAI | `OPENAI_API_KEY` | `OPENAI_OAUTH_TOKEN` (base64 of `~/.codex-ci/auth.json`). Experimental, and only for a trusted private runner, not for a public or open-source repository, see [where this login may be used](#codex-cli-oauth-token-subscription-experimental). |
 | Gemini | `GEMINI_API_KEY` | `GEMINI_OAUTH_TOKEN` (base64 of `~/.gemini/oauth_creds.json`) |
 
 When both are set for a provider, OAuth takes precedence (the action checks the OAuth input before the API key for each provider).

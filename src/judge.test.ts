@@ -21,7 +21,7 @@ import {
   JudgedFinding,
   MAX_INTER_ROUND_DIFF_CHARS,
 } from './judge';
-import { LLMClient, NotStartedError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './providers';
+import { LLMClient, LoginError, NotStartedError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './providers';
 import { AnthropicClient } from './providers/anthropic';
 import { repoToolsPrompt } from './providers/cli-utils';
 import * as mcpServer from './mcp-server';
@@ -1856,8 +1856,8 @@ describe('runJudgeAgent', () => {
       clock.mockRestore();
     }
 
-    // A used-up limit and a refusal were already sent to the fallback model, and would fail again.
-    for (const error of [new QuotaError('rate limited', 'requests'), new RefusalError('refused twice', 'cyber')]) {
+    // A used-up limit and a refusal were already sent to the fallback model, and would fail again, as would a refused login.
+    for (const error of [new QuotaError('rate limited', 'requests'), new RefusalError('refused twice', 'cyber'), new LoginError('ChatGPT login could not be renewed', 'the secret needs a fresh login')]) {
       mockSendMessage.mockReset();
       mockSendMessage.mockRejectedValueOnce(error);
       await expect(runJudgeAgent(mockClient, makeConfig(), input)).rejects.toThrow(error.message);

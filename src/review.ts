@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 
 import { TRIVIAL_VERIFIER_AGENT, buildFinderAgent } from './agents';
-import { addUsage, LLMCall, LLMClient, LLMUsage, modelDisplayName, QuotaError, quotaResetTime, recordCalls, SendMessageOptions, TimeoutError, UnreachableError, withModelFallback, withSignal, wrapClientForUsage, ZERO_USAGE, sanitizeLogOutput, NotStartedError } from './providers';
+import { addUsage, LLMCall, LLMClient, LLMUsage, LoginError, modelDisplayName, QuotaError, quotaResetTime, recordCalls, SendMessageOptions, TimeoutError, UnreachableError, withModelFallback, withSignal, wrapClientForUsage, ZERO_USAGE, sanitizeLogOutput, NotStartedError } from './providers';
 import { appendTo, COMMENT_MARKER, digestOf, escapeRegExp, formatDuration, jsonOnlyReply, linesBelow, mapWithConcurrency, parseRetryNote } from './utils';
 import { capUnconfirmedBuildClaim, carriedToJudge, cutFilesNote, cutInterRoundDiff, interRoundDiffFirst, MAX_INTER_ROUND_DIFF_CHARS, runJudgeAgent, JudgeInput, PriorFinding, collectPriorBlockers, computeProvenanceMap, foldInto } from './judge';
 import { AFTER_PUSH_LINE, BotIdentity, cachedFileLines, dynamicFence, fenceText, formatResetTime, InstructionFile, isBotLogin, LeftOutFile, LinkedIssue, MANKI_VERSION, RepoFiles, sanitizeFilePath, titleToSlug } from './github';
@@ -498,6 +498,7 @@ function limitEnd(groups: ReadonlyArray<{ error: QuotaError; readers: string[] }
 /** The end of a round whose judge call failed. `what` names what the call graded when that is not the finders' findings. */
 function judgeFailureEnd(error: unknown, automatic: boolean, what = ''): RoundEnd {
   if (error instanceof QuotaError) return limitEnd([{ error, readers: [] }], automatic);
+  if (error instanceof LoginError) return { summary: `The judge failed${what && ` on ${what}`} and was not retried: ${error.fix}. ${retryHint(automatic)}` };
   return { summary: `The judge ${error instanceof TimeoutError ? 'ran out of time' : 'failed'}${what && ` on ${what}`}. ${retryHint(automatic)}` };
 }
 
@@ -1495,6 +1496,7 @@ export async function runReview(
       quotaErrors.set(name, error);
       noRetry.set(name, error.limit);
     } else if (error instanceof TimeoutError) noRetry.set(name, 'it ran out of time, and a retry would start over');
+    else if (error instanceof LoginError) noRetry.set(name, error.fix);
     else noRetry.delete(name);
     if (error instanceof FinderReplyError) retryNotes.set(name, parseRetryNote(error, 'array'));
     else retryNotes.delete(name);

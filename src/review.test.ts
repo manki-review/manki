@@ -55,7 +55,7 @@ import { PreviousFinding } from './recap';
 import { buildRoundContext, buildRoundUsage, mergedDuplicateCount, RoundRecordInput } from './round-context';
 import { aggregateFixRates } from './fix-rate';
 import { COST_SCALE_RULE, GRADE_DEFINITIONS, OUTSIDE_INPUT_RULE, RELATED_REPO_TRUST_RULE, ROOT_CAUSE_FIX_RULE, SEVERITY_TABLE, UNTRUSTED_CONTENT_RULE, VERIFY_CLAIMS_RULE, WRITING_RULES } from './writing-rules';
-import { latestLimits, LLMCall, LLMClient, LLMResponse, QuotaError, recordCalls, RefusalError, SendMessageOptions, summarizeCalls, TimeoutError, UnreachableError, withModelFallback, withSignal, wrapClientForUsage } from './providers';
+import { latestLimits, LLMCall, LLMClient, LLMResponse, LoginError, QuotaError, recordCalls, RefusalError, SendMessageOptions, summarizeCalls, TimeoutError, UnreachableError, withModelFallback, withSignal, wrapClientForUsage } from './providers';
 import { isClaimCheck } from './pr-claims';
 import { runScopeReader } from './scope';
 import { repoToolsPrompt, withExitCode } from './providers/cli-utils';
@@ -4228,7 +4228,7 @@ describe('runReview', () => {
 
     // A judge that fails on the sweep's findings ends the round incomplete, so no blocker the sweep found is lost
     // behind an approval. The record keeps what the first judge call graded, and nothing is posted.
-    for (const [error, summary] of [[new Error('Judge left out 1 of 3 findings twice'), 'The judge failed on the findings of the sweep. Retry with /manki review.'], [new TimeoutError('Codex CLI timed out after 900s'), 'The judge ran out of time on the findings of the sweep. Retry with /manki review.'], [new QuotaError('rate limited', 'requests'), expect.stringContaining('requests')]] as const) {
+    for (const [error, summary] of [[new Error('Judge left out 1 of 3 findings twice'), 'The judge failed on the findings of the sweep. Retry with /manki review.'], [new TimeoutError('Codex CLI timed out after 900s'), 'The judge ran out of time on the findings of the sweep. Retry with /manki review.'], [new LoginError('ChatGPT login could not be renewed', 'the secret needs a fresh login'), 'The judge failed on the findings of the sweep and was not retried: the secret needs a fresh login. Retry with /manki review.'], [new QuotaError('rate limited', 'requests'), expect.stringContaining('requests')]] as const) {
       const failed = (await run('blockers', false, error)).result;
       expect([failed.outcome, failed.verdict, failed.reviewComplete, failed.findings]).toEqual(['INCOMPLETE', 'COMMENT', false, []]);
       expect(failed.summary).toEqual(summary);
@@ -8828,7 +8828,7 @@ describe('runReview', () => {
     expect((await later('', unfinished)).secondReads?.reads).toHaveLength(1);
   });
 
-  it('ends INCOMPLETE without retrying a finder whose subscription limit is used up or that ran out of time', async () => {
+  it('ends INCOMPLETE without retrying a finder whose subscription limit or login is used up, or that ran out of time', async () => {
     const limit = new QuotaError("You've hit your weekly limit", 'Claude subscription limit reached', 'Nov 6, 8pm (UTC)', 'token');
     const primary = jest.fn().mockRejectedValue(limit);
     const pair = jest.fn().mockResolvedValue({ content: '[]' }).mockRejectedValueOnce(new Error('Timeout'));
@@ -8856,6 +8856,13 @@ describe('runReview', () => {
     expect(slowProgress.mock.calls.map(([p]: [ReviewProgress]) => p).filter(p => p.notStarted)).toEqual([
       { phase: 'agent-complete', agentName: 'Claude Opus 5.5 · high', notStarted: [`not retried: ${why}`] },
     ]);
+
+    // A finder whose login is used up is not retried either, and the summary names what replaces the login.
+    const fix = 'its ChatGPT login could not be renewed, so the secret given as `openai_oauth_token` needs a fresh login';
+    const loggedOut = jest.fn().mockRejectedValue(new LoginError('ChatGPT login could not be renewed', fix));
+    const stale = await runReview(pairedClients(jest.fn().mockResolvedValue({ content: '[]' }), loggedOut), { config: makeConfig(), diff: makeDiff({ totalAdditions: 10, totalDeletions: 5 }), rawDiff: 'raw diff', repoContext: 'repo context' });
+    expect(loggedOut).toHaveBeenCalledTimes(1);
+    expect([stale.outcome, stale.summary]).toEqual(['INCOMPLETE', `Claude Opus 5.5 · high failed and was not retried: ${fix}. Retry with /manki review.`]);
 
     const run = (pairFailure: Error) => runReview(pairedClients(jest.fn().mockRejectedValue(limit), jest.fn().mockRejectedValue(pairFailure)), { config: makeConfig(), diff: makeDiff({ totalAdditions: 10, totalDeletions: 5 }), rawDiff: 'raw diff', repoContext: 'repo context' });
     expect((await run(limit)).summary).toBe('Claude subscription limit reached for Claude Sonnet 5.5 · high, Claude Opus 5.5 · high. It resets Nov 6, 8pm (UTC). Retry with /manki review after that, or use another token.');

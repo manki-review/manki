@@ -14,7 +14,7 @@ import {
   STALE_TIMEOUT_MS,
 } from './openai';
 import { cliEnv, cliHome } from './cli-utils';
-import { QuotaError, RefusalError, TimeoutError, UnreachableError } from './types';
+import { LoginError, QuotaError, RefusalError, TimeoutError, UnreachableError } from './types';
 
 // Seeding `$CODEX_HOME/auth.json` is exercised separately in `cli-utils.test.ts`.
 // Stub it out here so the provider tests don't touch the filesystem.
@@ -1136,6 +1136,22 @@ describe('sendViaCLI (Codex CLI path)', () => {
     await expect(client.sendMessage('sys', 'user', { effort: 'high' })).rejects.toThrow(
       /Codex CLI invocation failed.*model=o3.*effort=high.*promptChars=\d+.*elapsedMs=\d+.*stderrChars=\d+/s,
     );
+  });
+
+  it('throws a `LoginError` naming the fix when Codex cannot renew the ChatGPT login', async () => {
+    jest.spyOn(core, 'warning').mockImplementation(() => {});
+    const client = new OpenAIClient({ auth: { kind: 'oauth', token: 'tok' }, model: 'gpt-5.5' });
+    for (const used of ['already used', 'expired', 'revoked']) {
+      const text = `Your access token could not be refreshed because your refresh token was ${used}. Please log out and sign in again.`;
+      setupSpawnMock('', { exitCode: 1, stdout: failedTurn(text) });
+      const stale = await client.sendMessage('sys', 'user').then(() => null, (e: Error) => e);
+      expect(stale).toBeInstanceOf(LoginError);
+      expect(stale).toMatchObject({ fix: 'its ChatGPT login could not be renewed, so the secret given as `openai_oauth_token` needs a fresh login' });
+      expect(stale?.message).toContain(`ChatGPT login could not be renewed: ${text} Bootstrap with \`CODEX_HOME=~/.codex-ci codex login\``);
+    }
+    // Other errors that mention a login stay plain failures.
+    setupSpawnMock('', { exitCode: 1, stdout: failedTurn('unexpected status 401 Unauthorized: Please log out and sign in again.') });
+    expect(await client.sendMessage('sys', 'user').then(() => null, (e: Error) => e)).not.toBeInstanceOf(LoginError);
   });
 
   it('throws a `QuotaError` on a usage limit or a model at capacity, reading only Codex\'s own error from its `turn.failed` event', async () => {
