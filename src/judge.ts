@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 
 import { extractCurrentCodeWindow, holdsLines } from './code-window';
 import { readFileInRoot } from './mcp-server';
-import { LLMClient, LLMResponse, NotStartedError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './providers';
+import { LLMClient, LLMResponse, LoginError, NotStartedError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './providers';
 import { extractJSON } from './json';
 import { sanitizeForPromptEmbed } from './memory';
 import { addedLines, DiffSection, isLineInDiff, isSectionOf, newLineNumbers, orderDiffSections, parsePRDiff, rebuildRawDiff, shortenLongLines, UNTRUSTED_DIFF_NOTE } from './diff';
@@ -1675,8 +1675,9 @@ export async function runJudgeAgent(
       return await judge(judgeCall(toolSteps));
     } catch (error) {
       // A judge with tools can run out of turns or time, so it grades once more the way it does without them. A used-up
-      // limit or a refusal was already sent to the fallback model, where the stage has one, and would fail again.
-      if (toolSteps === 0 || error instanceof QuotaError || error instanceof RefusalError || error instanceof NotStartedError) throw error;
+      // limit or a refusal was already sent to the fallback model, where the stage has one, and would fail again. So would
+      // a refused login.
+      if (toolSteps === 0 || error instanceof QuotaError || error instanceof RefusalError || error instanceof LoginError || error instanceof NotStartedError) throw error;
       core.warning(`The judge with tools failed (${error}), grading once more without tools`);
       // The retry gets the time the attempt with tools left of its limit, and never less than `RETRY_WITHOUT_TOOLS_TIMEOUT_MS`.
       return judge(judgeCall(0, Math.max(RETRY_WITHOUT_TOOLS_TIMEOUT_MS, FINDER_TOOLS_TIMEOUT_MS - (Date.now() - started))));
