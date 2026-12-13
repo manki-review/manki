@@ -126,7 +126,7 @@ Reasoning models (o-series and GPT-5 onwards, such as `gpt-5.6-terra` or `gpt-6.
 
 If you have a ChatGPT Plus or Pro subscription and the Codex CLI installed:
 
-1. Run `CODEX_HOME=~/.codex-ci codex login` and complete the browser flow. This populates `~/.codex-ci/auth.json`. A Codex home of its own means a local Codex never renews the login the secret holds.
+1. Run `mkdir -p -m 700 ~/.codex-ci && CODEX_HOME=~/.codex-ci codex login` and complete the browser flow. This populates `~/.codex-ci/auth.json`. A Codex home of its own means a local Codex never renews the login the secret holds.
 2. Bootstrap the secret from that file:
    ```bash
    cat ~/.codex-ci/auth.json | base64 | gh secret set OPENAI_OAUTH_TOKEN --repo <owner>/<repo>
