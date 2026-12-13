@@ -498,15 +498,15 @@ function limitEnd(groups: ReadonlyArray<{ error: QuotaError; readers: string[] }
 /** The end of a round whose judge call failed. `what` names what the call graded when that is not the finders' findings. */
 function judgeFailureEnd(error: unknown, automatic: boolean, what = ''): RoundEnd {
   if (error instanceof QuotaError) return limitEnd([{ error, readers: [] }], automatic);
-  if (error instanceof LoginError) return { summary: `The judge failed${what && ` on ${what}`} and was not retried: ${error.fix}. ${retryHint(automatic)}` };
+  if (error instanceof LoginError) return { summary: `The judge failed${what && ` on ${what}`}: ${error.fix}. ${retryHint(automatic)}` };
   return { summary: `The judge ${error instanceof TimeoutError ? 'ran out of time' : 'failed'}${what && ` on ${what}`}. ${retryHint(automatic)}` };
 }
 
 /**
  * The end of a round whose finders hit a used-up limit, one sentence group per limit, then any of `failedAgents` that
- * failed after retries, then the sentences `unretried`.
+ * failed after retries, then the sentences `explained`.
  */
-function quotaRoundEnd(quotaErrors: ReadonlyMap<string, QuotaError>, failedAgents: readonly string[], unretried: readonly string[], automatic: boolean): RoundEnd {
+function quotaRoundEnd(quotaErrors: ReadonlyMap<string, QuotaError>, failedAgents: readonly string[], explained: readonly string[], automatic: boolean): RoundEnd {
   const byLimit = new Map<string, { error: QuotaError; readers: string[] }>();
   for (const [name, error] of quotaErrors) {
     const key = quotaSummary(error);
@@ -515,7 +515,7 @@ function quotaRoundEnd(quotaErrors: ReadonlyMap<string, QuotaError>, failedAgent
     byLimit.set(key, group);
   }
   const others = failedAgents.filter(name => !quotaErrors.has(name));
-  return limitEnd([...byLimit.values()], automatic, [...(others.length > 0 ? [`${others.join(', ')} also failed after retries.`] : []), ...unretried]);
+  return limitEnd([...byLimit.values()], automatic, [...(others.length > 0 ? [`${others.join(', ')} also failed after retries.`] : []), ...explained]);
 }
 
 /** What a round keeps of an earlier attempt: the finders and checks whose reads finished, each with its findings. */
@@ -1473,6 +1473,9 @@ export async function runReview(
   const quotaErrors = new Map<string, QuotaError>();
   // Why a failed finder is not run again: a used-up limit, or its own time limit, which a retry from the start would meet again.
   const noRetry = new Map<string, string>();
+  // The refused login of each finder whose last attempt failed on one. It is retried, since a call that loses a renewal
+  // race to another call of the run fails the same way, and the round's summary names it only when the retry fails too.
+  const loginErrors = new Map<string, LoginError>();
   // The note each finder's next retry gets: one that names the parse error when its last reply did not parse.
   const retryNotes = new Map<string, string>();
   // A retry takes the note, so no later call of the finder can carry it again.
@@ -1496,8 +1499,9 @@ export async function runReview(
       quotaErrors.set(name, error);
       noRetry.set(name, error.limit);
     } else if (error instanceof TimeoutError) noRetry.set(name, 'it ran out of time, and a retry would start over');
-    else if (error instanceof LoginError) noRetry.set(name, error.fix);
     else noRetry.delete(name);
+    if (error instanceof LoginError) loginErrors.set(name, error);
+    else loginErrors.delete(name);
     if (error instanceof FinderReplyError) retryNotes.set(name, parseRetryNote(error, 'array'));
     else retryNotes.delete(name);
     return formatFinderError(cause);
@@ -1779,18 +1783,21 @@ export async function runReview(
   }
   // Every reader counts: a round where one finder failed must not approve on the other's word.
   if (failedAgents.length > 0) {
-    // A limit names itself in `quotaRoundEnd`, so only the other reasons a finder was not retried are said here.
-    const unretried = failedAgents.flatMap(name => {
-      const reason = !quotaErrors.has(name) && notStarted.find(e => e.kind === 'retry' && e.agent === name)?.reason;
-      return reason ? [{ name, line: `${name} failed and was not retried: ${reason}.` }] : [];
+    // A limit names itself in `quotaRoundEnd`, so only why a finder was not retried and a refused login are said here.
+    const explained = failedAgents.flatMap(name => {
+      if (quotaErrors.has(name)) return [];
+      const reason = notStarted.find(e => e.kind === 'retry' && e.agent === name)?.reason;
+      if (reason) return [{ name, line: `${name} failed and was not retried: ${reason}.` }];
+      const login = loginErrors.get(name);
+      return login ? [{ name, line: `${name} failed after retries: ${login.fix}.` }] : [];
     });
-    const retried = failedAgents.filter(name => !unretried.some(u => u.name === name));
+    const retried = failedAgents.filter(name => !explained.some(u => u.name === name));
     const hint = retryHint(automaticRetry);
     const end: RoundEnd = quotaErrors.size > 0
-      ? quotaRoundEnd(quotaErrors, retried, unretried.map(u => u.line), automaticRetry)
+      ? quotaRoundEnd(quotaErrors, retried, explained.map(u => u.line), automaticRetry)
       : {
-        summary: unretried.length > 0
-          ? [...unretried.map(u => u.line), ...(retried.length > 0 ? [`${retried.join(', ')} failed after retries.`] : []), hint].join(' ')
+        summary: explained.length > 0
+          ? [...explained.map(u => u.line), ...(retried.length > 0 ? [`${retried.join(', ')} failed after retries.`] : []), hint].join(' ')
           : failedAgents.length === team.finders.length
             ? `All reviewers failed. ${hint}`
             : `${failedAgents.join(', ')} failed after retries. ${hint}`,
