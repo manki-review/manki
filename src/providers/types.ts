@@ -150,6 +150,19 @@ export class UnreachableError extends QuotaError {
   }
 }
 
+/**
+ * Thrown when a provider refuses the login a call was made with, such as a stored ChatGPT login whose refresh token is
+ * used up. A call that loses a renewal race to another call of the same run fails this way too, so callers retry it
+ * like any other failure. `fix` says what replaces the login when the retry fails as well, in a clause that fits after
+ * "failed: ".
+ */
+export class LoginError extends Error {
+  constructor(message: string, readonly fix: string) {
+    super(message);
+    this.name = 'LoginError';
+  }
+}
+
 /** Thrown when a model call ran past its time limit. */
 export class TimeoutError extends Error {
   constructor(message: string, options?: ErrorOptions) {

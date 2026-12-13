@@ -19,4 +19,4 @@ export type {
   SendMessageOptions,
   UsageSummary,
 } from './types';
-export { addUsage, QuotaError, RefusalError, TimeoutError, UnreachableError, ZERO_USAGE, NotStartedError } from './types';
+export { addUsage, LoginError, QuotaError, RefusalError, TimeoutError, UnreachableError, ZERO_USAGE, NotStartedError } from './types';
