@@ -327,7 +327,7 @@ describe('sendViaOAuth — error paths', () => {
     expect(error?.message).toMatch(/Claude CLI invocation failed \(exit 1: <empty stderr>/);
     expect(error).toMatchObject({ exitCode: 1 });
     expect(error).toBeInstanceOf(LoginError);
-    expect((error as LoginError).fix).toBe(`Anthropic refused its Claude login ("${cliError}"), so \`claude_code_oauth_token\` needs a token from an account whose organization allows Claude Code, or \`anthropic_api_key\` in its place`);
+    expect((error as LoginError).fix).toBe(`Anthropic refused its Claude login ("${cliError}"), so \`claude_code_oauth_token\` needs a new token from \`claude setup-token\` on an account whose organization allows Claude Code, or \`anthropic_api_key\` in its place`);
     const allWarnings = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
     expect(allWarnings).toContain(`Claude CLI error: ${cliError}`);
     expect(allWarnings).toContain('Claude CLI failed');

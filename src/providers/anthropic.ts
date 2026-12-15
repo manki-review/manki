@@ -195,7 +195,7 @@ const OAUTH_ERROR_HINT =
 /** The fix a refused Claude login names in the round's summary, with Anthropic's own reason `cliError`. */
 function claudeLoginFix(cliError: string): string {
   const reason = sanitizeLogOutput(cliError).trim().slice(0, 200);
-  return `Anthropic refused its Claude login ("${reason}"), so \`claude_code_oauth_token\` needs a token from an account whose organization allows Claude Code, or \`anthropic_api_key\` in its place`;
+  return `Anthropic refused its Claude login ("${reason}"), so \`claude_code_oauth_token\` needs a new token from \`claude setup-token\` on an account whose organization allows Claude Code, or \`anthropic_api_key\` in its place`;
 }
 
 // Error texts that point at the credential rather than at the request, such as a revoked token or an organization that disabled subscription access.
