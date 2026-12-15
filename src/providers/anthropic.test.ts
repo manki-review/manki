@@ -381,18 +381,21 @@ describe('sendViaOAuth — error paths', () => {
     type: 'assistant',
     message: { role: 'assistant', content: [{ type: 'text', text: safeguardsText }], stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction', explanation: null } },
   });
-  it.each<[string, string[], string]>([
-    ['the assistant event names the category', [refusedAssistant, JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText })], 'refusal (reasoning_extraction)'],
-    ['only the result event carries the stop reason', [JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText, stop_reason: 'refusal' })], 'refusal'],
-  ])('throws a `RefusalError` when %s', async (_case, lines, reason) => {
+  const loginWordText = `${safeguardsText} Please run /login`;
+  it.each<[string, string, string[], string]>([
+    ['the assistant event names the category', safeguardsText, [refusedAssistant, JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText })], 'refusal (reasoning_extraction)'],
+    ['only the result event carries the stop reason', safeguardsText, [JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText, stop_reason: 'refusal' })], 'refusal'],
+    ['the error text also names a login', loginWordText, [refusedAssistant, JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: loginWordText })], 'refusal (reasoning_extraction)'],
+  ])('throws a `RefusalError` when %s', async (_case, text, lines, reason) => {
     setupSpawnMock({ exitCode: 1, stderr: '', stdout: `${lines.join('\n')}\n`, rawStdout: true });
     const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
     const client = new AnthropicClient({ auth: { kind: 'oauth', token: 'token' }, model: 'claude-opus-5-5' });
 
     const error = await client.sendMessage('sys', 'user').then(() => null, (e: Error) => e);
     expect(error).toBeInstanceOf(RefusalError);
+    expect(error).not.toBeInstanceOf(LoginError);
     expect((error as RefusalError).reason).toBe(reason);
-    expect(error?.message).toContain(`Claude CLI error: ${safeguardsText}`);
+    expect(error?.message).toContain(`Claude CLI error: ${text}`);
     warnSpy.mockRestore();
   });
 
