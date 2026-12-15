@@ -9,7 +9,7 @@ import * as core from '@actions/core';
 import { joinedJSON } from '../json';
 import { installPinned } from '../tool-install';
 import { appendReplyTail, buildExitDiagnostics, callWithTimeout, carryReadings, cliEnv, closedCallsFile, fileReadBy, MankiCommand, matchQuotaText, relatedReadsFile, repoToolsPrompt, resultChars, runCli, sanitizeLogOutput, STALE_TIMEOUT_MS, stepHookCommand, toolServerCommand, toolServerReadings, warnReplyTail, withExitCode, withPromptDir } from './cli-utils';
-import { AnthropicAuth, LimitUsage, LLMClient, LLMResponse, LLMUsage, oneRequest, QuotaError, readCount, RefusalError, SendMessageOptions, ToolStep, withLargestRequest, ZERO_USAGE } from './types';
+import { AnthropicAuth, LimitUsage, LLMClient, LLMResponse, LLMUsage, LoginError, oneRequest, QuotaError, readCount, RefusalError, SendMessageOptions, ToolStep, withLargestRequest, ZERO_USAGE } from './types';
 
 // Re-export for backward compatibility with existing test imports.
 export { STALE_TIMEOUT_MS };
@@ -190,7 +190,13 @@ const MAX_TOKENS = 16384;
 const THINKING_MAX_TOKENS = 32768;
 
 const OAUTH_ERROR_HINT =
-  'Check the claude_code_oauth_token secret (create a new token with `claude setup-token`) or use anthropic_api_key instead.';
+  'Check the claude_code_oauth_token secret: create a new token with `claude setup-token` on an account whose organization allows Claude Code, or use anthropic_api_key instead.';
+
+/** The fix a refused Claude login names in the round's summary, with Anthropic's own reason `cliError`. */
+function claudeLoginFix(cliError: string): string {
+  const reason = sanitizeLogOutput(cliError).trim().slice(0, 200);
+  return `Anthropic refused its Claude login ("${reason}"), so \`claude_code_oauth_token\` needs a new token from \`claude setup-token\` on an account whose organization allows Claude Code, or \`anthropic_api_key\` in its place`;
+}
 
 // Error texts that point at the credential rather than at the request, such as a revoked token or an organization that disabled subscription access.
 const AUTH_ERROR_PATTERN = /\b(authenticat\w*|log ?in|credentials?|token|subscription|organization|unauthori[sz]ed|forbidden|401|403)\b/i;
@@ -485,12 +491,14 @@ export class AnthropicClient implements LLMClient {
         elapsedMs: Date.now() - startTime,
         resultEvent: lastResultEvent,
       });
-      const hint = cliError && AUTH_ERROR_PATTERN.test(cliError) ? ` ${OAUTH_ERROR_HINT}` : '';
+      const loginFix = cliError && AUTH_ERROR_PATTERN.test(cliError) ? claudeLoginFix(cliError) : undefined;
+      const hint = loginFix ? ` ${OAUTH_ERROR_HINT}` : '';
       const lead = cliError ? `Claude CLI error: ${sanitizeLogOutput(cliError)}.${hint} ` : '';
       core.warning(`${lead}Claude CLI failed (${msg})`);
       warnReplyTail('Claude CLI', replyTail);
       const message = `${lead}Claude CLI invocation failed (${msg})`;
-      throw carryReadings(withExitCode(refusal ? new RefusalError(message, refusal) : new Error(message), code), readings());
+      const error = refusal ? new RefusalError(message, refusal) : loginFix ? new LoginError(message, loginFix) : new Error(message);
+      throw carryReadings(withExitCode(error, code), readings());
     }
     if (truncated) {
       core.warning(`Claude CLI reply reached the ${THINKING_MAX_TOKENS}-token output limit (exit ${code})`);

@@ -105,6 +105,8 @@ Reviews run through the Claude Code CLI on your own Claude subscription instead 
    ```
 
 > **Shared secrets:** the token is tied to the subscription of the person who ran `claude setup-token`. For a secret shared across many repositories or set at the organization level, use `ANTHROPIC_API_KEY` instead, as [Anthropic's GitHub Actions docs](https://code.claude.com/docs/en/github-actions) advise.
+>
+> An admin of the account's Anthropic organization can also turn off subscription access for Claude Code. Every Claude call with the token then fails, and the incomplete round names the refused login. A new token from the same account fails the same way, so use one from another account or `ANTHROPIC_API_KEY`.
 
 ### OpenAI
 

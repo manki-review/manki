@@ -10,7 +10,7 @@ import { parseJudgeResponse } from '../judge';
 import { runnerDiagnostics } from '../run-diagnostics';
 import { installPinned } from '../tool-install';
 import { RelatedRepoTools } from '../types';
-import { QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './types';
+import { LoginError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './types';
 
 jest.mock('child_process', () => ({
   execFile: jest.fn(),
@@ -305,7 +305,7 @@ describe('sendViaOAuth — error paths', () => {
     );
   });
 
-  it('leads with the CLI error text and keeps the diagnostics when exit-1 has no stderr', async () => {
+  it('leads with the CLI error text, keeps the diagnostics when exit-1 has no stderr and names the refused login', async () => {
     const cliError = 'Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access';
     const streamWithResultError = [
       JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial thinking emitted right before exit' } }),
@@ -326,6 +326,8 @@ describe('sendViaOAuth — error paths', () => {
     expect(error?.message).toContain('claude setup-token');
     expect(error?.message).toMatch(/Claude CLI invocation failed \(exit 1: <empty stderr>/);
     expect(error).toMatchObject({ exitCode: 1 });
+    expect(error).toBeInstanceOf(LoginError);
+    expect((error as LoginError).fix).toBe(`Anthropic refused its Claude login ("${cliError}"), so \`claude_code_oauth_token\` needs a new token from \`claude setup-token\` on an account whose organization allows Claude Code, or \`anthropic_api_key\` in its place`);
     const allWarnings = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
     expect(allWarnings).toContain(`Claude CLI error: ${cliError}`);
     expect(allWarnings).toContain('Claude CLI failed');
@@ -351,6 +353,7 @@ describe('sendViaOAuth — error paths', () => {
     expect(error?.message.startsWith(`Claude CLI error: ${cliError}. Claude CLI invocation failed`)).toBe(true);
     expect(error?.message).not.toContain('claude setup-token');
     expect(error).not.toBeInstanceOf(RefusalError);
+    expect(error).not.toBeInstanceOf(LoginError);
     warnSpy.mockRestore();
   });
 
@@ -378,18 +381,21 @@ describe('sendViaOAuth — error paths', () => {
     type: 'assistant',
     message: { role: 'assistant', content: [{ type: 'text', text: safeguardsText }], stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction', explanation: null } },
   });
-  it.each<[string, string[], string]>([
-    ['the assistant event names the category', [refusedAssistant, JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText })], 'refusal (reasoning_extraction)'],
-    ['only the result event carries the stop reason', [JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText, stop_reason: 'refusal' })], 'refusal'],
-  ])('throws a `RefusalError` when %s', async (_case, lines, reason) => {
+  const loginWordText = `${safeguardsText} Please run /login`;
+  it.each<[string, string, string[], string]>([
+    ['the assistant event names the category', safeguardsText, [refusedAssistant, JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText })], 'refusal (reasoning_extraction)'],
+    ['only the result event carries the stop reason', safeguardsText, [JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: safeguardsText, stop_reason: 'refusal' })], 'refusal'],
+    ['the error text also names a login', loginWordText, [refusedAssistant, JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: loginWordText })], 'refusal (reasoning_extraction)'],
+  ])('throws a `RefusalError` when %s', async (_case, text, lines, reason) => {
     setupSpawnMock({ exitCode: 1, stderr: '', stdout: `${lines.join('\n')}\n`, rawStdout: true });
     const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
     const client = new AnthropicClient({ auth: { kind: 'oauth', token: 'token' }, model: 'claude-opus-5-5' });
 
     const error = await client.sendMessage('sys', 'user').then(() => null, (e: Error) => e);
     expect(error).toBeInstanceOf(RefusalError);
+    expect(error).not.toBeInstanceOf(LoginError);
     expect((error as RefusalError).reason).toBe(reason);
-    expect(error?.message).toContain(`Claude CLI error: ${safeguardsText}`);
+    expect(error?.message).toContain(`Claude CLI error: ${text}`);
     warnSpy.mockRestore();
   });
 
