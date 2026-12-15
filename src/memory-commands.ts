@@ -4,7 +4,7 @@ import * as github from '@actions/github';
 import { findClosedPattern } from './diff';
 import { githubRepoFiles, hasWriteAccess, openRepoFiles, sanitizeMarkdown } from './github';
 import type { MemoryStore } from './memory';
-import { describeScope, saveMemory } from './memory-entries';
+import { describeScope, namesAnyFile, saveMemory } from './memory-entries';
 import type { MemoryOrigin, MemoryRefusal, SavedMemory } from './memory-entries';
 import type { LLMClient } from './providers';
 
@@ -67,9 +67,14 @@ export async function remember(
     const opened = memory ? await memory.open() : { skip: MEMORY_OFF };
     if ('skip' in opened) return `Nothing was saved, since ${opened.skip}.`;
     const { origin: posted, ref } = await at();
-    // A closed file's name never reaches the check, so no inferred scope can name or match it. A thread on a closed file
-    // reads as citing no code, which refuses the fact before the check.
-    const origin = posted.from === 'comment' ? { ...posted, prFiles: posted.prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) } : posted;
+    // A closed file's name never reaches the check, so no inferred scope can name or match it. Words that name one are
+    // refused here, since the check could otherwise give them the whole repository. A thread on a closed file reads as
+    // citing no code, which refuses the fact before the check.
+    let origin = posted;
+    if (posted.from === 'comment') {
+      if (namesAnyFile(words, posted.prFiles.filter(file => findClosedPattern(file, opened.closedPaths)))) return savedNote({ outcome: 'refused', reason: 'scope' }, posted);
+      origin = { ...posted, prFiles: posted.prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) };
+    }
     const files = openRepoFiles(githubRepoFiles(octokit, owner, repo, ref), opened.closedPaths);
     const saved = await saveMemory(
       { kind: 'fact', words, origin, source: { url, by } },

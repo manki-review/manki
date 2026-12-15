@@ -73,6 +73,13 @@ describe('memory commands', () => {
     expect(store.readEntries).toHaveBeenCalledWith(['src/parse.ts']);
     expect(store.writeEntry).not.toHaveBeenCalled();
 
+    // Words that name a closed file are refused before the check, so an answer of `repo` cannot save them repo-wide.
+    sendMessage.mockClear().mockResolvedValue({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'repo' }) });
+    const namingClosed = { ...INPUT, words: 'src/secret.ts loads keys lazily.' };
+    expect(await remember(octokit, 'o', 'r', namingClosed, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(store.writeEntry).not.toHaveBeenCalled();
+
     // A thread on a closed file cites no code it may read, so the fact is refused before the check.
     sendMessage.mockClear();
     const onClosed = async () => ({ origin: { from: 'lines' as const, file: 'src/secret.ts', start_line: 1, end_line: 1 }, ref: 'head-sha' });

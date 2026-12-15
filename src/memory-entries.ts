@@ -217,6 +217,11 @@ function oneLine(value: unknown, max: number): string | null {
   return line && line.length <= max ? line : null;
 }
 
+/** Whether `words` name any of `files` by its path or its file name. */
+export function namesAnyFile(words: string, files: readonly string[]): boolean {
+  return files.some(file => words.includes(file) || words.includes(file.split('/').pop()!));
+}
+
 /**
  * Returns the anchor the check inferred for a memory from a PR conversation comment, or why it breaks the scope rules.
  * A glob must have a literal part and match a PR file, a symbol must be named in the words, and `repo` is only for words
@@ -242,8 +247,7 @@ async function inferredAnchor(reply: CheckReply, memory: NewMemory & { origin: {
     case 'symbol':
       return pattern && namesSymbol(memory.words, pattern) ? { scope: 'symbol', pattern, ...lines } : 'scope';
     case 'repo': {
-      const namesFile = memory.origin.prFiles.some(file => memory.words.includes(file) || memory.words.includes(file.split('/').pop()!));
-      return cited || namesFile ? 'scope' : { scope: 'repo', pattern: null, ...lines };
+      return cited || namesAnyFile(memory.words, memory.origin.prFiles) ? 'scope' : { scope: 'repo', pattern: null, ...lines };
     }
     default:
       return 'scope';
