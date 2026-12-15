@@ -10,7 +10,7 @@ import { parseJudgeResponse } from '../judge';
 import { runnerDiagnostics } from '../run-diagnostics';
 import { installPinned } from '../tool-install';
 import { RelatedRepoTools } from '../types';
-import { QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './types';
+import { LoginError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './types';
 
 jest.mock('child_process', () => ({
   execFile: jest.fn(),
@@ -305,7 +305,7 @@ describe('sendViaOAuth — error paths', () => {
     );
   });
 
-  it('leads with the CLI error text and keeps the diagnostics when exit-1 has no stderr', async () => {
+  it('leads with the CLI error text, keeps the diagnostics when exit-1 has no stderr and names the refused login', async () => {
     const cliError = 'Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access';
     const streamWithResultError = [
       JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial thinking emitted right before exit' } }),
@@ -326,6 +326,8 @@ describe('sendViaOAuth — error paths', () => {
     expect(error?.message).toContain('claude setup-token');
     expect(error?.message).toMatch(/Claude CLI invocation failed \(exit 1: <empty stderr>/);
     expect(error).toMatchObject({ exitCode: 1 });
+    expect(error).toBeInstanceOf(LoginError);
+    expect((error as LoginError).fix).toBe(`Anthropic refused its Claude login ("${cliError}"), so \`claude_code_oauth_token\` needs a token from an account whose organization allows Claude Code, or \`anthropic_api_key\` in its place`);
     const allWarnings = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
     expect(allWarnings).toContain(`Claude CLI error: ${cliError}`);
     expect(allWarnings).toContain('Claude CLI failed');
@@ -351,6 +353,7 @@ describe('sendViaOAuth — error paths', () => {
     expect(error?.message.startsWith(`Claude CLI error: ${cliError}. Claude CLI invocation failed`)).toBe(true);
     expect(error?.message).not.toContain('claude setup-token');
     expect(error).not.toBeInstanceOf(RefusalError);
+    expect(error).not.toBeInstanceOf(LoginError);
     warnSpy.mockRestore();
   });
 
