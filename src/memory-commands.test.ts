@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 
 import { githubRepoFiles, hasWriteAccess } from './github';
 import type { MemoryEntry, MemoryStore } from './memory';
-import { forget, FORGET_USAGE, MemoryAccess, remember, REMEMBER_USAGE, rememberedWords } from './memory-commands';
+import { forget, FORGET_USAGE, MemoryAccess, remember, RememberedAt, REMEMBER_USAGE, rememberedWords } from './memory-commands';
 import { saveMemory } from './memory-entries';
 import type { LLMClient } from './providers';
 
@@ -85,9 +85,10 @@ describe('memory commands', () => {
     ['is refused for its scope', { outcome: 'refused' as const, reason: 'scope' as const }, 'Nothing was saved, since it could not be tied to code. Name a file or function this PR changes, post it in a review thread on the lines it is about, or name no code for a fact about the whole repository.'],
     ['is refused for cited lines that are not there', { outcome: 'refused' as const, reason: 'no_code' as const }, 'Nothing was saved, since the lines it is about are not in the repository.'],
     ['is refused for a failed check', { outcome: 'refused' as const, reason: 'check_failed' as const }, 'Nothing was saved, since Manki could not check it. Try again later.'],
-  ])('answers a fact that %s', async (_, saved, note) => {
+    ['is refused for its scope on an issue', { outcome: 'refused' as const, reason: 'scope' as const }, 'Nothing was saved, since it could not be tied to code. On an issue a fact can name a function or type, or name no code for a fact about the whole repository.', { origin: { from: 'comment' as const, prFiles: [] }, ref: 'main' }],
+  ])('answers a fact that %s', async (_, saved, note, at: RememberedAt = AT) => {
     jest.mocked(saveMemory).mockResolvedValue(saved);
-    expect(await remember(octokit, 'o', 'r', INPUT, async () => AT, access())).toBe(note);
+    expect(await remember(octokit, 'o', 'r', INPUT, async () => at, access())).toBe(note);
   });
 
   it('saves nothing without words, without write access or without memory, and answers a failure without throwing', async () => {

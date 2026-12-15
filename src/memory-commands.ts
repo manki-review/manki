@@ -44,6 +44,9 @@ const REFUSALS: Readonly<Record<MemoryRefusal, string>> = {
   no_finding: 'a decision needs a posted warning or note',
 };
 
+/** Why a fact posted on an issue was refused for its scope. An issue has no PR files or review threads. */
+const ISSUE_SCOPE = 'it could not be tied to code. On an issue a fact can name a function or type, or name no code for a fact about the whole repository';
+
 /** Returns the words of the `/manki remember` command in `body` as written, after the command. */
 export function rememberedWords(body: string): string {
   return body.match(/(?:@manki-review|@manki|\/manki)\s+remember\b([\s\S]*)/i)?.[1].trim() ?? '';
@@ -72,16 +75,19 @@ export async function remember(
       { kind: 'fact', words, origin, source: { url, by } },
       { store: opened.store, client: opened.client(), octokit, owner, repo, readFile: path => files.read(path) },
     );
-    return savedNote(saved);
+    return savedNote(saved, posted);
   } catch (error) {
     core.warning(`Failed to save the memory from ${url}: ${error}`);
     return 'Could not save this memory. The run log has the reason.';
   }
 }
 
-/** Returns Manki's answer to a remembered fact that `saveMemory` handled as `saved`. */
-function savedNote(saved: SavedMemory): string {
-  if (saved.outcome === 'refused') return `Nothing was saved, since ${REFUSALS[saved.reason]}.`;
+/** Returns Manki's answer to a remembered fact posted at `posted` that `saveMemory` handled as `saved`. */
+function savedNote(saved: SavedMemory, posted: MemoryOrigin): string {
+  if (saved.outcome === 'refused') {
+    const onIssue = saved.reason === 'scope' && posted.from === 'comment' && posted.prFiles.length === 0;
+    return `Nothing was saved, since ${onIssue ? ISSUE_SCOPE : REFUSALS[saved.reason]}.`;
+  }
   const { entry, retired } = saved;
   const what = saved.outcome === 'merged' ? `This says the same as memory entry ${entry.id}, so it was merged into it` : `Saved as memory entry ${entry.id}`;
   return [
