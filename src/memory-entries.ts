@@ -201,7 +201,7 @@ function checkMessage(memory: NewMemory, cited: CitedCode | null, candidates: Me
   const parts = [
     `## New memory\nKind: ${memory.kind}`,
     scope,
-    `The maintainer's words:\n${fenceText(memory.words || '(none)')}`,
+    `The maintainer's words:\n${fenceText(memory.words.slice(0, MAX_WORDS_LENGTH) || '(none)')}`,
     ...(memory.statement ? [`What Manki established about the cited code:\n${fenceText(memory.statement)}`] : []),
     ...(finding ? [`The finding:\n${fenceText(`${finding.title}\n\n${finding.description}`)}`] : []),
     ...(cited ? [`The cited code:\n${fenceText(cited.code)}`] : []),
