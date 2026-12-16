@@ -4,13 +4,17 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { isMap, isScalar, parseDocument } from 'yaml';
 
+import { TRIVIAL_VERIFIER_AGENT } from './agents';
+import { DEFAULT_CONFIG } from './config';
+import { hashFileLines } from './memory-entries';
 import { BenchCase, BenchReport, buildReport, candidateFindings, caseSet, formatBenchSummary, formatBlockerRoutes, formatComparison, formatGate, formatImportance, formatUnmatched, formatVotes, formatWarningSources, gateReports, KeyItem, llmMatcher, loadCases, loadMatcherCache, MatchDecision, Matcher, MatcherSpend, mergeReports, parseBenchArgs, parseCase, readReport, rescoreReport, resolveVariants, runBench, runBenchCommand, scoreRun } from './bench';
 import { loadConfigWithOverrides } from './local-review';
 import type { LocalReview, LocalReviewInput } from './local-review';
 import { printableError } from './cli';
 import { cutLegacyCommands, sanitizeLogOutput } from './providers';
 import type { LLMClient } from './providers';
-import { NAMED_AGAIN_REASON, UNCONFIRMED_FIX_ENDING, WORKAROUND_REASON } from './review';
+import type { ReviewClients } from './review';
+import { buildReviewerSystemPrompt, NAMED_AGAIN_REASON, UNCONFIRMED_FIX_ENDING, WORKAROUND_REASON } from './review';
 import { buildLLMClient } from './review-clients';
 import { expectLinearTime, GIT_TEST_TIMEOUT_MS } from './test-utils';
 import { PRE_EXISTING_TAG, SCOPE_READER_NAME, VERDICT_READER_NAME } from './types';
@@ -185,6 +189,11 @@ describe('parseCase', () => {
       niceToHave: [{ id: 'N1', severity: 'note', mechanism: 'The test duplicates a helper.', locations: [] }],
       mustResolve: [], mustKeepOpen: [], mustNotRepeat: [],
     });
+    const entry = `{ id: 1, kind: fact, text: Checked., file: a, start_line: 1, end_line: 2, hash: ${'a'.repeat(64)} }`;
+    for (const value of [entry, `[${entry}, ${entry}]`, `[${entry.replace('start_line: 1', 'start_line: 3')}]`, `[${entry.replace('fact', 'unknown')}]`]) {
+      expect(() => parseCase(CASE_YAML + 'memory: ' + value, 'bad.yml')).toThrow('memory');
+    }
+    expect(() => parseCase(CASE_YAML + 'must_not_post: [{ id: K1, severity: note, mechanism: duplicate }]', 'bad.yml')).toThrow('used twice');
     for (const old of ['suggestion', 'nitpick', 'nit']) {
       expect(parseCase(CASE_YAML.replace('severity: suggestion', `severity: ${old}`), 'demo.yml').niceToHave[0].severity).toBe('note');
     }
@@ -919,6 +928,82 @@ describe('runBench and buildReport', () => {
   const inputs = { anthropicOauthToken: 'token', anthropicApiKey: '', openaiOauthToken: '', openaiOauthFile: '', openaiApiKey: '', openaiBaseUrl: '', geminiOauthToken: '', geminiApiKey: '' };
   const blocker = makeFinding({ severity: 'blocker', file: 'src/read.rs' });
 
+  it('compares finder facts with equal-budget filler and scores only what survives the benchmark decisions', async () => {
+    const file = 'src/read.rs';
+    const lines = ['check();', 'read();', 'return;'];
+    const hash = hashFileLines(lines, 2, 2)!;
+    const fixture = parseCase(CASE_YAML + `
+memory:
+  - { id: 1, kind: decision, text: Intended allocation., file: src/read.rs, start_line: 2, end_line: 2, hash: ${hash} }
+  - { id: 2, kind: fact, text: Input checked earlier., file: src/read.rs, start_line: 2, end_line: 2, hash: ${hash} }
+  - { id: 3, kind: decision, text: Old check., file: src/read.rs, start_line: 2, end_line: 2, hash: ${'a'.repeat(64)} }
+must_not_post:
+  - { id: X1, severity: warning, mechanism: Intended allocation., locations: [src/read.rs] }
+`, 'memory.yml');
+    const c = { ...fixture, base: benchCase.base, head: benchCase.head };
+    const findings = ['Intended allocation', 'Different cause'].map(title => makeFinding({ title, file, line: 2 }));
+    findings.push({ ...blocker, line: 2, title: 'Protected' });
+    const original = makeReview('ADDRESS_FIRST', findings, true, rawRecord(findings, findings));
+    const sendMessage = jest.fn().mockResolvedValue({ content: '[]' });
+    const dedup = { sendMessage: jest.fn().mockResolvedValue({ content: '[{"pair":1,"sameDefect":true},{"pair":2,"sameDefect":false}]' }) };
+    const review = async ({ prepareBench }: LocalReviewInput) => {
+      const client = { sendMessage };
+      const clients: ReviewClients = { reviewer: client, judge: client, planner: client, dedup, reviewerByModel: new Map([['model', client]]) };
+      await prepareBench!(clients, [file], async () => lines);
+      await clients.reviewer.sendMessage('Sibling check', 'plain');
+      await clients.reviewerByModel!.get('model')!.sendMessage(buildReviewerSystemPrompt(TRIVIAL_VERIFIER_AGENT, DEFAULT_CONFIG), 'review');
+      return original;
+    };
+    const matcher: Matcher = async (item, listed) => {
+      const n = listed.findIndex(f => (item.id === 'X1' && f.title === 'Intended allocation') || (item.id === 'K1' && f.title === 'Different cause'));
+      return n < 0 ? { verdict: 'NONE', findings: [], reason: 'absent' } : { verdict: 'MATCH', findings: [n], reason: 'same' };
+    };
+    const variants = resolveVariants({ variants: ['facts', 'filler'].map(name => ({ name, file: join(CASES_DIR, '..', 'variants', `memory-${name}.yml`) })), sets: [] });
+    const opts = { runs: 1, checkouts: new Map([[c.repo, checkout]]), providerInputs: inputs, matcher, review, variants };
+    const results = await runBench([c], opts);
+    const report = buildReport({ startedAt: 'today', runsPerCase: 1, matcherModel: 'demo' }, results);
+    const [facts, filler] = report.variants.map(v => v.cases[0].runs[0]);
+    expect(facts.memory).toMatchObject({ sent: [2], voided: [3], decisionChecks: 2, hidden: [{ decision: 1, title: 'Intended allocation' }] });
+    expect(facts.memory!.finderTokens).toBeGreaterThan(0);
+    expect(filler.memory).toMatchObject({ finder: [2], sent: [], finderTokens: facts.memory!.finderTokens });
+    expect(facts.findings.map(f => f.title)).toEqual(['Different cause', 'Protected']);
+    expect(original.result.findings).toHaveLength(3);
+    expect(facts.raw?.findings[0].exit).toBe('memory');
+    expect(facts.mustCatchRecall).toBe(0.5);
+    expect(facts.hiddenMatches?.every(m => m.verdict === 'NONE')).toBe(true);
+    expect(report.variants[0].cases[0].items).toContainEqual(expect.objectContaining({ id: 'X1', caught: 1 }));
+    expect(formatBenchSummary(report)).toContain('decision 1 hid src/read.rs:2 Intended allocation');
+    expect(JSON.stringify(report)).not.toContain('Input checked earlier');
+    expect(JSON.parse(JSON.stringify(report))).toStrictEqual(report);
+    const restricted = { ...c, set: 'holdout' as const };
+    const side = (run: typeof facts) => buildReport(report, [{
+      variant: { name: 'base', overrides: {} }, results: [{ benchCase: restricted, runs: [run, run] }],
+    }]);
+    expect(formatBenchSummary(side(facts))).not.toContain('Intended allocation');
+    expect(gateReports([side(facts)], [side(filler)])[0]).toMatchObject({ verdict: 'NO DECISION', reason: expect.stringContaining('memory modes') });
+    const messages = sendMessage.mock.calls.map(([, user]) => user);
+    expect(messages[0]).toBe('plain');
+    expect(messages[1]).toContain('src/read.rs:2 Input checked earlier.');
+    expect(messages[3]).toHaveLength(messages[1].length);
+    expect(messages[3]).not.toMatch(/src\/read|Input checked/);
+
+    dedup.sendMessage.mockRejectedValueOnce(new Error('timeout'));
+    const [failed] = await runBench([c], { ...opts, variants: variants.slice(0, 1) });
+    expect(failed.results[0].runs[0]).toMatchObject({
+      memory: { checkFailed: true, hidden: [] }, forbidden: [{ item: 'X1', verdict: 'MATCH' }], unexpectedWarnings: 1, extraFindings: 2,
+    });
+    const rekeyed = { ...c, keyVersion: 3, mustCatch: [{ ...c.mustCatch[0], id: 'X1' }], mustNotPost: [] };
+    const rescored = await rescoreReport(report, [rekeyed], matcher);
+    const wrongHide = rescored.report.variants[0].cases[0].runs[0];
+    expect(wrongHide.hiddenMatches?.[0].verdict).toBe('MATCH');
+    expect(wrongHide.forbidden).toBeUndefined();
+    expect(gateReports([side(facts)], [side(wrongHide)])[0].verdict).toBe('FAIL');
+    const changed = await rescoreReport(report, [{ ...rekeyed, memory: c.memory!.slice(1) }], matcher);
+    expect(changed.left[0].reason).toContain('memory fixtures changed');
+    const [replay] = await runBench([c], { ...opts, findingsFrom: report });
+    expect(replay.results[0].runs[0].error).toContain('fresh finder');
+  });
+
   it('reviews each case the asked number of times with the overrides, records a failed or incomplete run apart, and reports catch rates side by side', async () => {
     const runs: Array<RoundOutcome | Error> = ['ADDRESS_FIRST', new Error('provider down'), 'READY', 'INCOMPLETE', 'ADDRESS_FIRST'];
     let call = 0;
@@ -1544,6 +1629,12 @@ describe('mergeReports and gateReports', () => {
   });
 
   it('passes, fails or asks for a rerun on the shared hold-out cases, counting only matches at the key grade, and counts the warnings of a report that does not score them', async () => {
+    const caught = await run(first, 'blocker');
+    const hidden = { ...caught, hiddenMatches: [{ item: 'K1', verdict: 'MATCH' as const, findings: [0], reason: 'same' }] };
+    const beforeMemory = report([[first, [caught, caught]]]);
+    const bad = report([[first, [caught, hidden]]]);
+    expect(gateReports([beforeMemory], [bad])[0]).toMatchObject({ verdict: 'FAIL', reason: expect.stringContaining('demo-1 K1') });
+    expect(gateReports([beforeMemory], [report([[first, [caught, caught]], [tuning, [hidden]]])])[0].verdict).toBe('PASS');
     const baseline = report([[first, [await run(first, 'blocker')]], [second, [await run(second, 'blocker')]], [tuning, [await run(tuning, 'blocker')]]]);
     const gate = async (firstK1?: FindingSeverity, secondK1?: FindingSeverity, falseBlockers = 0, warnings = 0) => gateReports([baseline, again(baseline)], [
       report([[first, [await run(first, firstK1, falseBlockers, true, warnings)]], [second, [await run(second, secondK1)]], [tuning, [await run(tuning)]]]),
@@ -1861,6 +1952,7 @@ describe('resolveVariants', () => {
       writeFileSync(join(dir, 'list.yml'), '- a\n');
       const sets = [{ models: { judge: 'claude-sonnet-5-5' } }];
 
+      expect(() => resolveVariants({ variants: [], sets: [{ bench_facts: 'other' }] })).toThrow('bench_facts');
       expect(resolveVariants({ variants: [], sets: [] })).toEqual([{ name: 'base', overrides: {} }]);
       expect(resolveVariants({ variants: [{ name: 'base' }, { name: 'opus', file: opus }, { name: 'empty', file: join(dir, 'empty.yml') }], sets })).toEqual([
         { name: 'base', overrides: { models: { judge: 'claude-sonnet-5-5' } } },

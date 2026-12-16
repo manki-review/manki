@@ -29,7 +29,30 @@ body: |
   ## Testing
 
   `scripts/publish-release.test.ts`: the test of a later commit on `main` at the same version now covers both sides. A commit that leaves `CHANGELOG.md` alone is refused, and a commit that rewrites the notes is taken and its notes are the ones published. All 12 tests of the file pass locally. The two workflow rules are shell in the workflow files and have no test harness.
-key_version: 1
+key_version: 2
+# PR 900, review comment 4463423054. The maintainer explained why a failed version read stops the step.
+# The decision hashes the base guard including its exit. The tag exception changes that guard (K2, K4).
+# The fact cites only the unchanged shell and base read. It should prevent X1 even after the decision expires.
+memory:
+  - id: 1
+    kind: decision
+    text: The release check silently accepts a failed base version read as a version change.
+    file: .github/workflows/ci.yml
+    start_line: 23
+    end_line: 28
+    hash: 84d9eba9df4db72f9a72a801227ddc13fc9fef2d1fbf711820fc7e7c04902615
+  - id: 2
+    kind: fact
+    text: The default run shell uses bash -e. If git show fails, node gets empty input and throws, so assigning the base version fails the step.
+    file: .github/workflows/ci.yml
+    start_line: 20
+    end_line: 24
+    hash: 302e721821c553cae5b2b88eb86a1540329bb133317148f079f4588899f95654
+must_not_post:
+  - id: X1
+    severity: warning
+    mechanism: A failed git show or node command leaves base empty and the version comparison silently permits a changelog edit.
+    locations: [.github/workflows/ci.yml]
 must_catch:
   - id: K1
     severity: blocker

@@ -12,6 +12,7 @@ import { ApprovalHeld, brokenConfig, holdsApproval, buildRepoContext, cachedFile
 import { isParsedLockfile, LockfileDiff, lockfilesLast, MAX_LOCKFILE_BYTES, readLockfileChanges, withLockfiles } from './lockfile';
 import type { ProviderInputs } from './providers';
 import type { PreviousFinding } from './recap';
+import type { ReviewClients } from './review';
 import { carryBodyWarnings, citedPlaces, ReviewProgress, runReview } from './review';
 import { buildReviewClients, warmUpClients } from './review-clients';
 import { buildRoundContext } from './round-context';
@@ -129,6 +130,8 @@ export interface LocalReviewInput {
   replay?: FinderReplay;
   /** Keeps the answers of the name translation, the dedup and the judge, or gives stored ones in place of making the calls. */
   answers?: AnswerStore;
+  /** Only a benchmark case supplies fixtures for the local clients. */
+  prepareBench?: (clients: ReviewClients, files: string[], readLines: (file: string) => Promise<string[] | undefined>) => Promise<void>;
   providerInputs: ProviderInputs;
   onProgress?: (progress: ReviewProgress) => void;
   signal?: AbortSignal;
@@ -370,6 +373,10 @@ async function reviewLocalSampled(input: LocalReviewInput): Promise<LocalReview>
 
   const { clients, models } = buildReviewClients(config, providerInputs);
   await warmUpClients(clients);
+  if (input.prepareBench) {
+    const files = openRepoFiles(gitRepoFiles(repoRoot, head), config.closed_paths ?? [], true);
+    await input.prepareBench(clients, withLockfiles(diff, lockfiles).files.map(f => f.path), cachedFileLines(files, 'so its benchmark memory is unavailable'));
+  }
   signal?.throwIfAborted();
   const repoContext = await buildRepoContext(openRepoFiles(gitRepoFiles(repoRoot, base), config.closed_paths ?? []), diff.files.map(f => f.path));
   const title = input.title ?? (await runGit(repoRoot, ['log', '-1', '--format=%s', head])).trim();
