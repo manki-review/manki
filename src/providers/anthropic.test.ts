@@ -6,6 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import * as core from '@actions/core';
 
 import { AnthropicClient, buildAnthropicAuth, CLAUDE_CLI_VERSION, extractAnthropicCLIUsage, readClaudeLimits, STALE_TIMEOUT_MS } from './anthropic';
+import { STEP_HOOK_FILE, TOOL_SERVER_FILE } from './cli-utils';
 import { parseJudgeResponse } from '../judge';
 import { runnerDiagnostics } from '../run-diagnostics';
 import { installPinned } from '../tool-install';
@@ -576,11 +577,11 @@ describe('sendViaOAuth — error paths', () => {
     const settings = JSON.parse(valueOf('--settings'));
     expect(settings.permissions).toEqual({ deny: ['Read(//**/.git)', 'Read(//**/.git/**)'] });
     const hook = settings.hooks.PreToolUse;
-    expect(hook).toEqual([{ matcher: '*', hooks: [{ type: 'command', command: expect.stringMatching(/ 'step-hook' '[^']+\/steps' '15'$/) }] }]);
-    expect(hook[0].hooks[0].command.startsWith(`'${process.execPath}' '${process.argv[1]}' `)).toBe(true);
+    expect(hook).toEqual([{ matcher: '*', hooks: [{ type: 'command', command: expect.stringMatching(/ '[^']+\/steps' '15'$/) }] }]);
+    expect(hook[0].hooks[0].command.startsWith(`'${process.execPath}' '${join(__dirname, STEP_HOOK_FILE)}' `)).toBe(true);
     expect(valueOf('--setting-sources')).toBe('');
     expect(mcpConfig!.mcpServers.manki).toEqual({
-      type: 'stdio', command: process.execPath, args: [process.argv[1], 'mcp-server', '/work/repo', '--related-repos', JSON.stringify(related), '--reads-file', expect.stringMatching(/\/related-reads\.json$/), '--closed-file', expect.stringMatching(/\/closed-calls$/)],
+      type: 'stdio', command: process.execPath, args: [join(__dirname, TOOL_SERVER_FILE), '/work/repo', '--related-repos', JSON.stringify(related), '--reads-file', expect.stringMatching(/\/related-reads\.json$/), '--closed-file', expect.stringMatching(/\/closed-calls$/)],
       env: { CLAUDE_CODE_OAUTH_TOKEN: '', GITHUB_API_URL: 'https://ghe.example/api/v3' },
     });
     expect(Object.keys(mcpConfig!.mcpServers)).toEqual(['manki']);

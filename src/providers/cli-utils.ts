@@ -8,10 +8,10 @@ import * as core from '@actions/core';
 
 import { cutLegacyCommands, isSecretName, registerSecret, safeJsonParse, sanitizeLogOutput, sanitizeTokens, SYSTEM_ENV } from '../utils';
 import { MAX_PACKAGES_PER_ROUND } from '../dependency-sources';
-import { CLOSED_FILE_FLAG, FILE_TOOLS_FLAG, MCP_SERVER_COMMAND, readClosedCalls, READS_FILE_FLAG, RELATED_REPOS_FLAG, STEPS_DIR_FLAG, STEPS_FLAG } from '../mcp-server';
+import { CLOSED_FILE_FLAG, FILE_TOOLS_FLAG, readClosedCalls, READS_FILE_FLAG, RELATED_REPOS_FLAG, STEPS_DIR_FLAG, STEPS_FLAG } from '../mcp-server';
 import { trackCliProcess } from '../run-diagnostics';
 import { makeScratchDir } from '../tool-install';
-import { LISTED_FILES_TO_OPEN, STALE_TIMEOUT_MS, STEP_HOOK_COMMAND, WRAP_UP_STEPS } from '../tool-steps';
+import { LISTED_FILES_TO_OPEN, STALE_TIMEOUT_MS, WRAP_UP_STEPS } from '../tool-steps';
 import { RelatedRepoTools } from '../types';
 import { RELATED_REPO_TRUST_RULE } from '../writing-rules';
 import { LLMResponse, QuotaError, RepoTools, SendMessageOptions, TimeoutError, UnreachableError } from './types';
@@ -595,10 +595,19 @@ export interface MankiCommand {
   args: string[];
 }
 
-/** Runs `args` with the script this process runs, which is the action's `dist/index.js`. */
-function mankiCommand(args: string[]): MankiCommand {
-  return { command: process.execPath, args: [process.argv[1], ...args] };
+/**
+ * Runs `args` with `file`, one of the helper bundles `npm run build` writes beside `dist/index.js`. In the bundle
+ * `__dirname` is that real directory, even when a symlinked `manki` bin started this process.
+ */
+function mankiCommand(file: string, args: string[]): MankiCommand {
+  return { command: process.execPath, args: [join(__dirname, file), ...args] };
 }
+
+/** The bundle of the tool server. */
+export const TOOL_SERVER_FILE = 'mcp-server.js';
+
+/** The bundle of the Claude CLI step hook. */
+export const STEP_HOOK_FILE = 'step-hook.js';
 
 /**
  * Starts the tool server for `root`. With `fileTools` the server also offers `read_file`, `grep` and `glob`, for a CLI
@@ -611,8 +620,8 @@ export function toolServerCommand(
   root: string,
   { fileTools = false, steps, stepsDir, related, readsFile, closedFile }: { fileTools?: boolean; steps?: number; stepsDir?: string; related?: RelatedRepoTools; readsFile?: string; closedFile?: string } = {},
 ): MankiCommand {
-  return mankiCommand([
-    MCP_SERVER_COMMAND, root,
+  return mankiCommand(TOOL_SERVER_FILE, [
+    root,
     ...(fileTools ? [FILE_TOOLS_FLAG] : []),
     ...(steps ? [STEPS_FLAG, String(steps)] : []),
     ...(steps && stepsDir ? [STEPS_DIR_FLAG, stepsDir] : []),
@@ -698,7 +707,7 @@ export function readRelatedReads(path: string): Record<string, number> | undefin
 
 /** Starts the Claude CLI hook that counts the tool steps of one call in `dir` and refuses every call after `steps`. */
 export function stepHookCommand(dir: string, steps: number): MankiCommand {
-  return mankiCommand([STEP_HOOK_COMMAND, dir, String(steps)]);
+  return mankiCommand(STEP_HOOK_FILE, [dir, String(steps)]);
 }
 
 /** Tells the model which tools it has, with `fileTools` naming the ones that read files, and how to use them. */

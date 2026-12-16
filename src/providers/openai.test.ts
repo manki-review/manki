@@ -13,7 +13,7 @@ import {
   resolveReasoningEffort,
   STALE_TIMEOUT_MS,
 } from './openai';
-import { cliEnv, cliHome } from './cli-utils';
+import { cliEnv, cliHome, TOOL_SERVER_FILE } from './cli-utils';
 import { LoginError, QuotaError, RefusalError, TimeoutError, UnreachableError } from './types';
 
 // Seeding `$CODEX_HOME/auth.json` is exercised separately in `cli-utils.test.ts`.
@@ -589,7 +589,7 @@ describe('sendViaCLI (Codex CLI path)', () => {
     const [withTools, without] = mockSpawn.mock.calls.map(call => call[1] as string[]);
     expect(withTools.join(' ')).toContain([
       `-c mcp_servers.manki.command=${JSON.stringify(process.execPath)}`,
-      `-c mcp_servers.manki.args=${JSON.stringify([process.argv[1], 'mcp-server', '/work/repo', '--file-tools', '--steps', '15', '--closed-file', join(dirname(instructionsPath(withTools)), 'closed-calls')])}`,
+      `-c mcp_servers.manki.args=${JSON.stringify([join(__dirname, TOOL_SERVER_FILE), '/work/repo', '--file-tools', '--steps', '15', '--closed-file', join(dirname(instructionsPath(withTools)), 'closed-calls')])}`,
       '-c mcp_servers.manki.default_tools_approval_mode="approve"',
       '-c mcp_servers.manki.required=true',
     ].join(' '));
@@ -648,7 +648,7 @@ describe('sendViaCLI (Codex CLI path)', () => {
       '-c', 'model_providers.manki.stream_max_retries=0',
       '-c', `mcp_servers.manki.command=${JSON.stringify(process.execPath)}`,
       // The tool server counts its steps in the call's own folder, so the server of a resumed run counts on.
-      '-c', `mcp_servers.manki.args=${JSON.stringify([process.argv[1], 'mcp-server', '/work/repo', '--file-tools', '--steps', '15', '--steps-dir', join(dirname(instructionsPath(args)), 'steps'), '--closed-file', join(dirname(instructionsPath(args)), 'closed-calls')])}`,
+      '-c', `mcp_servers.manki.args=${JSON.stringify([join(__dirname, TOOL_SERVER_FILE), '/work/repo', '--file-tools', '--steps', '15', '--steps-dir', join(dirname(instructionsPath(args)), 'steps'), '--closed-file', join(dirname(instructionsPath(args)), 'closed-calls')])}`,
       '-c', 'mcp_servers.manki.default_tools_approval_mode="approve"',
       '-c', 'mcp_servers.manki.required=true',
       '-c', expect.stringMatching(/^mcp_servers\.manki\.env_vars=/),
