@@ -173,8 +173,8 @@ export async function shadowFacts(
     const { record } = await selectFacts({ entries, files, findings: result.allJudgedFindings ?? result.findings, readLines, symbolText, client: ranking, checkTime });
     checkTime();
     return record;
-  } catch {
-    if (!signal.aborted) core.warning('Could not select facts for the round record. The review continues without them.');
+  } catch (error) {
+    if (!signal.aborted) core.warning(`Could not select facts for the round record. The review continues without them: ${error}`);
     return undefined;
   } finally {
     clearTimeout(timer);
