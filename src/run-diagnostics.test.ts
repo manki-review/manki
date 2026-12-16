@@ -1,8 +1,18 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
+import { spawn } from 'child_process';
+import { once } from 'events';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
-import { formatRunner, parseProcStatus, parsePsOutput, recordQueueWait, runnerDiagnostics, startMemorySampler, trackCliProcess, treeMemoryBytes } from './run-diagnostics';
-import { RoundRunner } from './types';
+import { MCP_SERVER_COMMAND } from './mcp-server';
+import {
+  addSample, cgroupOf, cgroupSummary, commandRole, formatRunner, parseProcStatus, parsePsOutput, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
+  startMemorySampler, trackChildProcess, trackCliProcess, treeMemoryBytes,
+} from './run-diagnostics';
+import { STEP_HOOK_COMMAND } from './tool-steps';
+import { ProcessRole, RoundRunner, RunMemory } from './types';
 
 jest.mock('@actions/core', () => ({ info: jest.fn() }));
 jest.mock('@actions/github', () => ({ context: { repo: { owner: 'owner', repo: 'repo' }, runId: 7 } }));
@@ -33,6 +43,85 @@ describe('treeMemoryBytes', () => {
 
   it('counts each process once when a reused pid makes the parents loop', () => {
     expect(treeMemoryBytes([{ pid: 1, ppid: 2, rssBytes: 4 }, { pid: 2, ppid: 1, rssBytes: 8 }], 1)).toBe(12);
+  });
+});
+
+describe('process roles', () => {
+  it('tells the helpers of Manki by their own script or by the subcommand of `index.js`, and git by its program', () => {
+    const node = '/usr/bin/node';
+    expect(commandRole([node, '/opt/action/dist/mcp-server.js', '/work', '--file-tools'])).toBe('mcp');
+    expect(commandRole([node, '/opt/action/dist/step-hook.js', '/tmp/steps', '30'])).toBe('hook');
+    expect(commandRole([node, '/opt/action/dist/index.js', MCP_SERVER_COMMAND, '/work'])).toBe('mcp');
+    expect(commandRole([node, '/opt/action/dist/index.js', STEP_HOOK_COMMAND, '/tmp/steps', '30'])).toBe('hook');
+    expect(['git', '/usr/bin/git', '/usr/lib/git-core/git-remote-https'].map(git => commandRole([git, 'fetch']))).toEqual(['git', 'git', 'git']);
+    // A subcommand of another script, a path that only holds a helper's name and anything unreadable are other.
+    expect(commandRole([node, '/opt/other.js', MCP_SERVER_COMMAND])).toBe('other');
+    expect(commandRole([node, '/work/mcp-server.js.bak'])).toBe('other');
+    expect(commandRole(['/usr/bin/gitleaks', 'detect'])).toBe('other');
+    expect(commandRole([])).toBe('other');
+  });
+
+  it('sums each role and keeps the largest single process', () => {
+    const rows = [{ pid: 1, ppid: 0, rssBytes: 300 }, { pid: 2, ppid: 1, rssBytes: 500 }, { pid: 3, ppid: 1, rssBytes: 200 }, { pid: 4, ppid: 2, rssBytes: 40 }];
+    const roles = new Map<number, ProcessRole>([[1, 'main'], [2, 'cli'], [3, 'cli'], [4, 'other']]);
+    expect(roleSummary(rows, row => roles.get(row.pid)!)).toEqual({
+      roles: { main: { count: 1, bytes: 300 }, cli: { count: 2, bytes: 700 }, other: { count: 1, bytes: 40 } },
+      largest: { role: 'cli', bytes: 500 },
+    });
+  });
+});
+
+describe('addSample', () => {
+  it('sums memory over time between consecutive samples, and leaves out both intervals next to a missed one', () => {
+    const memory: RunMemory = { samples: 0, missedSamples: 0, rssByteSeconds: 0, sampledMs: 0 };
+    let last = addSample(memory, undefined, 0, 100 * MIB);
+    last = addSample(memory, last, 2000, 300 * MIB);
+    last = addSample(memory, last, 4000);
+    last = addSample(memory, last, 6000, 500 * MIB);
+    last = addSample(memory, last, 7000, 700 * MIB);
+    expect(memory).toEqual({ samples: 4, missedSamples: 1, sampledMs: 3000, rssByteSeconds: 200 * MIB * 2 + 600 * MIB });
+    expect(last).toEqual({ atMs: 7000, bytes: 700 * MIB });
+  });
+});
+
+describe('cgroups', () => {
+  const group = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'cgroup-'));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+    return dir;
+  };
+  const events = (oomKill: number, max: number) => `low 0\nhigh 0\nmax ${max}\noom ${oomKill}\noom_kill ${oomKill}\noom_group_kill 0\n`;
+
+  it('reads the memory files, with no limit for `max` and an unreadable file named as missing', () => {
+    expect(readCgroup(group({ 'memory.current': '1048576\n', 'memory.max': '2147483648\n', 'memory.peak': '4194304\n', 'memory.events': events(1, 3) }))).toEqual({
+      current: MIB, max: 2 * GIB, peak: 4 * MIB, events: { low: 0, high: 0, max: 3, oom: 1, oom_kill: 1, oom_group_kill: 0 }, missing: [],
+    });
+    expect(readCgroup(group({ 'memory.current': '5\n', 'memory.max': 'max\n', 'memory.peak': 'garbled' }))).toEqual({ current: 5, missing: ['memory.peak', 'memory.events'] });
+  });
+
+  it('finds the group of this process, or the root a container mounts, and nothing without a memory controller', () => {
+    const root = group({ 'memory.current': '7' });
+    mkdirSync(join(root, 'runner.service'));
+    writeFileSync(join(root, 'runner.service', 'memory.current'), '9');
+    expect(cgroupOf('0::/runner.service\n', root)).toEqual({ dir: join(root, 'runner.service'), scope: 'nested' });
+    expect(cgroupOf('0::/\n', root)).toEqual({ dir: root, scope: 'root' });
+    // Without a namespace of its own, a container sees the host's path, which its mount does not hold.
+    expect(cgroupOf('0::/docker/abc\n', root)).toEqual({ dir: root, scope: 'root' });
+    expect(cgroupOf('0::/\n', group({}))).toBeUndefined();
+    // cgroup v1 only.
+    expect(cgroupOf('4:memory:/user.slice\n', root)).toBeUndefined();
+  });
+
+  it('gives the rise of each counter during the run, the peak before it, and every file missing at either reading', () => {
+    const start = { current: 2 * GIB, max: 30 * GIB, peak: 9 * GIB, events: { high: 0, max: 1, oom: 0, oom_kill: 0 }, missing: [] };
+    const end = { current: 3 * GIB, max: 30 * GIB, peak: 9 * GIB, events: { high: 0, max: 4, oom: 1, oom_kill: 1 }, missing: [] };
+    expect(cgroupSummary(start, end, 'nested', 5 * GIB)).toEqual({
+      scope: 'nested', limitBytes: 30 * GIB, startBytes: 2 * GIB, peakSampledBytes: 5 * GIB, peakBytes: 9 * GIB, peakAtStartBytes: 9 * GIB, events: { max: 3, oom: 1, oomKill: 1 },
+    });
+    // A counter read only once gives no rise, and a file missing at either reading is named once.
+    expect(cgroupSummary({ current: GIB, missing: ['memory.events', 'memory.peak'] }, { missing: ['memory.current', 'memory.events'], events: { oom_kill: 2 } }, 'root')).toEqual({
+      scope: 'root', startBytes: GIB, missing: ['memory.current', 'memory.peak', 'memory.events'],
+    });
   });
 });
 
@@ -121,17 +210,57 @@ describe('run diagnostics', () => {
   });
 
   const sampled = process.platform === 'linux' || process.platform === 'darwin' ? it : it.skip;
-  sampled('samples the memory of this process tree', async () => {
+  sampled('samples the memory of this process tree, with the role of each process at the peak and nothing that names one', async () => {
     expect(runnerDiagnostics()).not.toHaveProperty('peakMemoryBytes');
+    expect(runnerDiagnostics()).not.toHaveProperty('memory');
+    const dist = mkdtempSync(join(tmpdir(), 'dist-'));
+    const idle = 'process.stdout.write("ready"); setTimeout(() => {}, 20000)';
+    writeFileSync(join(dist, 'mcp-server.js'), idle);
+    const secret = 'secret-search-string';
+    const children = [
+      spawn(process.execPath, ['-e', idle, secret]),
+      spawn(process.execPath, [join(dist, 'mcp-server.js'), '/work', secret]),
+      spawn(process.execPath, ['-e', idle]),
+      spawn(process.execPath, ['-e', idle]),
+    ];
+    // An analyzer that ends after its pid went to a model CLI leaves the CLI counted.
+    const endAnalyzer = trackChildProcess(children[0].pid, 'analyzer');
+    const endCli = trackCliProcess(children[0].pid);
+    endAnalyzer();
+    const endOther = trackChildProcess(children[2].pid, 'analyzer');
+    endOther();
+    endOther();
+    const endKept = trackChildProcess(children[3].pid, 'analyzer');
+    // A child that wrote runs its own script, so its command line is no longer the one it was forked with.
+    await Promise.all(children.map(child => once(child.stdout, 'data')));
+    jest.mocked(core.info).mockClear();
     const stop = startMemorySampler();
     try {
-      for (let i = 0; i < 100 && runnerDiagnostics().peakMemoryBytes === undefined; i++) await new Promise(resolve => setTimeout(resolve, 50));
+      for (let i = 0; i < 100 && !runnerDiagnostics().memory?.peak; i++) await new Promise(resolve => setTimeout(resolve, 50));
     } finally {
       stop();
+      endCli();
+      endKept();
+      children.forEach(child => child.kill());
     }
+    const runner = runnerDiagnostics();
     // At least this Node process, and less than the machine holds.
-    expect(runnerDiagnostics().peakMemoryBytes).toBeGreaterThan(10 * MIB);
-    expect(runnerDiagnostics().peakMemoryBytes).toBeLessThan(runnerDiagnostics().memoryBytes);
+    expect(runner.peakMemoryBytes).toBeGreaterThan(10 * MIB);
+    expect(runner.peakMemoryBytes).toBeLessThan(runner.memoryBytes);
+    const { memory } = runner;
+    expect(memory?.samples).toBeGreaterThanOrEqual(1);
+    expect(memory?.peak).toMatchObject({ treeBytes: runner.peakMemoryBytes, cliProcesses: 1, heapBytes: expect.any(Number), externalBytes: expect.any(Number) });
+    expect(memory?.peak?.roles).toMatchObject({ main: { count: 1 }, cli: { count: 1 }, mcp: { count: 1 }, analyzer: { count: 1 } });
+    // The child whose analyzer ended, and on macOS the `ps` of the sample itself.
+    expect(memory?.peak?.roles.other?.count).toBeGreaterThanOrEqual(1);
+    expect(memory?.peak?.processes).toBeGreaterThanOrEqual(5);
+    if (process.platform !== 'linux') expect(memory).not.toHaveProperty('cgroup');
+    const text = JSON.stringify(runner);
+    // No pid is kept, as a key or as a value. A pid can still match digits inside a byte count, so values are compared whole.
+    for (const leak of [secret, dist, 'pid']) expect(text).not.toContain(leak);
+    expect(text).not.toMatch(new RegExp(`[:,\\[]${children[0].pid}[,}\\]]`));
+    expect(jest.mocked(core.info)).toHaveBeenCalledWith(expect.stringMatching(/^Memory at start: [\d.]+ [MG]iB in \d+ processes/));
+    expect(jest.mocked(core.info).mock.calls.join('\n')).not.toContain(secret);
   });
 });
 
@@ -142,6 +271,16 @@ describe('formatRunner', () => {
     expect(formatRunner(runner)).toBe('Runner: self-hosted · started after 11m 3s · peak memory 1.9 GiB of 2.0 GiB');
     expect(formatRunner(runner, true)).toBe('Runner: self-hosted · started after 11m 3s · peak memory 1.9 GiB of 2.0 GiB · 4 CPUs · up to 6 model CLI processes at once');
     expect(formatRunner({ ...runner, queuedMs: 11_112_000 })).toBe('Runner: self-hosted · started after 3h 5m · peak memory 1.9 GiB of 2.0 GiB');
+  });
+
+  it('adds the memory of each role at the peak and the cgroup peak to the detailed line only', () => {
+    const memory: RunMemory = {
+      samples: 90, missedSamples: 0, rssByteSeconds: 0, sampledMs: 0,
+      peak: { atMs: 60_000, treeBytes: 1.9 * GIB, processes: 12, cliProcesses: 5, roles: { main: { count: 1, bytes: 310 * MIB }, cli: { count: 5, bytes: 1.2 * GIB } }, largest: { role: 'cli', bytes: 400 * MIB }, heapBytes: 0, externalBytes: 0 },
+      cgroup: { scope: 'nested', limitBytes: 30 * GIB, peakBytes: 2.5 * GIB, events: { oomKill: 1 } },
+    };
+    expect(formatRunner({ ...runner, memory })).toBe(formatRunner(runner));
+    expect(formatRunner({ ...runner, memory }, true)).toBe(`${formatRunner(runner, true)} · at peak main 310 MiB, cli 1.2 GiB in 5 · cgroup peak 2.5 GiB of 30.0 GiB · oom_kill 1`);
   });
 
   it('falls back to the machine memory and leaves out what was not measured', () => {

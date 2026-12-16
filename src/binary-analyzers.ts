@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'fs';
 import { basename, dirname, join, resolve, sep } from 'path';
 
 import { addedLines, repoPath } from './diff';
+import { trackChildProcess } from './run-diagnostics';
 import { installPinned, makeScratchDir, PinnedDownload } from './tool-install';
 import { DiffFile, PackageVulnerability, StaticSignal } from './types';
 import { SYSTEM_ENV } from './utils';
@@ -125,10 +126,12 @@ export function runTool(
   env.USERPROFILE = env.HOME;
   Object.assign(env, extraEnv);
   return new Promise(resolvePromise => {
-    execFile(binary, args, { cwd, env, timeout: timeoutMs, maxBuffer: MAX_TOOL_OUTPUT_BYTES }, (error, stdout, stderr) => {
+    const child = execFile(binary, args, { cwd, env, timeout: timeoutMs, maxBuffer: MAX_TOOL_OUTPUT_BYTES }, (error, stdout, stderr) => {
+      ended();
       const code = !error ? 0 : typeof error.code === 'number' ? error.code : -1;
       resolvePromise({ code, stdout, stderr: stderr || error?.message || '' });
     });
+    const ended = trackChildProcess(child.pid, 'analyzer');
   });
 }
 

@@ -2604,7 +2604,72 @@ export interface RoundRunner {
   peakMemoryBytes?: number;
   /** The most model CLI processes that ran at the same time. */
   peakCliProcesses: number;
+  /** How the memory was spread when it peaked and over the run. Unset in older records, on runs without sampling and when the record had no room for it. */
+  memory?: RunMemory;
 }
+
+/**
+ * What a process in Manki's tree is: Manki itself, a model CLI, Manki's tool server or step hook, a parser, git, a static
+ * analyzer, or anything else. Only kinds are kept, never a pid, path or argument.
+ */
+export type ProcessRole = 'main' | 'cli' | 'mcp' | 'hook' | 'parser' | 'git' | 'analyzer' | 'other';
+
+/** The memory samples of one run. Times are in ms on the run's clock, which `LLMCall.startMs` shares. */
+export interface RunMemory {
+  /** Samples that listed the process tree. */
+  samples: number;
+  /** Samples that failed, or were skipped while the one before still ran. */
+  missedSamples: number;
+  /** The tree's resident memory summed over time between consecutive samples, leaving out each interval next to a missed one. */
+  rssByteSeconds: number;
+  /** The time `rssByteSeconds` covers. */
+  sampledMs: number;
+  /** The sample with the most resident memory in the tree. */
+  peak?: RunMemoryPeak;
+  /** The memory of the cgroup Manki runs in. Only on Linux. */
+  cgroup?: RunCgroup;
+}
+
+export interface RunMemoryPeak {
+  atMs: number;
+  /** Resident memory of Manki and all its descendants. */
+  treeBytes: number;
+  processes: number;
+  /** Model CLI processes running at that moment. */
+  cliProcesses: number;
+  /** Processes and resident memory of each role present. */
+  roles: Partial<Record<ProcessRole, { count: number; bytes: number }>>;
+  /** The single process with the most resident memory. */
+  largest: { role: ProcessRole; bytes: number };
+  /** The V8 heap Manki's own process used. */
+  heapBytes: number;
+  /** The memory Manki's own process held outside the V8 heap, such as buffers. */
+  externalBytes: number;
+}
+
+/**
+ * The cgroup v2 memory readings. A `nested` group, such as a runner service, can hold the runner and other jobs too, and
+ * its peak can predate the run. `none` means no memory controller could be read, and no other field is set.
+ */
+export interface RunCgroup {
+  scope: 'root' | 'nested' | 'none';
+  /** `memory.max`. Unset when the group has no limit. */
+  limitBytes?: number;
+  /** `memory.current` when the run started. */
+  startBytes?: number;
+  /** The highest `memory.current` over the samples. */
+  peakSampledBytes?: number;
+  /** `memory.peak` at the last reading. */
+  peakBytes?: number;
+  /** `memory.peak` when the run started, so a `peakBytes` equal to it was reached before the run. */
+  peakAtStartBytes?: number;
+  /** How much each counter of `memory.events` rose during the run. Only counters that rose. */
+  events?: { high?: number; max?: number; oom?: number; oomKill?: number };
+  /** The files that could not be read when the run started or at the last reading. */
+  missing?: CgroupFile[];
+}
+
+export type CgroupFile = 'memory.current' | 'memory.max' | 'memory.peak' | 'memory.events';
 
 export interface RoundOutput {
   /** The review body without the round record and the reviewed-commit footer. */
