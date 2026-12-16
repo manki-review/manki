@@ -44,7 +44,7 @@ import { relatedReposCacheDir } from './related-repos';
 import * as core from '@actions/core';
 import * as napi from '@ast-grep/napi';
 import { formatFindingComment, holdsApproval, LinkedIssue, titleToSlug } from './github';
-import { CELL_GRADES, cellGrade, DISPROVED_TAG, EarlierAttempt, Finding, FindingFingerprintEntry, FindingSeverity, GradeCell, OriginAnswer, OriginVerdict, PRE_EXISTING_TAG, Refutation, RefutationOutcome, RelatedItem, RelatedWork, ReviewResult, RoundContext, RoundFix, RoundLead, RoundNotStarted, RoundScope, OpenThread, RelatedRepoKind, ReviewerAgent, ReviewConfig, ReviewRoutingConfig, ParsedDiff, DiffFile, ProvenanceEntry, ThreadEvaluation, MAX_AGENT_RETRIES, SCOPE_READER_NAME, SECURITY_TAG, SweepMode, triggerDoubt, VERDICT_READER_NAME } from './types';
+import { CELL_GRADES, cellGrade, DISPROVED_TAG, EarlierAttempt, Finding, FindingFingerprintEntry, FindingSeverity, GradeCell, OriginAnswer, OriginVerdict, PRE_EXISTING_TAG, Refutation, RefutationOutcome, RelatedItem, RelatedWork, ReviewResult, RoundContext, RoundFix, RoundLead, RoundNotStarted, RoundScope, OpenThread, RelatedRepoKind, ReviewerAgent, ReviewConfig, ReviewRoutingConfig, ParsedDiff, DiffFile, PrContext, ProvenanceEntry, ThreadEvaluation, MAX_AGENT_RETRIES, SCOPE_READER_NAME, SECURITY_TAG, SweepMode, triggerDoubt, VERDICT_READER_NAME } from './types';
 import { citedLine, stringifyFindingFingerprint } from './finding-fingerprint';
 import { AnswerStore } from './stored-answers';
 import { baseProofFixture, baseProofWorkspace, expectLinearTime, fingerprintEntriesFromLegacy, git, GIT_TEST_TIMEOUT_MS, gitWorkspace, LegacyHandoverFindingFixture, LegacyHandoverRoundFixture, makeFindingFingerprintEntry, makeRoundContext, roundContextFromLegacy, TEST_BOT, TEST_LINKS, withConsequence } from './test-utils';
@@ -6027,7 +6027,7 @@ describe('runReview', () => {
     const prior = buildPriorRound(1, [makePriorWarningFinding({ severity: 'blocker' })]);
     const openThread = makePriorOpenThread({ severity: 'blocker' });
     const addressed: ThreadEvaluation = { threadId: 'T1', status: 'addressed', reason: 'The check is in place.' };
-    const runWith = (interRoundDiff: string | undefined, thread = openThread) => runReview(
+    const runWith = (interRoundDiff: string | undefined, thread = openThread, prContext?: PrContext) => runReview(
       makeClients(), {
         config: makeConfig(),
         diff: diffChanging('src/x.ts'),
@@ -6035,6 +6035,7 @@ describe('runReview', () => {
         repoContext: 'repo context',
         isFollowUp: true,
         openThreads: [thread],
+        prContext,
         previousFindings: [],
         priorRounds: [prior],
         interRoundDiff,
@@ -6093,6 +6094,21 @@ describe('runReview', () => {
     expect((await runWith(elsewhere, { ...openThread, evidenceFiles: undefined })).threadEvaluations?.[0].status).toBe('uncertain');
     // A thread tied to no file stays a person's to clear, whatever its finding cited.
     expect((await runWith(elsewhere, { ...cited, file: '', line: 0 })).threadEvaluations?.[0].status).toBe('uncertain');
+
+    // Even if the judge accepts a declaration, an unrelated push cannot clear a guarded consumer break.
+    const declaration = { title: 'feat!: drop field', body: '', baseBranch: 'main' };
+    const consumer = { ...cited, title: 'Removing the field breaks a consumer' };
+    const declared = { ...addressed, reason: 'The title declares the breaking change.' };
+    mockedRunJudgeAgent.mockResolvedValue({ findings: [], summary: 'Declared.', threadEvaluations: [declared] });
+    const blocked = await runWith(unrelated, consumer, declaration);
+    expect([blocked.outcome, blocked.verdictReason]).toEqual(['ADDRESS_FIRST', 'prior_unaddressed']);
+    expect(blocked.threadEvaluations).toEqual([{ ...declared, status: 'uncertain', judgeStatus: 'addressed',
+      reason: 'The push did not change `src/x.ts` or `src/y.ts`, so the fix is not confirmed.' }]);
+    const warning = { ...consumer, severity: 'warning' as const };
+    for (const guard of [{ isSecurity: true }, { disprovedBlocker: true }, { recordedGrade: 'blocker' as const }]) {
+      expect((await runWith(unrelated, { ...warning, ...guard }, declaration)).threadEvaluations?.[0].status).toBe('uncertain');
+    }
+    expect((await runWith(unrelated, warning, declaration)).threadEvaluations).toEqual([declared]);
 
     const repeat: Finding = { severity: 'blocker', title: 'Same bug, new words', file: 'src/x.ts', line: 30, description: 'd', reviewers: ['r'], sameAs: 'src/x.ts:10:10:old-issue' };
     mockedRunJudgeAgent.mockResolvedValue({ findings: [repeat], summary: 'Still broken.', threadEvaluations: [addressed] });

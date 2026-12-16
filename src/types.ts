@@ -1890,7 +1890,7 @@ export type ValidPrType = typeof VALID_PR_TYPE_VALUES[number];
 export const VALID_PR_TYPES = new Set<string>(VALID_PR_TYPE_VALUES);
 
 /** Matches the Conventional Commits prefix of a title, as `feat: ` or `fix(api)!: `, and captures the `!` that marks a breaking change. */
-export const CONVENTIONAL_PREFIX = /^\w+(?:\([^)]*\))?(!)?:\s*/;
+export const CONVENTIONAL_PREFIX = /^\w[\w-]*(?:\([^)]*\))?(!)?:\s*/;
 
 export interface PlannerResult extends Triage {
   judgeEffort: EffortLevel;
