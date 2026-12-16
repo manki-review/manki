@@ -346,6 +346,7 @@ describe('selectFacts', () => {
     ['a cancelled review', 10_000, 60_000, 200],
   ] as const)('bounds the whole shadow pass including an unresponsive ranking call on %s', async (name, elapsed, left, budget) => {
     jest.useFakeTimers({ now: elapsed });
+    const warning = jest.spyOn(core, 'warning').mockImplementation(() => {});
     try {
       const store = fakeStore(Array.from({ length: 9 }, (_, i) => entry(i + 1, { scope: 'repo', file: null })));
       store.readEntries.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(store.entries), 3)));
@@ -371,7 +372,9 @@ describe('selectFacts', () => {
       expect(options.signal?.aborted).toBe(true);
       expect(stop.signal.aborted).toBe(name === 'a cancelled review');
       expect(jest.getTimerCount()).toBe(0);
+      expect(warning).not.toHaveBeenCalledWith(expect.stringContaining('keep their order'));
     } finally {
+      warning.mockRestore();
       jest.useRealTimers();
     }
   });
