@@ -8,8 +8,8 @@ import { COMMENT_MARKER, redactSecrets, redactSecretsDeep, sanitizeTokens, withM
 import { CONFIG_PATH, fallbackConfig, loadConfig, resolveModel } from './config';
 import { BENCH_COMMAND, runBenchCommand } from './bench';
 import { REVIEW_COMMAND, runReviewCommand } from './cli';
-import { buildAuthForProvider, createLLMClient, hasAnyProviderCredentials, latestLimits, parseModelSpec, removeSeededAuthFiles, sanitizeLogOutput } from './providers';
-import type { LLMClient, ProviderAuth, ProviderInputs } from './providers';
+import { buildAuthForProvider, createLLMClient, hasAnyProviderCredentials, latestLimits, parseModelSpec, recordCalls, removeSeededAuthFiles, sanitizeLogOutput, summarizeCalls } from './providers';
+import type { LLMCall, LLMClient, ProviderAuth, ProviderInputs } from './providers';
 import { cancelOpenReviewCheck, CheckReport, completeReviewCheck, failedReport, hasQueuedCheck, outcomeReport, reportCheck, ReviewCheck, startReviewCheck } from './check-run';
 import { extractCurrentCodeWindow, locatePostedFile, locatePostedLine } from './code-window';
 import { FixRateHistory, readFixRateHistory, recordFixRate } from './fix-rate';
@@ -22,6 +22,7 @@ import { isParsedLockfile, LockfileDiff, lockfilesLast, readLockfileChanges, wit
 import { MemoryRefusedError, MemorySkip, MemoryStore, openMemoryStore } from './memory';
 import type { MemoryAccess } from './memory-commands';
 import { shadowFacts } from './memory-facts';
+import { maintainMemory } from './memory-lifecycle';
 import { githubLines, mergedRecords, saveMergedMemory } from './memory-merge';
 import type { MemoryWrites } from './memory-merge';
 import { MCP_SERVER_COMMAND, runMcpServer } from './mcp-server';
@@ -748,29 +749,49 @@ async function handleMergedPullRequest(): Promise<void> {
     authorLogin: pr.user?.login,
     clearRole: before.author_clear_role,
   };
+  const readLines = githubLines(octokit, owner, repo);
+  const calls: LLMCall[] = [];
+  let dedup: LLMClient | undefined;
+  const client = () => dedup ??= recordCalls(buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()), { stage: 'memory' }, calls);
+  if (memory && pr.merged && pr.merge_commit_sha && pr.merged_at) {
+    try {
+      await maintainMemory({ ...merged, mergedAt: pr.merged_at }, {
+        octokit, owner, repo, store: memory, readLines, closedPaths: config.closed_paths ?? [], client,
+        // Shadow rounds neither hide findings nor send facts. No candidate earns a use.
+        outcomes: [],
+      });
+    } catch (error) {
+      core.warning(`Could not finish memory maintenance for #${pr.number}: ${sanitizeTokens(String(error))}`);
+    }
+  }
   // A PR closed without a merge saves no memory.
   const remember = memory && pr.merged && pr.merge_commit_sha ? async (read: MergedRead): Promise<MemoryWrites> => {
     const skipped = (why: string, error: unknown) => {
       core.warning(`No memory is saved, since ${why}: ${error instanceof Error ? error.message : error}`);
       return { written: [], merged: [], refused: [], skipped: why };
     };
-    let client: LLMClient;
+    let writer: LLMClient;
     try {
-      client = buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs());
+      writer = client();
     } catch (error) {
       return skipped('the dedup model has no client', error);
     }
     try {
       const records = await mergedRecords(octokit, owner, repo, merged, read, login => hasWriteAccess(octokit, owner, repo, login));
       return await saveMergedMemory(records, {
-        store: memory, client, octokit, owner, repo, readLines: githubLines(octokit, owner, repo), mergedBy: pr.merged_by?.login,
+        store: memory, client: writer, octokit, owner, repo, readLines, mergedBy: pr.merged_by?.login,
         prUrl: pr.html_url ?? `https://github.com/${owner}/${repo}/pull/${pr.number}`,
       });
     } catch (error) {
       return skipped('the records of the merge could not be read', error);
     }
   } : undefined;
-  await recordFixRate(octokit, bot, owner, repo, merged, memory, remember);
+  const withUsage = remember && (async (read: MergedRead) => {
+    const writes = await remember(read);
+    const { calls: count, failedCalls, estimatedCostUsd, unpricedCalls } = summarizeCalls(calls);
+    return { ...writes, usage: { calls: count, failedCalls, estimatedCostUsd, unpricedCalls } };
+  });
+  await recordFixRate(octokit, bot, owner, repo, merged, memory, withUsage);
 }
 
 /** The answer to a review command on a merged or closed PR. Its Review again box, labelled Review anyway, reviews it once. */

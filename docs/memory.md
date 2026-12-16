@@ -122,6 +122,22 @@ Manki answers with the saved sentence, its scope and `/manki forget <id>` to rem
 
 `/manki forget <id>` retires the entry with that id, for someone with write access, under the same rule for edits. A Forget this learning box on an older message names no entry, so it answers with how to name one. A failed save or removal answers that it failed and logs the reason as a warning.
 
+## Keeping entries current
+
+On merge, Manki checks entries tied to files the PR changed, even if the PR had no review rounds. It reads the merge commit once per file. A matching hash follows moved lines and renames, keeping the entry's ID, score and sources. A file-wide entry follows a rename too. Manki removes the entry if the file is gone or the cited lines no longer match anywhere in the file. A failed read leaves the entry alone. Manki skips closed paths, both sides of a rename across one, and entries created or renewed after the merge.
+
+**Use and score.** Memory runs in shadow mode. A candidate, a match or a hash mismatch at the PR head earns no hit and changes no score. No round hides a finding or sends a fact, so there are no use outcomes to count yet.
+
+The counter rules count at most one outcome per entry per merged PR. A decision earns a hit when it hid a finding and no later round raised that finding again and confirmed it. A fact earns a hit when it was sent and a finding or answer cited it and the outcome confirmed it. Each hit updates `last_hit` and raises the score by one. A contrary outcome takes precedence, lowers the score by one and leaves the hit count and time alone. A score of zero removes the entry. Counter changes share one write, in batches of up to 100 at the token service. Merging another source renews `last_hit` without recording a hit.
+
+**Duplicate checks.** The first PR merged in a week starting Monday UTC can compare up to five pairs. Weeks without merges, reruns and runs that cannot establish the first merge from the 300 most recently updated closed PRs skip the pass. The check runs outside reviews. No eligible pair means no model call for cleanup.
+
+Manki compares entries of the same kind and scope that the write-time check could merge. Decisions must cite the same lines and hash. Each entry appears in at most one pair, and the newer entry must have just one source so a single merge can carry it across. One `dedup` call per pair can choose the more precise of the two stored sentences or flag a contradiction. Manki checks both entries again before writing. A duplicate adds its source to the older entry before the newer one is retired. Those writes are separate, so a failed retirement can leave both active. A contradiction retires the older entry. An unclear answer changes nothing.
+
+When the merge produces a fix-rate record, `memory.usage` gives the model calls for duplicate checks and entry writes, the failed calls, the estimated cost in US dollars and the number of successful calls without a price.
+
+**Expiry.** The token service checks daily. It retires facts unused for 90 days, enforces the caps of 200 decisions and 300 facts, and purges entries retired for 30 days. Decisions have no time limit. With `memory.repo`, reads leave expired facts out and the next entry write records their retirement. Entry writes also enforce the caps and purge old retirements.
+
 ## Review memory token
 
 Needed only for your own memory repository in `memory.repo`. The central memory needs no token, and a `memory_repo_token` without `memory.repo` is unused. This is a fine-grained PAT scoped to the memory repo only.

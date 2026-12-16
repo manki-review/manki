@@ -8,6 +8,7 @@ import { saveMemory } from './memory-entries';
 import type { MemoryRefusal, MemoryWriteContext, NewMemory } from './memory-entries';
 import { anchorOf, decisionOf, factSources, locate } from './memory-rules';
 import type { Anchor, Decision, Fact, PrCommit } from './memory-rules';
+import type { UsageSummary } from './providers';
 import type { PreviousFinding } from './recap';
 import type { FindingFingerprintEntry, RoundContext } from './types';
 
@@ -165,6 +166,8 @@ export function githubLines(octokit: Octokit, owner: string, repo: string): Read
 
 /** What saving the memory of a merge did, which its fix-rate line lists. */
 export interface MemoryWrites {
+  /** Model calls for duplicate checks and entry writes on this merge. */
+  usage?: Pick<UsageSummary, 'calls' | 'failedCalls' | 'estimatedCostUsd' | 'unpricedCalls'>;
   written: Array<{ id: number; kind: EntryKind }>;
   merged: Array<{ id: number; kind: EntryKind }>;
   /** `failed` when the store, GitHub or the cited files failed, which a warning names. `multi_place` for a fact citing several places. */
