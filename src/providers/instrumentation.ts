@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 
 import * as core from '@actions/core';
 
+import { runOffsetMs } from '../run-diagnostics';
 import { wrapUpNoted } from '../tool-steps';
 import { assumesShortRequests, estimateCostUsd } from './model-registry';
 import { addUsage, LimitUsage, LLMCall, LLMClient, LLMUsage, QuotaError, RefusalError, SendMessageOptions, TimeoutError, UsageSummary, ZERO_USAGE } from './types';
@@ -163,8 +164,10 @@ export function recordCalls(client: LLMClient, label: { stage: string; agent?: s
         ...(opts?.sweep && { sweep: true as const }),
       };
       const start = Date.now();
+      const startMs = runOffsetMs();
       try {
         const response = await client.sendMessage(...args);
+        const elapsedMs = Date.now() - start;
         const usage = response.usage ?? ZERO_USAGE;
         const toolSteps = response.toolSteps;
         calls.push({
@@ -178,7 +181,9 @@ export function recordCalls(client: LLMClient, label: { stage: string; agent?: s
           ...(response.cut && { cut: response.cut }),
           // Only a client that reports its tool steps shows whether the model was told to wrap up.
           ...(stepBudget !== undefined && toolSteps && wrapUpNoted(toolSteps.length, stepBudget) && { wrapUpNoted: true as const }),
-          durationMs: response.latencyMs ?? Date.now() - start,
+          durationMs: response.latencyMs ?? elapsedMs,
+          startMs,
+          elapsedMs,
           ...usage,
           // Some paths report zeros when the provider sent no counts, and no real call uses no tokens.
           costUsd: response.model && (usage.inputTokens > 0 || usage.outputTokens > 0) ? estimateCostUsd(response.model, usage) : null,
@@ -186,12 +191,15 @@ export function recordCalls(client: LLMClient, label: { stage: string; agent?: s
         });
         return response;
       } catch (error) {
+        const elapsedMs = Date.now() - start;
         calls.push({
           ...base,
           failed: true,
           error: sanitizeLogOutput(String((error as Error)?.message ?? error)).slice(0, 300),
           ...readingsOf(error),
-          durationMs: Date.now() - start,
+          durationMs: elapsedMs,
+          startMs,
+          elapsedMs,
           ...ZERO_USAGE,
           costUsd: null,
         });

@@ -53,6 +53,7 @@ import type { LockfileDiff } from './lockfile';
 import { runJudgeAgent, computeProvenanceMap } from './judge';
 import { PreviousFinding } from './recap';
 import { buildRoundContext, buildRoundUsage, mergedDuplicateCount, RoundRecordInput } from './round-context';
+import { runOffsetMs } from './run-diagnostics';
 import { aggregateFixRates } from './fix-rate';
 import { COST_SCALE_RULE, GRADE_DEFINITIONS, OUTSIDE_INPUT_RULE, RELATED_REPO_TRUST_RULE, ROOT_CAUSE_FIX_RULE, SEVERITY_TABLE, UNTRUSTED_CONTENT_RULE, VERIFY_CLAIMS_RULE, WRITING_RULES } from './writing-rules';
 import { latestLimits, LLMCall, LLMClient, LLMResponse, LoginError, QuotaError, recordCalls, RefusalError, SendMessageOptions, summarizeCalls, TimeoutError, UnreachableError, withModelFallback, withSignal, wrapClientForUsage } from './providers';
@@ -8351,7 +8352,7 @@ describe('runReview', () => {
     // The second read's call is recorded under its own name, so its cost shows apart from the finders'.
     expect(result.llmCalls!.filter(c => c.stage === 'reviewer')).toEqual([...result.agentNames, 'Second read 1'].map(agent => ({
       stage: 'reviewer', agent, model: 'claude-sonnet-5-5', effort: 'high', attempt: 1, durationMs: 1500, promptDigest: expect.stringMatching(/^[0-9a-f]{12}$/),
-      inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, reasoningTokens: 0,
+      startMs: expect.any(Number), elapsedMs: expect.any(Number), inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, reasoningTokens: 0,
       costUsd: (95 * 2 + 5 * 0.2 + 20 * 10) / 1_000_000,
     })));
     expect(result.llmCalls!.filter(c => c.stage === 'verdict')).toEqual([expect.objectContaining({ attempt: 1, outputTokens: 60, reasoningTokens: 25, costUsd: null })]);
@@ -10118,14 +10119,27 @@ describe('recordCalls', () => {
       await recordCalls(sol, finder, priced).sendMessage('sys', 'user');
     }
     expect(priced.map(c => [c.costUsd, c.costAssumesShortRequests, c.largestRequestInputTokens])).toEqual([[0.6, true, undefined], [0.6, undefined, 30_000], [1.2, undefined, 300_000]]);
+    const timed = { startMs: expect.any(Number), elapsedMs: expect.any(Number) };
     expect(calls).toEqual([
-      { stage: 'judge', effort: 'high', attempt: 1, promptDigest, model: 'claude-opus-5-5', durationMs: 40, ...usage, costUsd: (500 * 4 + 200 * 0.2 + 300 * 5 + 100 * 20) / 1_000_000 },
-      { stage: 'judge', attempt: 2, promptDigest, failed: true, error: 'timed out', durationMs: expect.any(Number), ...none, costUsd: null },
-      { stage: 'judge', attempt: 3, promptDigest, model: 'claude-opus-5-5', durationMs: 5, ...none, costUsd: null },
-      { stage: 'judge', attempt: 4, promptDigest, model: 'claude-opus-5-5', durationMs: 5, ...none, costUsd: null },
-      { ...finder, attempt: 1, promptDigest, failed: true, error: 'declined', durationMs: expect.any(Number), ...none, costUsd: null },
-      { ...finder, fallback: true, attempt: 2, promptDigest, model: 'gpt-5', toolSteps: [{ tool: 'Read', durationMs: 3 }], durationMs: 60, ...usage, costUsd: null },
+      { stage: 'judge', effort: 'high', attempt: 1, promptDigest, model: 'claude-opus-5-5', durationMs: 40, ...timed, ...usage, costUsd: (500 * 4 + 200 * 0.2 + 300 * 5 + 100 * 20) / 1_000_000 },
+      { stage: 'judge', attempt: 2, promptDigest, failed: true, error: 'timed out', durationMs: expect.any(Number), ...timed, ...none, costUsd: null },
+      { stage: 'judge', attempt: 3, promptDigest, model: 'claude-opus-5-5', durationMs: 5, ...timed, ...none, costUsd: null },
+      { stage: 'judge', attempt: 4, promptDigest, model: 'claude-opus-5-5', durationMs: 5, ...timed, ...none, costUsd: null },
+      { ...finder, attempt: 1, promptDigest, failed: true, error: 'declined', durationMs: expect.any(Number), ...timed, ...none, costUsd: null },
+      { ...finder, fallback: true, attempt: 2, promptDigest, model: 'gpt-5', toolSteps: [{ tool: 'Read', durationMs: 3 }], durationMs: 60, ...timed, ...usage, costUsd: null },
     ]);
+    // Each attempt keeps when it was sent on the run's clock and the time it took as seen here, beside the latency the
+    // provider reported. A failed attempt has only the time seen here.
+    const slow = { sendMessage: () => new Promise(resolve => setTimeout(() => resolve({ content: 'ok', latencyMs: 5, model: 'gpt-5' }), 30)) } as unknown as LLMClient;
+    const sentAt = runOffsetMs();
+    const slowCalls: LLMCall[] = [];
+    await recordCalls(slow, finder, slowCalls).sendMessage('sys', 'user');
+    const [slowCall] = slowCalls;
+    expect(slowCall.durationMs).toBe(5);
+    expect(slowCall.startMs).toBeGreaterThanOrEqual(sentAt);
+    expect(slowCall.elapsedMs).toBeGreaterThanOrEqual(25);
+    expect(calls.filter(c => c.failed).map(c => c.elapsedMs === c.durationMs)).toEqual([true, true]);
+    expect(calls[4].startMs).toBeLessThanOrEqual(calls[5].startMs!);
 
     // A call with tools keeps its step budget, and whether it used enough steps to be told to wrap up. A budget of 3
     // has no step that carries the note. A client without tools ignores them, so it records no budget.
