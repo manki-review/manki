@@ -168,6 +168,21 @@ function omitBulkyDiagnostics(context: RoundContext, keepTraces: boolean): Round
   };
 }
 
+/**
+ * Returns `context` without the run's memory detail and the timing of each model call, or `undefined` when it has
+ * neither. No later round reads them, so `meta.omitted` does not name them and a round without them stays reusable.
+ */
+export function withoutRunDetail(context: RoundContext): RoundContext | undefined {
+  const { runner, usage } = context;
+  const timed = usage.llmCalls?.some(c => c.startMs !== undefined || c.elapsedMs !== undefined);
+  if (!runner?.memory && !timed) return undefined;
+  return {
+    ...context,
+    ...(runner?.memory && { runner: { ...runner, memory: undefined } }),
+    ...(timed && { usage: { ...usage, llmCalls: usage.llmCalls!.map(({ startMs: _startMs, elapsedMs: _elapsedMs, ...call }) => call) } }),
+  };
+}
+
 /** A part of a round record and the record without it, `undefined` when the record has no such part. */
 type RecordCut = [field: string, cut: (context: RoundContext) => RoundContext | undefined];
 

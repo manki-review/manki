@@ -1,5 +1,5 @@
 import * as core from '@actions/core';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { gunzipSync } from 'zlib';
 
 import { formatFindingBlock, readChangesSince, relatedCommits, ApprovalHeld, earlierPlaces, plainCitedFiles, authorClearRole, buildDashboard, capNotes, hasWriteAccess, formatFoundAgainReply, formatUnreviewedNotice, formatVariantReply, titleToSlug, formatBlockingPriorThreads, formatFindingComment, unreadRecordsLine, formatStatsOneLiner, mapVerdictToEvent, BOT_LOGIN, BotIdentity, isBotLogin, BOT_MARKER, REVIEW_COMPLETE_MARKER, CANCELLED_MARKER, VERSION_MARKER_PREFIX, MANKI_VERSION, roundSentence, roundSummary, postReview, resolveReferences, sanitizeMarkdown, sanitizeFilePath, truncateBody, dynamicFence, fetchFileContents, LeftOutFile, fetchLinkedIssues, updateProgressComment, postProgressComment, postAutoApproveProgressComment, autoApproveHeadMarker, reviewedCommit, updateProgressDashboard, startLiveEdits, LIVE_EDIT_MS, dismissPreviousReviews, reactToIssueComment, reactToReviewComment, fetchPRDiff, fetchChangesSince, fetchInterRoundDiff, fetchConfigFile, readConfigFile, fetchRepoContext, isApprovedOnCommit, hasBotReviewOnCommit, findBotReviewOnCommit, markOwnProgressCommentCancelled, extractVersionFromBody, fetchPRComments, INDENT, fetchStandingVerdict, fetchApprovalHold, SupersededError, isFailedProgress, markFailedProgressSuperseded, markProgressCommentSuperseded, retireSettingsBlocks, setSettingsBlock, showSettings, fetchBlobShas, formatOpenBlockers, fetchCommitsSince, TooManyFilesError, githubRepoFiles, openRepoFiles, UnreadFileError , awaitPushedHead, HeadedPull } from './github';
@@ -7,6 +7,7 @@ import { parseSettingsBlock, renderSettingsBlock, SettingsView, withSettingsBloc
 import { DashboardData, DisprovedFinding, Finding, FindingFingerprintEntry, findingKey, GradeChange, ParsedDiff, ThreadEvaluation, ReviewMetadata, ReviewResult, RoundContext, roundContextToFlatAliases, RoundFix, Refutation, SideCheckState, OriginAnswer, OtherFinderVote } from './types';
 import { codeTokensFromDiff, highlightCode } from './highlight';
 import { contentAnswer, makeFindingFingerprintEntry, namingCommit, paginateSinglePage, TEST_BOT, TEST_LINKS, testSha } from './test-utils';
+import { ZERO_USAGE } from './providers/types';
 import { withMarkers } from './utils';
 import { listedFilesDiff, parsePRDiff } from './diff';
 import { extractReviewRecords, formatApprovalRecord, hasOwnMarker } from './review-record';
@@ -1794,6 +1795,40 @@ describe('postReview with context', () => {
     const short = mockCreateReview.mock.calls[1][0].body as string;
     expect(short).toContain('<!-- manki-context-gzip: ');
     expect(JSON.parse(extractReviewRecords(short).records[0])).toEqual({ ...long, output: { bodyLength: expect.any(Number), commentLengths: [] } });
+  });
+
+  it('leaves out only the memory detail and call timings when they alone keep a record from fitting, and logs them', async () => {
+    const infoSpy = jest.spyOn(core, 'info').mockImplementation(() => {});
+    const hex = (i: number) => createHash('sha256').update(String(i)).digest('hex');
+    // Hashes compress poorly, so the timings take about a third of the compressed record.
+    const llmCalls = Array.from({ length: 1500 }, (_, i) => ({
+      stage: 'reviewer', attempt: i + 1, durationMs: 1, costUsd: null, ...ZERO_USAGE,
+      startMs: parseInt(hex(i).slice(0, 7), 16), elapsedMs: parseInt(hex(i).slice(7, 12), 16),
+    }));
+    const memory = { samples: 90, missedSamples: 1, rssByteSeconds: 4e11, sampledMs: 178_000 };
+    const ctx = makeContext({
+      judge: { summary: Array.from({ length: 760 }, (_, i) => hex(-i)).join('') },
+      usage: { llmCalls },
+      runner: { os: 'linux', arch: 'x64', cpus: 4, memoryBytes: 8e9, peakCliProcesses: 6, peakMemoryBytes: 3e9, memory },
+    });
+    const result: ReviewResult = { verdict: 'COMMENT', summary: 'Short.', findings: [], highlights: [], reviewComplete: true, agentNames: [] };
+
+    await postReview(mockOctokit, 'owner', 'repo', 99, 'abc', result, undefined, ctx, 1000);
+    const [record] = extractReviewRecords(mockCreateReview.mock.calls[0][0].body as string).records.map(r => JSON.parse(r) as RoundContext);
+    // No part a later round reads is cut, so `meta.omitted` stays unset and the round stays reusable.
+    expect(record.meta.omitted).toBeUndefined();
+    expect(record.runner).toEqual({ ...ctx.runner, memory: undefined });
+    expect(record.usage.llmCalls).toEqual(llmCalls.map(({ startMs: _s, elapsedMs: _e, ...call }) => call));
+    expect(record.judge.summary).toBe(ctx.judge.summary);
+    expect(warningSpy).not.toHaveBeenCalledWith(expect.stringContaining('The round record takes'));
+    const logged = infoSpy.mock.calls.map(([line]) => line as string).filter(line => /^[A-Za-z0-9+/=]+$/.test(line));
+    expect(JSON.parse(gunzipSync(Buffer.from(logged.join(''), 'base64')).toString())).toMatchObject({ runner: { memory }, usage: { llmCalls } });
+
+    // With room for all of it, the record keeps the detail.
+    await postReview(mockOctokit, 'owner', 'repo', 99, 'abc', result, undefined, { ...ctx, usage: { llmCalls: llmCalls.slice(0, 3) } }, 1000);
+    const [whole] = extractReviewRecords(mockCreateReview.mock.calls[1][0].body as string).records.map(r => JSON.parse(r) as RoundContext);
+    expect([whole.runner?.memory, whole.usage.llmCalls]).toEqual([memory, llmCalls.slice(0, 3)]);
+    infoSpy.mockRestore();
   });
 
   it('posts a record too large even compressed without its bulky diagnostics, then cuts it down to the minimal record, and fails only past that', async () => {
