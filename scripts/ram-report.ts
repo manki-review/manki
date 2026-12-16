@@ -86,9 +86,9 @@ async function inventory(lines: Lines) {
   return { runs, counts };
 }
 
-function provider(model?: string) {
+function provider(model: string) {
   try {
-    return parseModelSpec(model ?? '').provider;
+    return parseModelSpec(model).provider;
   } catch {
     return 'unknown';
   }
@@ -101,11 +101,13 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const group = mem?.cgroup;
   const calls = usage?.llmCalls;
   const steps = calls?.flatMap(c => c.toolSteps ?? []);
+  // A failed call records no model, so it says nothing about the provider mix.
+  const models = calls?.flatMap(c => c.model ?? []);
   const lines = record.diff?.lines;
   const build = meta.mankiCommit || meta.mankiVersion || null;
   const workload = {
     limitBytes: runner?.memoryLimitBytes ?? group?.limitBytes ?? null,
-    providers: calls?.length ? [...new Set(calls.map(c => provider(c.model)))].sort().join('+') : null,
+    providers: models?.length ? [...new Set(models.map(provider))].sort().join('+') : null,
     peakClis: runner?.peakCliProcesses ?? null,
     firstRound: meta.round == null ? null : meta.round === 1,
     diffSize: lines == null ? null : lines < 300 ? 'small' : lines <= 800 ? 'medium' : 'large',

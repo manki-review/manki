@@ -58,7 +58,7 @@ describe('offline RAM report', () => {
       cgroup: { scope: 'nested', startBytes: 100, peakSampledBytes: 200, peakBytes: 300, peakAtStartBytes: 300, events: { oomKill: 1 } },
     };
     const calls = [
-      { model: 'claude-opus', startMs: 5, elapsedMs: 10, failed: true, error: 'private' },
+      { startMs: 5, elapsedMs: 10, failed: true, error: 'private' },
       { model: 'gpt-5', startMs: 15, elapsedMs: 2, fallback: true, toolSteps: [{ tool: 'mcp__manki__ast_grep', file: 'private' }] },
       { model: 'gpt-5', startMs: 0, elapsedMs: 14, durationMs: 99 },
     ];
@@ -83,7 +83,7 @@ describe('offline RAM report', () => {
     });
     expect(summary.roles.cli).toMatchObject({ largest: 2, bytes: { max: 3 * GIB } });
     expect(summary.cgroupScopes.nested).toBe(2);
-    expect(report.cohorts[0].workload.providers).toBe('anthropic+openai');
+    expect(report.cohorts[0].workload.providers).toBe('openai');
     expect(JSON.stringify(report)).not.toContain('private');
   });
 
@@ -114,7 +114,7 @@ describe('offline RAM report', () => {
     const meta = { ...base.meta, mankiCommit: sha };
     const history = [
       line(1, { runner, usage, comparisons: [{ kind: 'field', status: 'answered' }] }),
-      line(2, { runner, usage: { ...usage, wallClockMs: 106 }, meta, comparisons: [{ kind: 'field', status: 'cut' }] }),
+      line(2, { runner, usage: { wallClockMs: 106, llmCalls: [...usage.llmCalls, { failed: true }] }, meta, comparisons: [{ kind: 'field', status: 'cut' }] }),
       line(3, { runner, usage, meta, diff: { lines: 801 } }), line(4, { runner, usage, meta, slicing: { files: [1, 1] } }),
       line(5, { runner: { ...runner, peakCliProcesses: 3 }, usage, meta }),
       line(6, { runner: { ...runner, memoryLimitBytes: GIB }, usage, meta }),
