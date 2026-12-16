@@ -75,8 +75,8 @@ async function rankFacts(client: LLMClient, files: readonly string[], facts: Can
       const order = new Map([...new Set(ids)].map((id, index) => [id, index]));
       facts.sort((a, b) => (order.get(a.id) ?? ids.length) - (order.get(b.id) ?? ids.length));
     }
-  } catch {
-    // A failed selection leaves the deterministic order in place.
+  } catch (error) {
+    core.warning(`Could not rank the facts, so they keep their order: ${error}`);
   }
 }
 
