@@ -323,7 +323,9 @@ function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStor
       // A read without paths returns every entry, which the caller filters the same way.
       const response = await call('read', paths.length <= MAX_READ_PATHS ? { paths } : {});
       if (!response.ok) throw failed('read', response.status);
-      return onPaths((response.data as { entries: MemoryEntry[] }).entries, paths);
+      const entries = (response.data as { entries?: unknown } | undefined)?.entries;
+      if (!Array.isArray(entries)) throw new Error('The token service reply to `/memory/read` has no `entries`. The central memory needs manki-review/token-service#153.');
+      return onPaths(entries as MemoryEntry[], paths);
     },
     writeEntry: (entry) => change('write', { entry }),
     mergeEntry: (id, source, text) => change('merge', { id, source, ...(text !== null && { text }) }),
