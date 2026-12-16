@@ -4,7 +4,7 @@ import * as github from '@actions/github';
 import { findClosedPattern } from './diff';
 import { githubRepoFiles, hasWriteAccess, openRepoFiles, sanitizeMarkdown } from './github';
 import type { MemoryStore } from './memory';
-import { describeScope, namesAnyFile, saveMemory } from './memory-entries';
+import { describeScope, namesAnyFile, pathWords, saveMemory } from './memory-entries';
 import type { MemoryOrigin, MemoryRefusal, SavedMemory } from './memory-entries';
 import type { LLMClient } from './providers';
 
@@ -52,15 +52,14 @@ const NAMES_CLOSED_FILE = 'it names a file that `closed_paths` closes, which mem
 
 /**
  * Whether `words` name a file `closedPaths` closes: by a path anywhere in the repository, or by the path or file name of
- * one of `closedFiles`. A word counts as a path when it holds a `/` or a `.`. A `:` or `#` and what follows, such as a
- * line number, is not part of it.
+ * one of `closedFiles`. A word that holds a `/` or a `.` is checked as a path, and so is each end of it after a `/`, so
+ * a link or a longer path that ends in a closed path names it too.
  */
 function namesClosedFile(words: string, closedPaths: readonly string[], closedFiles: readonly string[]): boolean {
   if (closedPaths.length === 0) return false;
-  const paths = words.split(/[\s`'"()<>[\]{},;!?]+/)
-    .map(word => word.replace(/[:#].*$/, '').replace(/\.+$/, '').replace(/^\/+/, ''))
-    .filter(word => /[/.]/.test(word));
-  return paths.some(path => findClosedPattern(path, closedPaths) !== undefined) || namesAnyFile(words, closedFiles);
+  const paths = pathWords(words).filter(word => /[/.]/.test(word))
+    .flatMap(word => word.split('/').map((_, i, parts) => parts.slice(i).join('/')));
+  return paths.some(path => path && findClosedPattern(path, closedPaths) !== undefined) || namesAnyFile(words, closedFiles);
 }
 
 /** Returns the words of the `/manki remember` command in `body` as written, after the command. */

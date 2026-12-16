@@ -128,7 +128,7 @@ jest.mock('./diff', () => {
     reviewableDiff: jest.fn((rawDiff: string, excludePaths: string[], closedPaths?: string[]) => {
       const fullDiff = parsePRDiff(rawDiff);
       const { diff, excluded } = filterDiff(fullDiff, excludePaths);
-      return { fullDiff, diff, excludedFiles: excluded, rawDiff: jest.requireActual('./diff').rebuildRawDiff(diff), closedPaths };
+      return { fullDiff, diff, excludedFiles: excluded, rawDiff: jest.requireActual('./diff').rebuildRawDiff(diff), closedPaths, closedFiles: [] };
     }),
     filterRawDiff: jest.fn((rawDiff: string) => rawDiff),
     ownChangeSince: jest.fn((sinceLastRound: string) => sinceLastRound),
@@ -8368,7 +8368,7 @@ describe('handleInteraction', () => {
     jest.mocked(diffModule.reviewableDiff).mockImplementationOnce((raw, exclude, closed) => ({
       ...reviewable(raw, exclude, closed),
       closedPaths: [...closed ?? [], '/src/moved.ts'],
-      excludedFiles: [{ path: 'src/moved.ts', matchedPattern: 'secret/**', closed: true }, { path: 'docs/x.md', matchedPattern: 'docs/**' }],
+      closedFiles: ['secret/moved.ts', 'src/moved.ts'],
     }));
     setContext({ eventName: 'issue_comment', payload: { action: 'created', comment: { body: '@manki remember x' }, issue: { number: 7, pull_request: { url: 'https://...' } } } });
 
@@ -8378,8 +8378,7 @@ describe('handleInteraction', () => {
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
     const opened = await open();
     expect('closedPaths' in opened && opened.closedPaths).toEqual(['secret/**', '/src/moved.ts']);
-    // Only the files closed paths close are named, never the ones `exclude_paths` leaves out.
-    expect('closedFiles' in opened && opened.closedFiles).toEqual(['src/moved.ts']);
+    expect('closedFiles' in opened && opened.closedFiles).toEqual(['secret/moved.ts', 'src/moved.ts']);
     expect(diffModule.reviewableDiff).toHaveBeenLastCalledWith('the diff', [], ['secret/**']);
   });
 

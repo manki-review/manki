@@ -2734,8 +2734,8 @@ async function closedWithMoves(
   octokit: Octokit, owner: string, repo: string, prNumber: number, closedPaths: readonly string[],
 ): Promise<{ closedPaths: readonly string[]; closedFiles: string[] }> {
   if (closedPaths.length === 0) return { closedPaths, closedFiles: [] };
-  const reviewable = reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths);
-  return { closedPaths: reviewable.closedPaths, closedFiles: reviewable.excludedFiles.filter(file => file.closed).map(file => file.path) };
+  const { closedPaths: withMoves, closedFiles } = reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths);
+  return { closedPaths: withMoves, closedFiles };
 }
 
 /**

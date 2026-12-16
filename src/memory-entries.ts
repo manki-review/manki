@@ -217,9 +217,22 @@ function oneLine(value: unknown, max: number): string | null {
   return line && line.length <= max ? line : null;
 }
 
-/** Whether `words` name any of `files` by its path or its file name. */
+/**
+ * Returns the words of `text` that can be paths: runs of letters, digits and `_ . - / \\ @ + ~ %`, with `/` for `\\`,
+ * without a leading `/` or `./` and a trailing `.`. A word in the `_` of markdown emphasis also counts without them.
+ */
+export function pathWords(text: string): string[] {
+  return (text.match(/[\p{L}\p{N}_.\-/\\@+~%]+/gu) ?? []).flatMap(run => {
+    const word = run.replace(/\\/g, '/').replace(/^(?:\.?\/)+/, '').replace(/\.+$/, '');
+    const bare = word.replace(/^_+|_+$/g, '');
+    return bare === word ? [word] : [word, bare];
+  }).filter(Boolean);
+}
+
+/** Whether a whole word of `words` is the path or the file name of any of `files`. */
 export function namesAnyFile(words: string, files: readonly string[]): boolean {
-  return files.some(file => words.includes(file) || words.includes(file.split('/').pop()!));
+  const named = new Set(pathWords(words));
+  return files.some(file => named.has(file) || named.has(file.split('/').pop()!));
 }
 
 /**
