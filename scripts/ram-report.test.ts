@@ -1,0 +1,134 @@
+import { formatReviewRecord } from '../src/review-record';
+import { makeRoundContext } from '../src/test-utils';
+import { ramReport } from './ram-report';
+import { historyLines } from './review-history';
+
+const GIB = 1024 ** 3;
+const base = makeRoundContext(1);
+const runner = { memoryLimitBytes: 8 * GIB, peakCliProcesses: 2, peakMemoryBytes: GIB };
+const usage = { wallClockMs: 100, llmCalls: [{ model: 'gpt-5', stage: 'reviewer' }] };
+const line = (sourceId: number, fields: object) => JSON.stringify({ kind: 'round', sourceId, record: { ...base, ...fields } });
+
+describe('offline RAM report', () => {
+  it('reads full review history, counts explicit cuts and keeps missing diagnostics distinct from zero', async () => {
+    const reviews = [base, makeRoundContext(2, { meta: { ...base.meta, omitted: ['runner', 'usage.llmCalls'] } })]
+      .map((record, id) => ({ id: id + 1, body: formatReviewRecord(record, 0), user: { login: 'manki[bot]', type: 'Bot' } }));
+    const history = historyLines('owner/repo', 1, { reviews, comments: [] });
+    const report = await ramReport([
+      ...history.map(r => JSON.stringify(r)),
+      line(3, { runner, usage, meta: { ...base.meta, compacted: ['usesOutsideDiff'] } }),
+      line(4, { runner: { peakCliProcesses: 0 }, usage: { durationMs: 999 } }),
+      '{"kind":"reply"}', '{"kind":"undecoded"}', 'broken', '', '{"kind":"round","record":null}',
+    ]);
+    expect(report).toMatchObject({ rounds: 4, undecodable: 3, inventory: null });
+    expect(report.builds[0]).toMatchObject({
+      rounds: 4, completed: 4, trimmed: 2, missingMemory: 4, missingRunner: 2, missingCalls: 3,
+      metrics: {
+        treeBytes: { n: 1, missing: 3, p50: GIB },
+        peakClis: { n: 2, missing: 2, p50: 0, p95: 2 },
+        wallClockMs: { n: 1, p50: 100 },
+        averageRssBytes: { n: 0, missing: 4, p50: null, p95: null, max: null },
+      },
+    });
+    expect(JSON.stringify(report)).not.toContain('owner/repo');
+  });
+
+  it('uses nearest ranks for rounds and individual timed steps, including the smallest and largest values', async () => {
+    const history = Array.from({ length: 20 }, (_, i) => line(i + 1, {
+      runner: { ...runner, peakMemoryBytes: (20 - i) * GIB },
+      usage: { wallClockMs: i, llmCalls: [{ model: 'gpt-5', toolSteps: [{ tool: 'Read', durationMs: i }, { tool: 'Read' }] }] },
+    }));
+    const report = await ramReport(history);
+    const summary = report.builds[0];
+    expect(summary.metrics.treeBytes).toEqual({ n: 20, missing: 0, p50: 10 * GIB, p95: 19 * GIB, max: 20 * GIB });
+    expect(summary.toolMs).toEqual({ n: 20, missing: 20, p50: 9, p95: 18, max: 19 });
+    expect(summary.metrics.wallClockMs).toEqual({ ...summary.toolMs, missing: 0 });
+    expect(report.outliers).toHaveLength(19);
+    expect(report.outliers[0]).toMatchObject({ line: 1, treeBytes: 20 * GIB, peakClis: 2 });
+  });
+
+  it('uses the integrated RSS and covered time, counts failed and fallback overlaps, and separates cgroup readings', async () => {
+    const memory = {
+      samples: 4, missedSamples: 1, sampledMs: 3000, rssByteSeconds: 6 * GIB,
+      peak: {
+        atMs: 15, treeBytes: 4 * GIB, cliProcesses: 1, roles: { mcp: { bytes: GIB }, cli: { bytes: 3 * GIB } },
+        largest: { role: 'cli', bytes: 2 * GIB },
+      },
+      parser: { files: 3, sourceBytes: 91 },
+      cgroup: { scope: 'nested', startBytes: 100, peakSampledBytes: 200, peakBytes: 300, peakAtStartBytes: 300, events: { oomKill: 1 } },
+    };
+    const calls = [
+      { model: 'claude-opus', startMs: 5, elapsedMs: 10, failed: true, error: 'private' },
+      { model: 'gpt-5', startMs: 15, elapsedMs: 2, fallback: true, toolSteps: [{ tool: 'mcp__manki__ast_grep', file: 'private' }] },
+      { model: 'gpt-5', startMs: 0, elapsedMs: 14, durationMs: 99 },
+    ];
+    const report = await ramReport([
+      line(1, {
+        runner: { ...runner, memory, queuedMs: 300 }, usage: { wallClockMs: 6000, llmCalls: calls },
+        comparisons: [{ kind: 'pattern', status: 'answered' }, { kind: 'pattern', status: 'failed' }, { kind: 'field', status: 'answered', reused: true }],
+        prClaims: { claims: [{ status: 'proven' }, { status: 'unchecked' }] },
+        fixes: { fixes: [{ status: 'unchecked' }] },
+      }),
+      line(2, { runner: { ...runner, memory: { ...memory, sampledMs: 0, rssByteSeconds: 0 } }, usage }),
+    ]);
+    const summary = report.builds[0];
+    expect(summary.metrics).toMatchObject({
+      treeBytes: { max: 4 * GIB }, averageRssBytes: { n: 1, p50: 2 * GIB }, gibSeconds: { n: 1, p50: 6 },
+      sampledMs: { p50: 0, max: 3000 }, missedSamples: { max: 1 }, sampleCoverage: { p50: 0.8 }, wallClockMs: { max: 6000 },
+      cgroupSampledBytes: { max: 200 }, cgroupPeakBytes: { max: 300 }, cgroupOomKills: { max: 1 },
+      callsAtPeak: { n: 1, p50: 2 }, clisAtPeak: { max: 1 }, peakClis: { max: 2 },
+      astSteps: { n: 1, max: 1 }, parserFiles: { max: 3 }, failedCalls: { max: 1 },
+      patternChecks: { max: 1 }, siblingChecks: { max: 0 }, claimChecks: { max: 1 }, fixChecks: { max: 0 },
+      toolFailures: { n: 0 }, truncatedResults: { n: 0 },
+    });
+    expect(summary.roles.cli).toMatchObject({ largest: 2, bytes: { max: 3 * GIB } });
+    expect(summary.cgroupScopes.nested).toBe(2);
+    expect(report.cohorts[0].workload.providers).toBe('anthropic+openai');
+    expect(JSON.stringify(report)).not.toContain('private');
+  });
+
+  it('separates unknown exits, confirmed kills and unmatched runs, excluding early exits from distributions', async () => {
+    const history = [line(1, { runner, usage }), line(2, { usage }), line(3, { usage }),
+      line(4, { meta: { ...base.meta, incomplete: true }, usage }), line(5, { meta: { ...base.meta, outcome: 'INCOMPLETE' }, usage })];
+    const runs = [
+      { sourceId: 1, conclusion: 'success', toolFailures: 0, truncatedResults: 2 },
+      { sourceId: 2, conclusion: 'cancelled' }, { sourceId: 3, conclusion: 'failure' },
+      { sourceId: null, conclusion: 'failure', oomKilled: true }, { sourceId: null, conclusion: 'unknown' },
+      { sourceId: 6, conclusion: 'timed_out' },
+    ].map(r => JSON.stringify(r));
+    const report = await ramReport(history, runs);
+    expect(report.inventory).toEqual({
+      runs: 6, noRecord: 2, cancelled: 1, failed: 2, confirmedMemoryKills: 1, unknownExits: 2,
+      timedOut: 1, unmatchedRounds: 2, unmatchedRuns: 1,
+    });
+    expect(report.builds[0]).toMatchObject({
+      rounds: 5, completed: 1, incomplete: 2,
+      metrics: { wallClockMs: { n: 1 }, toolFailures: { n: 1, p50: 0 }, truncatedResults: { max: 2 } },
+    });
+    await expect(ramReport(history, [runs[0], runs[0]])).rejects.toThrow('Duplicate inventory');
+    await expect(ramReport(history, ['{}'])).rejects.toThrow('Invalid workflow inventory');
+  });
+
+  it('compares only matched workloads with known inputs, preferring the build SHA over the release', async () => {
+    const sha = 'a'.repeat(40);
+    const meta = { ...base.meta, mankiCommit: sha };
+    const history = [
+      line(1, { runner, usage, comparisons: [{ kind: 'field', status: 'answered' }] }),
+      line(2, { runner, usage: { ...usage, wallClockMs: 106 }, meta, comparisons: [{ kind: 'field', status: 'cut' }] }),
+      line(3, { runner, usage, meta, diff: { lines: 801 } }), line(4, { runner, usage, meta, slicing: { files: [1, 1] } }),
+      line(5, { runner: { ...runner, peakCliProcesses: 3 }, usage, meta }),
+      line(6, { runner: { ...runner, memoryLimitBytes: GIB }, usage, meta }),
+      line(7, { runner }), line(8, { runner, meta }),
+    ];
+    const report = await ramReport(history, undefined, base.meta.mankiVersion);
+    expect(report.cohorts).toHaveLength(6);
+    const comparisons = report.cohorts.flatMap(c => c.comparisons);
+    expect(comparisons).toHaveLength(1);
+    expect(comparisons[0].build).toBe(sha);
+    expect(comparisons[0].changes).toEqual(expect.arrayContaining([
+      { metric: 'wallClockMs', stat: 'p95', delta: 6, ratio: 1.06, regression: true },
+      { metric: 'siblingChecks', stat: 'p50', delta: -1, ratio: 0, regression: true },
+    ]));
+    await expect(ramReport(history, undefined, '0.0.1')).rejects.toThrow('Baseline absent');
+  });
+});

@@ -14,6 +14,7 @@
     "smoke": "tsx scripts/smoke.ts",
     "fix-rate-report": "tsx scripts/fix-rate-report.ts",
     "review-history": "tsx scripts/review-history.ts",
+    "ram-report": "tsx scripts/ram-report.ts",
     "review-stats": "tsx scripts/review-stats.ts",
     "missed-blockers": "tsx scripts/missed-blockers.ts",
     "memory-replay": "tsx scripts/memory-replay.ts",
