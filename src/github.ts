@@ -1,5 +1,4 @@
 import { createHash } from 'crypto';
-import { createRequire } from 'module';
 import { posix } from 'path';
 
 import * as core from '@actions/core';
@@ -10,6 +9,8 @@ import { isAllowedAccount } from './auth';
 import { changedKeys, DEFAULT_NOTES, fallbackConfig, loadConfig, readClosedPaths } from './config';
 import { AgentProgressEntry, ApprovalRecord, RecordOnlyReason, SideCheckKind, agreedOutcome, oneCheckOnBase, sameOnBase, confirmsAll, confirmsCodePath, confirmsDefect, openCodePremise, leftOutUnproven, BinaryFile, CHECK_STATUSES, ConfigSource, DashboardData, DisprovedFinding, FOLLOW_UP_TAG, Finding, PRE_EXISTING_TAG, Refutation, RefutationOutcome, FINDING_CATEGORIES, FINDING_EFFORTS, FindingFingerprintEntry, FindingSeverity, ParsedDiff, RelatedRelation, RelatedWork, ReviewMetadata, RoundDependencySource, ReviewResult, RulesMode, RoundRelatedRepo, PostedPlace, RoundContext, RoundScope, ScopeTopic, SplitFile, SplitItem, isScopeSplit, isScopeThread, RoundOutcome, RoundUsage, ReviewConfig, ReviewVerdict, SCOPE_READER_NAME, VerdictReport, RoundDiffExcludedFile, StaticSignal, VALID_PR_TYPES, VerdictTraceEntry, TestGuide, isBlockingSeverity, isSecurityFinding, canLeaveOut, UNPOSTED_REASONS } from './types';
 import { holdsLines } from './code-window';
+import { dynamicFence, fenceText } from './fence';
+import { MANKI_VERSION } from './version';
 import { firstCommentableLine, isLineInDiff, listedFilesDiff, findClosedPattern } from './diff';
 import { issueBox, ISSUE_BOX_LABEL, messageBox, withMessageBoxes } from './issue-box';
 import { codeTokensFromDiff, highlightCode } from './highlight';
@@ -150,13 +151,6 @@ const VERSION_MARKER_PREFIX = '<!-- manki-version:';
 /** Holds the id of the progress comment the run posted, for the post step. */
 const PROGRESS_STATE_KEY = 'manki_progress_comment';
 
-const MANKI_VERSION: string = (() => {
-  try {
-    return (createRequire(__filename)('../package.json') as { version: string }).version || 'unknown';
-  } catch {
-    return 'unknown';
-  }
-})();
 const VERSION_MARKER = `${VERSION_MARKER_PREFIX} ${MANKI_VERSION} -->`;
 const BOT_MARKERS = [BOT_MARKER, VERSION_MARKER];
 const REVIEW_FAILED_LINE = '🔴 **Review failed**';
@@ -3039,17 +3033,6 @@ async function submitReview(
     core.info(`Posted fallback COMMENT review #${review.id} (original verdict: ${verdict})`);
     return { id: review.id, fit: fallback.fit, lineComments: false, refused };
   }
-}
-
-function dynamicFence(content: string): string {
-  const maxRun = (content.match(/`+|~+/g) || []).reduce((max: number, s: string) => Math.max(max, s.length), 0);
-  return '`'.repeat(Math.max(3, maxRun + 1));
-}
-
-/** Wraps `text` in a `dynamicFence`, so nothing inside can close the block, with `info` as its language. */
-function fenceText(text: string, info = ''): string {
-  const fence = dynamicFence(text);
-  return `${fence}${info}\n${text}\n${fence}`;
 }
 
 /** Manki's own description of how a review runs, linked from every review's footer. */
