@@ -10,7 +10,7 @@ const usage = { wallClockMs: 100, llmCalls: [{ model: 'gpt-5', stage: 'reviewer'
 const line = (sourceId: number, fields: object) => JSON.stringify({ kind: 'round', sourceId, record: { ...base, ...fields } });
 
 describe('offline RAM report', () => {
-  it('reads full review history, counts explicit cuts and keeps missing diagnostics distinct from zero', async () => {
+  it('reads full review history, counts explicit cuts and malformed parts, and keeps missing diagnostics distinct from zero', async () => {
     const reviews = [base, makeRoundContext(2, { meta: { ...base.meta, omitted: ['runner', 'usage.llmCalls'] } })]
       .map((record, id) => ({ id: id + 1, body: formatReviewRecord(record, 0), user: { login: 'manki[bot]', type: 'Bot' } }));
     const history = historyLines('owner/repo', 1, { reviews, comments: [] });
@@ -18,16 +18,22 @@ describe('offline RAM report', () => {
       ...history.map(r => JSON.stringify(r)),
       line(3, { runner, usage, meta: { ...base.meta, compacted: ['usesOutsideDiff'] } }),
       line(4, { runner: { peakCliProcesses: 0 }, usage: { durationMs: 999 } }),
+      line(5, {
+        runner: { peakMemoryBytes: 2 * GIB, peakCliProcesses: -1, memory: { samples: 'many', peak: { treeBytes: 'x' } } },
+        usage: { wallClockMs: 50, llmCalls: [{ model: 5 }] }, comparisons: [{ kind: 'field' }],
+      }),
       '{"kind":"reply"}', '{"kind":"undecoded"}', 'broken', '', '{"kind":"round","record":null}',
+      line(6, { meta: { ...base.meta, omitted: 'runner' } }),
     ]);
-    expect(report).toMatchObject({ rounds: 4, undecodable: 3, inventory: null });
+    expect(report).toMatchObject({ rounds: 5, undecodable: 4, partlyMalformed: 1, inventory: null });
     expect(report.builds[0]).toMatchObject({
-      rounds: 4, completed: 4, trimmed: 2, missingMemory: 4, missingRunner: 2, missingCalls: 3,
+      rounds: 5, completed: 5, trimmed: 2, missingMemory: 4, missingRunner: 2, missingCalls: 4,
       metrics: {
-        treeBytes: { n: 1, missing: 3, p50: GIB },
-        peakClis: { n: 2, missing: 2, p50: 0, p95: 2 },
-        wallClockMs: { n: 1, p50: 100 },
-        averageRssBytes: { n: 0, missing: 4, p50: null, p95: null, max: null },
+        treeBytes: { n: 2, missing: 3, p50: GIB, max: 2 * GIB },
+        peakClis: { n: 2, missing: 3, p50: 0, p95: 2 },
+        wallClockMs: { n: 2, p50: 50, max: 100 },
+        samples: { n: 0 }, failedCalls: { n: 1 }, siblingChecks: { n: 4, missing: 1, max: 0 },
+        averageRssBytes: { n: 0, missing: 5, p50: null, p95: null, max: null },
       },
     });
     expect(JSON.stringify(report)).not.toContain('owner/repo');

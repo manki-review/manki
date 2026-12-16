@@ -8,27 +8,34 @@ import { parseModelSpec } from '../src/providers/model-registry';
 
 const GIB = 1024 ** 3;
 const ROLES = ['main', 'cli', 'mcp', 'hook', 'parser', 'git', 'analyzer', 'other'] as const;
-const reading = z.number().nonnegative().nullish();
 const sourceId = z.int().positive();
+
+// Counts the optional parts the current parse replaced with null, which reads as a missing measurement.
+let malformedParts = 0;
+const part = <T extends z.ZodType>(schema: T) => schema.nullish().catch(() => {
+  malformedParts++;
+  return null;
+});
+const reading = part(z.number().nonnegative());
 
 // Read just the fields used here. History can span releases and record capacity cuts.
 const memory = z.object({
   samples: reading, missedSamples: reading, rssByteSeconds: reading, sampledMs: reading,
-  peak: z.object({
+  peak: part(z.object({
     atMs: reading, treeBytes: reading, cliProcesses: reading, heapBytes: reading, externalBytes: reading,
-    roles: z.partialRecord(z.enum(ROLES), z.object({ bytes: reading })).optional(),
-    largest: z.object({ bytes: reading, role: z.enum(ROLES) }).optional(),
-  }).optional(),
-  parser: z.object({ files: reading, sourceBytes: reading }).optional(),
-  cgroup: z.object({
+    roles: part(z.partialRecord(z.enum(ROLES), z.object({ bytes: reading }))),
+    largest: part(z.object({ bytes: reading, role: z.enum(ROLES) })),
+  })),
+  parser: part(z.object({ files: reading, sourceBytes: reading })),
+  cgroup: part(z.object({
     scope: z.enum(['root', 'nested', 'none']), limitBytes: reading, startBytes: reading,
     peakSampledBytes: reading, peakBytes: reading, peakAtStartBytes: reading,
-    events: z.object({ oomKill: reading }).optional(),
-  }).optional(),
+    events: part(z.object({ oomKill: reading })),
+  })),
 });
 const call = z.object({
   model: z.string().optional(), startMs: reading, elapsedMs: reading, failed: z.boolean().optional(),
-  toolSteps: z.array(z.object({ tool: z.string(), durationMs: reading })).optional(),
+  toolSteps: part(z.array(z.object({ tool: z.string(), durationMs: reading }))),
 });
 const check = z.object({ status: z.string(), reused: z.boolean().optional() });
 const round = z.object({
@@ -38,17 +45,17 @@ const round = z.object({
     round: reading, incomplete: z.boolean().optional(), outcome: z.string().optional(),
     omitted: z.array(z.string()).optional(), compacted: z.array(z.string()).optional(),
   }),
-  runner: z.object({
-    memoryBytes: reading, memoryLimitBytes: reading, peakMemoryBytes: reading, peakCliProcesses: reading, memory: memory.optional(),
-  }).optional(),
-  usage: z.object({ wallClockMs: reading, llmCalls: z.array(call).optional() }).optional(),
-  diff: z.object({ lines: reading }).optional(),
-  slicing: z.object({ files: z.array(z.number()) }).optional(),
-  comparisons: z.array(check.extend({ kind: z.string() })).optional(),
-  prClaims: z.object({ claims: z.array(check).optional() }).optional(),
-  fixes: z.object({ fixes: z.array(check).optional() }).optional(),
-  sweeps: z.array(check).optional(),
-  secondReads: z.object({ reads: z.array(check), reused: z.boolean().optional() }).optional(),
+  runner: part(z.object({
+    memoryBytes: reading, memoryLimitBytes: reading, peakMemoryBytes: reading, peakCliProcesses: reading, memory: part(memory),
+  })),
+  usage: part(z.object({ wallClockMs: reading, llmCalls: part(z.array(call)) })),
+  diff: part(z.object({ lines: reading })),
+  slicing: part(z.object({ files: z.array(z.number()) })),
+  comparisons: part(z.array(check.extend({ kind: z.string() }))),
+  prClaims: part(z.object({ claims: part(z.array(check)) })),
+  fixes: part(z.object({ fixes: part(z.array(check)) })),
+  sweeps: part(z.array(check)),
+  secondReads: part(z.object({ reads: z.array(check), reused: z.boolean().optional() })),
 });
 
 const workflow = z.strictObject({
@@ -111,15 +118,17 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     peakClis: runner?.peakCliProcesses ?? null,
     firstRound: meta.round == null ? null : meta.round === 1,
     diffSize: lines == null ? null : lines < 300 ? 'small' : lines <= 800 ? 'medium' : 'large',
-    sliced: meta.omitted?.includes('slicing') ? null : !!record.slicing,
+    sliced: meta.omitted?.includes('slicing') || record.slicing === null ? null : !!record.slicing,
   };
   const incomplete = !!meta.incomplete || meta.outcome === 'INCOMPLETE';
   const completed = !incomplete && (!run || (run.conclusion === 'success' && !run.oomKilled));
   const trimmed = !!(meta.omitted?.length || meta.compacted?.length);
   const at = peak?.atMs;
   const timed = calls?.filter(c => c.startMs != null && c.elapsedMs != null);
-  // The writer leaves out an empty or unrun check list, so only a list the record names as cut is missing.
-  const listed = <T>(field: string, list?: T[]) => (meta.omitted?.includes(field) || meta.compacted?.includes(field) ? undefined : list ?? []);
+  // The writer leaves out an empty or unrun check list, so only a malformed list or one the record names as cut is missing.
+  const listed = <T>(field: string, list?: T[] | null) => (
+    list === null || meta.omitted?.includes(field) || meta.compacted?.includes(field) ? undefined : list ?? []
+  );
   const answered = listed('comparisons', comparisons)?.filter(c => c.status === 'answered' && !c.reused);
   const covered = mem?.sampledMs && mem.rssByteSeconds != null ? mem.rssByteSeconds : undefined;
   const metrics = {
@@ -139,16 +148,16 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     cgroupOomKills: group?.events?.oomKill,
     heapBytes: peak?.heapBytes, externalBytes: peak?.externalBytes, largestBytes: peak?.largest?.bytes,
     parserFiles: mem?.parser?.files, parserSourceBytes: mem?.parser?.sourceBytes,
-    astSteps: calls?.some(c => c.toolSteps) ? steps?.filter(s => s.tool === 'mcp__manki__ast_grep' || s.tool === 'ast_grep').length : undefined,
+    astSteps: calls?.some(c => c.toolSteps) && !calls.some(c => c.toolSteps === null) ? steps?.filter(s => s.tool === 'mcp__manki__ast_grep' || s.tool === 'ast_grep').length : undefined,
     failedCalls: calls?.filter(c => c.failed).length,
     toolFailures: run?.toolFailures, truncatedResults: run?.truncatedResults,
     siblingChecks: answered?.filter(c => c.kind === 'field' || c.kind === 'implementations').length,
     relatedChecks: answered?.filter(c => ['reference', 'consumer', 'dependency'].includes(c.kind)).length,
     patternChecks: answered?.filter(c => c.kind === 'pattern').length,
-    claimChecks: listed('prClaims', record.prClaims?.claims)?.filter(c => !c.reused && ['proven', 'disproven'].includes(c.status)).length,
-    fixChecks: listed('fixes', record.fixes?.fixes)?.filter(c => !c.reused && ['root_cause', 'workaround'].includes(c.status)).length,
+    claimChecks: listed('prClaims', record.prClaims && record.prClaims.claims)?.filter(c => !c.reused && ['proven', 'disproven'].includes(c.status)).length,
+    fixChecks: listed('fixes', record.fixes && record.fixes.fixes)?.filter(c => !c.reused && ['root_cause', 'workaround'].includes(c.status)).length,
     sweeps: listed('sweeps', record.sweeps)?.filter(c => c.status === 'answered').length,
-    secondReads: record.secondReads?.reused ? undefined : listed('secondReads', record.secondReads?.reads)?.filter(c => c.status === 'answered').length,
+    secondReads: record.secondReads?.reused ? undefined : listed('secondReads', record.secondReads && record.secondReads.reads)?.filter(c => c.status === 'answered').length,
   };
   return {
     build, workload, completed, incomplete, trimmed, metrics,
@@ -243,17 +252,20 @@ export async function ramReport(history: Lines, workflows?: Lines, baseline?: st
   const seen = new Set<number>();
   const outliers = [];
   let undecodable = 0;
+  let partlyMalformed = 0;
   let unmatchedRounds = 0;
   let line = 0;
   for await (const text of history) {
     line++;
     if (!text.trim()) continue;
+    malformedParts = 0;
     const parsed = historyLine.safeParse(json(text));
     if (!parsed.success || parsed.data.kind === 'undecoded') {
       undecodable++;
       continue;
     }
     if (parsed.data.kind === 'reply') continue;
+    if (malformedParts) partlyMalformed++;
     const { sourceId, record } = parsed.data;
     seen.add(sourceId);
     const run = index?.runs.get(sourceId);
@@ -285,7 +297,7 @@ export async function ramReport(history: Lines, workflows?: Lines, baseline?: st
   });
   const unmatchedRuns = index && [...index.runs.keys()].filter(id => !seen.has(id)).length;
   return {
-    rounds: rows.length, undecodable,
+    rounds: rows.length, undecodable, partlyMalformed,
     inventory: index ? { ...index.counts, unmatchedRounds, unmatchedRuns } : null,
     baseline: baseline ?? null, builds, cohorts, outliers,
   };

@@ -42,7 +42,11 @@ per review attempt, including retries. Use the GitHub review ID from the history
 ## Read the numbers
 
 `rounds` counts decoded rounds. Replies are ignored. `undecodable` counts history's
-`undecoded` markers and malformed nonblank lines. Each build summary counts missing runner,
+`undecoded` markers and nonblank lines whose required data is malformed: the line kind,
+`sourceId`, the record itself or the outcome and cut lists in its `meta`. A malformed
+optional part, such as a reading, the call list or the memory block, counts as missing and
+leaves the rest of the round in use. `partlyMalformed` counts the decoded rounds with such
+a part, so a change in the record shape stays visible. Each build summary counts missing runner,
 memory and call data across its rounds. `trimmed` counts records with entries in
 `meta.omitted` or `meta.compacted`. Detailed memory and attempt timings can be cut silently,
 so their absence alone cannot distinguish an older release from a cut.
@@ -74,7 +78,7 @@ without durations as missing. Calls without step telemetry supply no steps.
 - `astSteps` counts reported structural searches. Parser files and source bytes cover
   main-process parsing only. Completed checks count fresh answers by type, including
   conclusive claim and fix checks. A check list the record leaves out counts as zero.
-  Only a list named in `meta.omitted` or `meta.compacted` stays missing. Check counts,
+  Only a malformed list or one named in `meta.omitted` or `meta.compacted` stays missing. Check counts,
   failed model calls and tool outcomes help detect savings from lost work.
 - `outliers` identifies input line numbers where observed RSS exceeds the
   [#2161](https://github.com/manki-review/manki/issues/2161) reference of
