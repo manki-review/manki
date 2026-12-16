@@ -156,6 +156,7 @@ export async function maintainMemory(pr: Merge, ctx: Maintenance): Promise<void>
 }
 
 const MAX_PAIRS = 5;
+const PAIR_TIMEOUT_MS = 20_000;
 /** Compare disjoint pairs only where a merge is legal. Rotate the starting entry so related pairs cannot monopolize the cap. */
 function duplicatePairs(entries: MemoryEntry[], monday: number): [MemoryEntry, MemoryEntry][] {
   if (entries.length < 2) return [];
@@ -187,7 +188,7 @@ Return "contradicts" only if the newer one directly disproves the older one. If 
 
 async function comparePair(store: MemoryStore, client: LLMClient, older: MemoryEntry, newer: MemoryEntry): Promise<void> {
   const message = sanitizeForPromptEmbed(JSON.stringify({ kind: older.kind, older: older.text, newer: newer.text }));
-  const response = await client.sendMessage(COMPARE, message, { effort: 'low', timeoutMs: 20_000 });
+  const response = await client.sendMessage(COMPARE, message, { effort: 'low', timeoutMs: PAIR_TIMEOUT_MS });
   if (response.cut || response.truncated) return;
   let answer: unknown;
   try {
