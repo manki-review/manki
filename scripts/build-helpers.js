@@ -37,11 +37,7 @@ async function buildHelpers(dist) {
   }
 }
 
-if (require.main === module) {
-  buildHelpers(path.join(repoRoot, 'dist')).catch((error) => {
-    console.error(error);
-    process.exit(1);
-  });
-}
-
-module.exports = { HELPERS };
+buildHelpers(path.join(repoRoot, 'dist')).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
