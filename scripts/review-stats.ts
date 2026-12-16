@@ -27,7 +27,7 @@ import { isSecondReadName, isSweepName, outcomeOf, PRE_EXISTING_TAG, SEVERITY_OR
 import type { ApprovalRecord, Finding, FindingFingerprintEntry, ParsedDiff, Refutation, ReplyRecord, RoundContext, RoundSweep, TokenServiceCall } from '../src/types';
 import { aggregate, renderTable } from './fix-rate-report';
 import { githubToken, historyLines } from './review-history';
-import { weeklyStats } from './weekly-stats';
+import { memoryUsage, weeklyStats } from './weekly-stats';
 
 const DEFAULT_LAST = 40;
 const MANY_ROUNDS = 5;
@@ -1034,7 +1034,7 @@ async function main(args: string[]): Promise<number> {
   }
   const report = renderStats(computeStats(prs, weekly?.lines ?? fixRateLines), target);
   // The OIDC helper writes runner commands to stdout. Only the report belongs in the issue comment.
-  if (weeklyOutput && weekly) writeFileSync(weeklyOutput, `${report}\n${weekly.memory}\n`);
+  if (weeklyOutput && weekly) writeFileSync(weeklyOutput, `${report}\n${weekly.memory}\n${memoryUsage(prs, weekly.lines)}\n`);
   else process.stdout.write(report);
   return 0;
 }

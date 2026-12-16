@@ -2,11 +2,13 @@ import type { LLMCall } from '../src/providers';
 import { parsePRDiff } from '../src/diff';
 import { SEEN_MARKERS, UNSETTLED_ANSWER_MARKER } from '../src/recap';
 import { formatApprovalRecord, formatReplyRecord, formatReviewRecord } from '../src/review-record';
+import { buildRoundUsage } from '../src/round-context';
 import { makeFindingFingerprintEntry, makeRoundContext } from '../src/test-utils';
 import { PRE_EXISTING_TAG } from '../src/types';
 import type { ApprovalRecord, FindingFingerprintEntry, ReplyRecord, RoundContext } from '../src/types';
 import { computeStats, fetchSinceRoundOne, prRecords, renderStats, roundNumbering } from './review-stats';
 import type { PrRecords, RoundOneDiffs } from './review-stats';
+import { memoryUsage } from './weekly-stats';
 
 const bot = { login: 'manki-review[bot]', type: 'Bot' };
 const person = { login: 'alice', type: 'User' };
@@ -26,6 +28,43 @@ const addsTo = (...added: Array<[number, string]>) => parsePRDiff(added.length =
 const untouchedSinceRoundOne: RoundOneDiffs = { prior: addsTo([10, 'const a = 1;']), current: addsTo([10, 'const a = 1;']), interRound: addsTo() };
 
 describe('review stats', () => {
+  it('counts actual memory effects and uses each round’s best call records once in the weekly report', () => {
+    const ranking = { ...call('rank', 0), stage: 'memory_facts', costUsd: 0.0012 };
+    const usage = buildRoundUsage([
+      { ...call('other', 0), stage: 'dedup', costUsd: 99 }, ranking,
+      { ...ranking, costUsd: null }, { ...ranking, failed: true, costUsd: null },
+    ]);
+    const shadow = {
+      considered: [1, 2], finder: [1], judge: [2], voided: [3], citedByFinder: [1], citedByJudge: [2], calls: 1, sent: [],
+    };
+    const first = makeRoundContext(1, { usage });
+    const compact = makeRoundContext(2, { usage: { perStage: usage.perStage } });
+    const old = makeRoundContext(3);
+    const partial = makeRoundContext(4);
+    // Stored records span versions whose optional fields differ from this checkout's RoundContext.
+    Object.assign(first.memory, { facts: shadow, matched: [4] });
+    Object.assign(compact.memory, { facts: { ...shadow, sent: [1, 2] }, suppressionsApplied: 1, suppressed: [{ suppressionId: 'a' }] });
+    Object.assign(old.memory, { suppressed: [{ suppressionId: 'b' }] });
+    Object.assign(partial.memory, { facts: { calls: 1 } });
+    const incomplete = makeRoundContext(5, { memory: compact.memory, usage, meta: { ...compact.meta, incomplete: true } });
+    const reviews = [first, compact, old, partial, incomplete].map((r, i) => review(100 + i, r));
+    const pr = prRecords('o/r', 1, { reviews, threadComments: [] });
+    const merge = JSON.stringify({ pr: 1, memory: { usage: { calls: 2, failedCalls: 0, unpricedCalls: 1, estimatedCostUsd: 0.02 } } });
+    const report = memoryUsage([{ ...pr, undecodedRounds: 2 }], [merge]);
+    expect(report).toContain('| 2 | 2 | 2/4 | 2 |');
+    expect(report).toContain('| Completed rounds | 3/4 | 7 | 2 | 2 | 1 | 0.0024 |');
+    expect(report).toContain('| Total recorded | - | 9 | 2 | 3 | 1 | 0.0224 |');
+
+    const onlyShadow = memoryUsage([{ ...pr, rounds: [pr.rounds[0]] }], []);
+    expect(onlyShadow).toContain('| 0 | 0 | 1/1 | 0 |');
+    expect(onlyShadow).toContain('| Merges | 0/1 | - | - | - | - | - |');
+    const noCalls = makeRoundContext(1, { usage: buildRoundUsage([call('other', 1)]) });
+    expect(memoryUsage([{ ...pr, rounds: [noCalls] }], [])).toContain('| Completed rounds | 1/1 | 0 | 0 | 0 | 0 | 0.0000 |');
+    const noPrice = memoryUsage([{ ...pr, rounds: [pr.rounds[3]] }], []);
+    expect(noPrice).toContain('| 0 | - | 0/1 | 0 |');
+    expect(noPrice).toContain('| Completed rounds | 1/1 | 1 | 0 | 0 | 1 | - |');
+  });
+
   it('adds up rounds, findings, blocker outcomes, finders, refutations, cost and inter-round diffs over merged PRs', () => {
     const disprovedBlocker = { outcome: 'disproved' as const, reason: 'r', files: [], codeDigest: 'd' };
     const confirmedBlocker = { outcome: 'confirmed' as const, reason: 'r', files: [], codeDigest: 'd' };

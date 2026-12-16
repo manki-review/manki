@@ -3,7 +3,8 @@ import { join } from 'path';
 
 import * as auth from '../src/auth';
 import { aggregate } from './fix-rate-report';
-import { weeklyStats } from './weekly-stats';
+import { prRecords } from './review-stats';
+import { memoryUsage, weeklyStats } from './weekly-stats';
 
 const target = 'manki-review/token-service';
 const line = readFileSync(join(__dirname, 'fixtures', 'fix-rate.jsonl'), 'utf8').split('\n').find(s => s.includes('"pr":43'))!;
@@ -18,13 +19,15 @@ describe('weekly review statistics', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('counts each selected PR once, preferring store rows to the latest history, and reports activity by kind', async () => {
-    const prior = { ...row, pr: 42 };
+    const usage = { calls: 3, failedCalls: 1, unpricedCalls: 1, estimatedCostUsd: 0.0035 };
+    const prior = { ...row, pr: 42, memory: { usage } };
     const history = [
-      JSON.stringify({ ...prior, counts: [] }), JSON.stringify(prior), JSON.stringify({ ...row, counts: [] }),
+      JSON.stringify({ ...prior, counts: [] }), JSON.stringify(prior), JSON.stringify({ ...row, counts: [], memory: { usage } }),
       JSON.stringify({ ...row, pr: 44, format: undefined }), JSON.stringify({ ...row, pr: 45 }), '',
     ];
+    const replacement = { ...row, memory: { usage: { ...usage, calls: 4, estimatedCostUsd: 0.002 } } };
     const service = jest.spyOn(auth, 'callTokenService').mockResolvedValue({
-      ok: true, status: 200, data: { rows: [row, { ...row, pr: 46 }], stats },
+      ok: true, status: 200, data: { rows: [replacement, { ...row, pr: 46 }], stats },
     });
     const prs = [42, 43, 44, 46];
     const { lines, memory } = await weeklyStats(target, prs, history);
@@ -35,6 +38,11 @@ describe('weekly review statistics', () => {
     expect(tables.get('checkStatus')?.get('confirmed')).toMatchObject({ posted: 9, fixed: 3 });
     expect(memory).toContain('2 from the store and 1 from history');
     expect(memory).toContain('2026-12-01');
+    expect(memory).toContain('store hits');
+    const records = prs.map(pr => prRecords(target, pr, { reviews: [], threadComments: [] }));
+    const usageReport = memoryUsage(records, lines);
+    expect(usageReport).toContain('| Merges | 2/4 | 7 | 2 | 2 | 0 | 0.0055 |');
+    expect(usageReport).toContain('| Completed rounds | 0/0 | - | - | - | - | - |');
     expect(memory).toContain('| decision | 2 | 1 | 2 | 1 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |');
     expect(memory).toContain('| fact | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 0 |');
 
