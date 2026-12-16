@@ -39,7 +39,7 @@ const round = z.object({
     omitted: z.array(z.string()).optional(), compacted: z.array(z.string()).optional(),
   }),
   runner: z.object({
-    memoryLimitBytes: reading, peakMemoryBytes: reading, peakCliProcesses: reading, memory: memory.optional(),
+    memoryBytes: reading, memoryLimitBytes: reading, peakMemoryBytes: reading, peakCliProcesses: reading, memory: memory.optional(),
   }).optional(),
   usage: z.object({ wallClockMs: reading, llmCalls: z.array(call).optional() }).optional(),
   diff: z.object({ lines: reading }).optional(),
@@ -106,7 +106,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const lines = record.diff?.lines;
   const build = meta.mankiCommit || meta.mankiVersion || null;
   const workload = {
-    limitBytes: runner?.memoryLimitBytes ?? group?.limitBytes ?? null,
+    limitBytes: runner?.memoryLimitBytes ?? group?.limitBytes ?? runner?.memoryBytes ?? null,
     providers: models?.length ? [...new Set(models.map(provider))].sort().join('+') : null,
     peakClis: runner?.peakCliProcesses ?? null,
     firstRound: meta.round == null ? null : meta.round === 1,

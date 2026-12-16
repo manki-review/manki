@@ -119,12 +119,13 @@ describe('offline RAM report', () => {
       line(5, { runner: { ...runner, peakCliProcesses: 3 }, usage, meta }),
       line(6, { runner: { ...runner, memoryLimitBytes: GIB }, usage, meta }),
       line(7, { runner }), line(8, { runner, meta }),
+      ...[{}, { meta }].map((fields, i) => line(9 + i, { runner: { peakCliProcesses: 2, memoryBytes: 16 * GIB }, usage, ...fields })),
     ];
     const report = await ramReport(history, undefined, base.meta.mankiVersion);
-    expect(report.cohorts).toHaveLength(6);
+    expect(report.cohorts).toHaveLength(7);
     const comparisons = report.cohorts.flatMap(c => c.comparisons);
-    expect(comparisons).toHaveLength(1);
-    expect(comparisons[0].build).toBe(sha);
+    expect(comparisons.map(c => c.build)).toEqual([sha, sha]);
+    expect(report.cohorts.at(-1)!.workload.limitBytes).toBe(16 * GIB);
     expect(comparisons[0].changes).toEqual(expect.arrayContaining([
       { metric: 'wallClockMs', stat: 'p95', delta: 6, ratio: 1.06, regression: true },
       { metric: 'siblingChecks', stat: 'p50', delta: -1, ratio: 0, regression: true },

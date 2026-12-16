@@ -86,8 +86,9 @@ without durations as missing. Calls without step telemetry supply no steps.
 first or later round, slicing and diff size (under 300, 300–800, over 800 lines).
 
 Pass an exact build or release as `--baseline` to compare matching cohorts with known
-dimensions. Check sample sizes in `versions`. Changes give candidate minus baseline
-and candidate divided by baseline (null for a zero baseline). Missing pairs are omitted.
+dimensions. The memory limit is the machine's memory when the runner sets no limit.
+Check sample sizes in `versions`. Changes give candidate minus baseline and candidate
+divided by baseline (null for a zero baseline). Missing pairs are omitted.
 Flags mark increases above 5% in time, any increases in memory or failures and truncations,
 or drops in sample coverage or completed checks. They prompt investigation. Even within
 a cohort, inputs, models, cache state and runner conditions can differ. Repeat thin or
