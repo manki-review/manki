@@ -2727,10 +2727,15 @@ async function handleInteraction(): Promise<void> {
 
 /**
  * Returns `closedPaths` with the open path of each file pull request `prNumber` renames into or out of a closed path,
- * which holds the closed file's text at the base or the head. Throws when the PR's diff cannot be read.
+ * which holds the closed file's text at the base or the head, and the PR's files these paths close. Throws when the PR's
+ * diff cannot be read.
  */
-async function closedWithMoves(octokit: Octokit, owner: string, repo: string, prNumber: number, closedPaths: readonly string[]): Promise<readonly string[]> {
-  return closedPaths.length > 0 ? reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths).closedPaths : closedPaths;
+async function closedWithMoves(
+  octokit: Octokit, owner: string, repo: string, prNumber: number, closedPaths: readonly string[],
+): Promise<{ closedPaths: readonly string[]; closedFiles: string[] }> {
+  if (closedPaths.length === 0) return { closedPaths, closedFiles: [] };
+  const reviewable = reviewableDiff(await fetchPRDiff(octokit, owner, repo, prNumber), [], closedPaths);
+  return { closedPaths: reviewable.closedPaths, closedFiles: reviewable.excludedFiles.filter(file => file.closed).map(file => file.path) };
 }
 
 /**
@@ -2742,8 +2747,8 @@ function memoryAccess(octokit: Octokit, config: ReviewConfig, owner: string, rep
     open: async () => {
       const { store, skip } = await openMemoryStore(octokit, config.memory, owner, repo, number);
       if (!store) return { skip: skip ? skip.message.replace(/\.$/, '') : 'review memory is off for this repository (`memory.enabled`)' };
-      const closedPaths = isPr ? await closedWithMoves(octokit, owner, repo, number, config.closed_paths ?? []) : config.closed_paths ?? [];
-      return { store, client: () => buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()), closedPaths };
+      const closed = isPr ? await closedWithMoves(octokit, owner, repo, number, config.closed_paths ?? []) : { closedPaths: config.closed_paths ?? [], closedFiles: [] };
+      return { store, client: () => buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()), ...closed };
     },
   };
 }
@@ -2910,7 +2915,7 @@ async function handleReviewCommentInteraction(): Promise<void> {
       if (!commit || !baseRef) return undefined;
       let closedPaths: readonly string[];
       try {
-        closedPaths = await closedWithMoves(octokit, owner, repo, prNumber, config.closed_paths ?? []);
+        ({ closedPaths } = await closedWithMoves(octokit, owner, repo, prNumber, config.closed_paths ?? []));
       } catch (error) {
         core.warning(`Could not read the PR's diff to find the files it moves into or out of a closed path, so the reply runs without tools: ${failureReason(error)}`);
         return undefined;

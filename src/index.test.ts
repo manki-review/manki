@@ -8365,7 +8365,11 @@ describe('handleInteraction', () => {
     // The review's rule adds the open path of the moved file.
     jest.mocked(ghUtils.fetchPRDiff).mockResolvedValueOnce('the diff');
     const reviewable = jest.mocked(diffModule.reviewableDiff).getMockImplementation()!;
-    jest.mocked(diffModule.reviewableDiff).mockImplementationOnce((raw, exclude, closed) => ({ ...reviewable(raw, exclude, closed), closedPaths: [...closed ?? [], '/src/moved.ts'] }));
+    jest.mocked(diffModule.reviewableDiff).mockImplementationOnce((raw, exclude, closed) => ({
+      ...reviewable(raw, exclude, closed),
+      closedPaths: [...closed ?? [], '/src/moved.ts'],
+      excludedFiles: [{ path: 'src/moved.ts', matchedPattern: 'secret/**', closed: true }, { path: 'docs/x.md', matchedPattern: 'docs/**' }],
+    }));
     setContext({ eventName: 'issue_comment', payload: { action: 'created', comment: { body: '@manki remember x' }, issue: { number: 7, pull_request: { url: 'https://...' } } } });
 
     await handleInteraction();
@@ -8374,6 +8378,8 @@ describe('handleInteraction', () => {
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
     const opened = await open();
     expect('closedPaths' in opened && opened.closedPaths).toEqual(['secret/**', '/src/moved.ts']);
+    // Only the files closed paths close are named, never the ones `exclude_paths` leaves out.
+    expect('closedFiles' in opened && opened.closedFiles).toEqual(['src/moved.ts']);
     expect(diffModule.reviewableDiff).toHaveBeenLastCalledWith('the diff', [], ['secret/**']);
   });
 
@@ -8697,7 +8703,7 @@ describe('handleIssueInteraction', () => {
     const { open } = jest.mocked(interaction.handlePRComment).mock.calls[0][9]!;
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
     // An issue has no diff, so only `closed_paths` closes files.
-    expect(await open()).toEqual({ store: MEMORY_STORE, client: expect.any(Function), closedPaths: [] });
+    expect(await open()).toEqual({ store: MEMORY_STORE, client: expect.any(Function), closedPaths: [], closedFiles: [] });
     expect(memoryModule.openMemoryStore).toHaveBeenLastCalledWith(expect.anything(), { enabled: true, repo: '' }, 'test-owner', 'test-repo', 15);
     jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ skip: { reason: 'refused', message: 'the token service refused memory.' } });
     expect(await open()).toEqual({ skip: 'the token service refused memory' });

@@ -11,11 +11,12 @@ import type { LLMClient } from './providers';
 type Octokit = ReturnType<typeof github.getOctokit>;
 
 /**
- * What a memory command needs, opened only when one runs: the store, a builder of the `dedup` model's client and the
- * paths closed as a review closes them, whose files a fact never cites. Or why the repo uses no memory.
+ * What a memory command needs, opened only when one runs: the store, a builder of the `dedup` model's client, the paths
+ * closed as a review closes them, whose files a fact never cites, and the PR's files they close. Or why the repo uses no
+ * memory.
  */
 export interface MemoryAccess {
-  open: () => Promise<{ store: MemoryStore; client: () => LLMClient; closedPaths: readonly string[] } | { skip: string }>;
+  open: () => Promise<{ store: MemoryStore; client: () => LLMClient; closedPaths: readonly string[]; closedFiles: readonly string[] } | { skip: string }>;
 }
 
 /** Where a fact was posted: its origin, and the commit at which the lines it cites are read. */
@@ -50,17 +51,16 @@ const ISSUE_SCOPE = 'it could not be tied to code. On an issue a fact can name a
 const NAMES_CLOSED_FILE = 'it names a file that `closed_paths` closes, which memory never cites';
 
 /**
- * Whether `words` name a file `closedPaths` closes: by a path anywhere in the repository, or by the file name of a
- * closed file in `prFiles`. A word counts as a path when it holds a `/` or a `.`. A `:` or `#` and what follows, such as
- * a line number, is not part of it.
+ * Whether `words` name a file `closedPaths` closes: by a path anywhere in the repository, or by the path or file name of
+ * one of `closedFiles`. A word counts as a path when it holds a `/` or a `.`. A `:` or `#` and what follows, such as a
+ * line number, is not part of it.
  */
-function namesClosedFile(words: string, prFiles: readonly string[], closedPaths: readonly string[]): boolean {
+function namesClosedFile(words: string, closedPaths: readonly string[], closedFiles: readonly string[]): boolean {
   if (closedPaths.length === 0) return false;
   const paths = words.split(/[\s`'"()<>[\]{},;!?]+/)
     .map(word => word.replace(/[:#].*$/, '').replace(/\.+$/, '').replace(/^\/+/, ''))
     .filter(word => /[/.]/.test(word));
-  return paths.some(path => findClosedPattern(path, closedPaths) !== undefined)
-    || namesAnyFile(words, prFiles.filter(file => findClosedPattern(file, closedPaths)));
+  return paths.some(path => findClosedPattern(path, closedPaths) !== undefined) || namesAnyFile(words, closedFiles);
 }
 
 /** Returns the words of the `/manki remember` command in `body` as written, after the command. */
@@ -82,12 +82,11 @@ export async function remember(
   try {
     const opened = memory ? await memory.open() : { skip: MEMORY_OFF };
     if ('skip' in opened) return `Nothing was saved, since ${opened.skip}.`;
-    const { origin: posted, ref } = await at();
     // The check never sees a closed file's name, so words that name one are refused here. A thread on a closed file
     // reads as citing no code, which refuses the fact before the check.
-    const prFiles = posted.from === 'comment' ? posted.prFiles : [];
-    if (namesClosedFile(words, prFiles, opened.closedPaths)) return `Nothing was saved, since ${NAMES_CLOSED_FILE}.`;
-    const origin = posted.from === 'comment' ? { ...posted, prFiles: prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) } : posted;
+    if (namesClosedFile(words, opened.closedPaths, opened.closedFiles)) return `Nothing was saved, since ${NAMES_CLOSED_FILE}.`;
+    const { origin: posted, ref } = await at();
+    const origin = posted.from === 'comment' ? { ...posted, prFiles: posted.prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) } : posted;
     const files = openRepoFiles(githubRepoFiles(octokit, owner, repo, ref), opened.closedPaths);
     const saved = await saveMemory(
       { kind: 'fact', words, origin, source: { url, by } },

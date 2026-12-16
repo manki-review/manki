@@ -17,10 +17,10 @@ const ENTRY = {
 const AT = { origin: { from: 'lines' as const, file: 'src/parse.ts', start_line: 3, end_line: 4 }, ref: 'head-sha' };
 const INPUT = { words: 'The caller checks the input of `parse`.', by: 'alice', url: 'https://github.com/o/r/pull/1#discussion_r9' };
 
-/** Memory that opens `store`, with `src/secret.ts` closed. */
+/** Memory that opens `store`, with `src/secret.ts` closed and changed by the PR. */
 function access(store: Partial<MemoryStore> = {}): MemoryAccess & { client: jest.Mock } {
   const client = jest.fn(() => CLIENT);
-  return { open: async () => ({ store: store as MemoryStore, client, closedPaths: ['src/secret.ts'] }), client };
+  return { open: async () => ({ store: store as MemoryStore, client, closedPaths: ['src/secret.ts'], closedFiles: ['src/secret.ts'] }), client };
 }
 
 describe('memory commands', () => {
@@ -63,7 +63,7 @@ describe('memory commands', () => {
     jest.mocked(saveMemory).mockImplementation(jest.requireActual<typeof import('./memory-entries')>('./memory-entries').saveMemory);
     const sendMessage = jest.fn(async () => ({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'glob', pattern: 'src/secret*' }) }));
     const store = { readEntries: jest.fn(async () => []), writeEntry: jest.fn() };
-    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**'] }) };
+    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**'], closedFiles: ['src/secret.ts'] }) };
     const at = async () => ({ origin: { from: 'comment' as const, prFiles: ['src/secret.ts', 'src/parse.ts'] }, ref: 'head-sha' });
 
     expect(await remember(octokit, 'o', 'r', INPUT, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
@@ -75,7 +75,7 @@ describe('memory commands', () => {
 
     // Words that name a closed file are refused before the check, so an answer of `repo` cannot save them repo-wide.
     // That holds for a closed file of the PR named by its file name, for one the PR does not touch, on an issue and in
-    // a thread.
+    // a thread on an open file.
     sendMessage.mockClear().mockResolvedValue({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'repo' }) });
     const refused = 'Nothing was saved, since it names a file that `closed_paths` closes, which memory never cites.';
     const onIssue = async () => ({ origin: { from: 'comment' as const, prFiles: [] }, ref: 'main' });
@@ -85,6 +85,7 @@ describe('memory commands', () => {
       ['`src/secret.ts:12` loads keys lazily.', onIssue],
       ['See /vendor/keys/README.md#rotation, (vendor/keys/old.pem).', onIssue],
       ['./src/secret.ts loads keys lazily.', async () => AT],
+      ['secret.ts loads keys lazily.', async () => AT],
     ] as const) {
       expect(await remember(octokit, 'o', 'r', { ...INPUT, words }, place, memory)).toBe(refused);
     }
