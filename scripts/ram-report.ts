@@ -118,7 +118,9 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const trimmed = !!(meta.omitted?.length || meta.compacted?.length);
   const at = peak?.atMs;
   const timed = calls?.filter(c => c.startMs != null && c.elapsedMs != null);
-  const answered = comparisons?.filter(c => c.status === 'answered' && !c.reused);
+  // The writer leaves out an empty or unrun check list, so only a list the record names as cut is missing.
+  const listed = <T>(field: string, list?: T[]) => (meta.omitted?.includes(field) || meta.compacted?.includes(field) ? undefined : list ?? []);
+  const answered = listed('comparisons', comparisons)?.filter(c => c.status === 'answered' && !c.reused);
   const covered = mem?.sampledMs && mem.rssByteSeconds != null ? mem.rssByteSeconds : undefined;
   const metrics = {
     treeBytes: peak?.treeBytes ?? runner?.peakMemoryBytes,
@@ -143,10 +145,10 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     siblingChecks: answered?.filter(c => c.kind === 'field' || c.kind === 'implementations').length,
     relatedChecks: answered?.filter(c => ['reference', 'consumer', 'dependency'].includes(c.kind)).length,
     patternChecks: answered?.filter(c => c.kind === 'pattern').length,
-    claimChecks: record.prClaims?.claims?.filter(c => !c.reused && ['proven', 'disproven'].includes(c.status)).length,
-    fixChecks: record.fixes?.fixes?.filter(c => !c.reused && ['root_cause', 'workaround'].includes(c.status)).length,
-    sweeps: record.sweeps?.filter(c => c.status === 'answered').length,
-    secondReads: record.secondReads?.reused ? undefined : record.secondReads?.reads.filter(c => c.status === 'answered').length,
+    claimChecks: listed('prClaims', record.prClaims?.claims)?.filter(c => !c.reused && ['proven', 'disproven'].includes(c.status)).length,
+    fixChecks: listed('fixes', record.fixes?.fixes)?.filter(c => !c.reused && ['root_cause', 'workaround'].includes(c.status)).length,
+    sweeps: listed('sweeps', record.sweeps)?.filter(c => c.status === 'answered').length,
+    secondReads: record.secondReads?.reused ? undefined : listed('secondReads', record.secondReads?.reads)?.filter(c => c.status === 'answered').length,
   };
   return {
     build, workload, completed, incomplete, trimmed, metrics,

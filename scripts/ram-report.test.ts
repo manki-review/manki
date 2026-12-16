@@ -69,7 +69,7 @@ describe('offline RAM report', () => {
         prClaims: { claims: [{ status: 'proven' }, { status: 'unchecked' }] },
         fixes: { fixes: [{ status: 'unchecked' }] },
       }),
-      line(2, { runner: { ...runner, memory: { ...memory, sampledMs: 0, rssByteSeconds: 0 } }, usage }),
+      line(2, { runner: { ...runner, memory: { ...memory, sampledMs: 0, rssByteSeconds: 0 } }, usage, meta: { ...base.meta, omitted: ['sweeps'] } }),
     ]);
     const summary = report.builds[0];
     expect(summary.metrics).toMatchObject({
@@ -78,7 +78,8 @@ describe('offline RAM report', () => {
       cgroupSampledBytes: { max: 200 }, cgroupPeakBytes: { max: 300 }, cgroupOomKills: { max: 1 },
       callsAtPeak: { n: 1, p50: 2 }, clisAtPeak: { max: 1 }, peakClis: { max: 2 },
       astSteps: { n: 1, max: 1 }, parserFiles: { max: 3 }, failedCalls: { max: 1 },
-      patternChecks: { max: 1 }, siblingChecks: { max: 0 }, claimChecks: { max: 1 }, fixChecks: { max: 0 },
+      patternChecks: { max: 1 }, siblingChecks: { max: 0 }, claimChecks: { max: 1 }, fixChecks: { n: 2, max: 0 },
+      relatedChecks: { n: 2, max: 0 }, secondReads: { n: 2, max: 0 }, sweeps: { n: 1, missing: 1, max: 0 },
       toolFailures: { n: 0 }, truncatedResults: { n: 0 },
     });
     expect(summary.roles.cli).toMatchObject({ largest: 2, bytes: { max: 3 * GIB } });

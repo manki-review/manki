@@ -73,8 +73,9 @@ without durations as missing. Calls without step telemetry supply no steps.
   `wallClockMs` excludes queue time.
 - `astSteps` counts reported structural searches. Parser files and source bytes cover
   main-process parsing only. Completed checks count fresh answers by type, including
-  conclusive claim and fix checks. Missing lists stay missing. Check counts, failed
-  model calls and tool outcomes help detect savings from lost work.
+  conclusive claim and fix checks. A check list the record leaves out counts as zero.
+  Only a list named in `meta.omitted` or `meta.compacted` stays missing. Check counts,
+  failed model calls and tool outcomes help detect savings from lost work.
 - `outliers` identifies input line numbers where observed RSS exceeds the
   [#2161](https://github.com/manki-review/manki/issues/2161) reference of
   0.26 + 0.35 × peak CLIs by more than 1 GiB, including incomplete runs.
