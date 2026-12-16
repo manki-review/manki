@@ -169,7 +169,8 @@ export async function shadowFacts(
     // Limit the provider to the time left after validation. Stop waiting even if it ignores cancellation.
     const ranking = client && withSignal(recordCalls({
       sendMessage: (...args) => Promise.race([client.sendMessage(...args), stopped]),
-    }, { stage: 'memory_facts' }, result.llmCalls ??= []), signal, until);
+      ...(client.sentEffort && { sentEffort: client.sentEffort.bind(client) }),
+    },{ stage: 'memory_facts' }, result.llmCalls ??= []), signal, until);
     const { record } = await selectFacts({ entries, files, findings: result.allJudgedFindings ?? result.findings, readLines, symbolText, client: ranking, checkTime });
     checkTime();
     return record;
