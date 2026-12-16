@@ -16,6 +16,7 @@ type Octokit = ReturnType<typeof github.getOctokit>;
 
 /** The part of a round's fact record that can establish a citation. Older rounds have no record. */
 interface FactUse {
+  /** Every fact sent to a finder or the judge in the round. */
   sent: readonly number[];
   citedByFinder: readonly number[];
   citedByJudge: readonly number[];
