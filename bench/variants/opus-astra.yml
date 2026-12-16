@@ -1,0 +1,7 @@
+models:
+  second_refuter: gpt-6.3-astra
+review:
+  groups:
+    trivial: [claude-sonnet-5-5]
+    solo: [claude-opus-5-5]
+    full: [claude-opus-5-5, gpt-6.3-astra]
