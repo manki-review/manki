@@ -1,16 +1,17 @@
 /**
  * Prints review statistics for the last merged pull requests of a repository, read from Manki's round records and its
- * thread replies, so a change to the review can be compared before and after. It only reads from GitHub.
+ * thread replies, so a change to the review can be compared before and after. The weekly workflow also reads the token service.
  *
  * Usage:
- *   npm run review-stats -- --repo <owner/repo> [--last <n>] [--fix-rate <fix-rate.jsonl>]
+ *   npm run review-stats -- --repo <owner/repo> [--last <n>] [--fix-rate <fix-rate.jsonl> [--weekly-output <report.md>]]
  *
  * `--fix-rate` takes the repository's `metrics/fix-rate.jsonl` from its memory repo, for the fix rate per severity and per check status.
+ * `--weekly-output` also reads the store for the weekly workflow and writes the report to the named file.
  * Reads the GitHub token from `GITHUB_TOKEN`, or from `gh auth token` when that is unset.
  */
 
 import * as github from '@actions/github';
-import { readFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 
 import { ownChangeSince, parsePRDiff, tagFindingOrigins } from '../src/diff';
 import { findPriorThreadId } from '../src/finding-fingerprint';
@@ -26,6 +27,7 @@ import { isSecondReadName, isSweepName, outcomeOf, PRE_EXISTING_TAG, SEVERITY_OR
 import type { ApprovalRecord, Finding, FindingFingerprintEntry, ParsedDiff, Refutation, ReplyRecord, RoundContext, RoundSweep, TokenServiceCall } from '../src/types';
 import { aggregate, renderTable } from './fix-rate-report';
 import { githubToken, historyLines } from './review-history';
+import { weeklyStats } from './weekly-stats';
 
 const DEFAULT_LAST = 40;
 const MANY_ROUNDS = 5;
@@ -332,7 +334,7 @@ function finder(stats: ReviewStats, model: string): FinderStats {
 
 /**
  * Adds up the statistics over `prs`. A finder is keyed by the model it ran on, or by its name in records without one.
- * `fixRateLines` are lines of the memory repo's `metrics/fix-rate.jsonl`, of which only those of `prs` count.
+ * Only the fix-rate records for `prs` count, whether from the store or a JSONL file.
  */
 export function computeStats(prs: PrRecords[], fixRateLines: string[] = []): ReviewStats {
   const stats: ReviewStats = {
@@ -861,7 +863,7 @@ export function renderStats(stats: ReviewStats, repo?: string): string {
     '',
     '## Fix rate',
     '',
-    'From `metrics/fix-rate.jsonl`, for the PRs above, counting only lines with `format`. A finding counts as fixed only when a round or an answer of Manki to a reply confirmed the fix, and as changed when a later commit touched its lines without that.',
+    'For the PRs above, counting only current-format fix-rate records. A finding counts as fixed only when a round or an answer of Manki to a reply confirmed the fix, and as changed when a later commit touched its lines without that.',
     '',
     ...renderTable('severity', stats.fixRate.get('severity') ?? new Map()),
     '',
@@ -947,14 +949,17 @@ function decisionTable(decision: Decision, counts: Map<string, number> | undefin
 }
 
 
-function parseArgs(args: string[]): { owner: string; repo: string; last: number; fixRate?: string } | undefined {
+function parseArgs(args: string[]): { owner: string; repo: string; last: number; fixRate?: string; weeklyOutput?: string } | undefined {
   const value = (flag: string) => {
     const i = args.indexOf(flag);
     return i >= 0 ? args[i + 1] : undefined;
   };
   const [owner, repo, ...rest] = (value('--repo') ?? '').split('/');
   const last = Number(value('--last') ?? DEFAULT_LAST);
-  return owner && repo && rest.length === 0 && Number.isInteger(last) && last > 0 ? { owner, repo, last, fixRate: value('--fix-rate') } : undefined;
+  const fixRate = value('--fix-rate');
+  const weeklyOutput = value('--weekly-output');
+  if (args.includes('--weekly-output') && (!weeklyOutput || !fixRate)) return undefined;
+  return owner && repo && rest.length === 0 && Number.isInteger(last) && last > 0 ? { owner, repo, last, fixRate, weeklyOutput } : undefined;
 }
 
 type Octokit = ReturnType<typeof github.getOctokit>;
@@ -1013,18 +1018,24 @@ export async function fetchSinceRoundOne(octokit: Octokit, owner: string, repo: 
 async function main(args: string[]): Promise<number> {
   const parsed = parseArgs(args);
   if (!parsed) {
-    console.error('Usage: npm run review-stats -- --repo <owner/repo> [--last <n>] [--fix-rate <fix-rate.jsonl>]');
+    console.error('Usage: npm run review-stats -- --repo <owner/repo> [--last <n>] [--fix-rate <fix-rate.jsonl> [--weekly-output <report.md>]]');
     return 1;
   }
-  const { owner, repo, last, fixRate } = parsed;
+  const { owner, repo, last, fixRate, weeklyOutput } = parsed;
   const fixRateLines = fixRate ? readFileSync(fixRate, 'utf-8').split('\n') : [];
   const octokit = github.getOctokit(githubToken());
+  const merged = await listMergedPrs(octokit, owner, repo, last);
+  const target = `${owner}/${repo}`;
+  const weekly = weeklyOutput ? await weeklyStats(target, merged.map(pr => pr.number), fixRateLines) : undefined;
   const prs: PrRecords[] = [];
-  for (const { number, base } of await listMergedPrs(octokit, owner, repo, last)) {
+  for (const { number, base } of merged) {
     const pr = await fetchPrRecords(octokit, owner, repo, number);
     prs.push({ ...pr, sinceRoundOne: await fetchSinceRoundOne(octokit, owner, repo, pr, base.sha) });
   }
-  process.stdout.write(renderStats(computeStats(prs, fixRateLines), `${owner}/${repo}`));
+  const report = renderStats(computeStats(prs, weekly?.lines ?? fixRateLines), target);
+  // The OIDC helper writes runner commands to stdout. Only the report belongs in the issue comment.
+  if (weeklyOutput && weekly) writeFileSync(weeklyOutput, `${report}\n${weekly.memory}\n`);
+  else process.stdout.write(report);
   return 0;
 }
 
