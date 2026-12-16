@@ -274,12 +274,15 @@ export function startMemorySampler(): () => void {
     }
     sampling = true;
     try {
+      const missedBefore = state.memory.missedSamples;
       const rows = await listProcesses();
       if (!rows) throw new Error('unsupported platform');
       const tree = treeRows(rows, process.pid);
       const bytes = tree.reduce((sum, row) => sum + row.rssBytes, 0);
       const first = state.memory.samples === 0;
-      state.last = addSample(state.memory, state.last, atMs, bytes);
+      const last = addSample(state.memory, state.last, atMs, bytes);
+      // A tick missed during the listing ends the interval this sample would start.
+      state.last = state.memory.missedSamples === missedBefore ? last : undefined;
       if (state.cgroup && 'dir' in state.cgroup) {
         const { current } = readCgroup(state.cgroup.dir, ['memory.current']);
         if (current !== undefined) state.cgroup.peakSampled = Math.max(state.cgroup.peakSampled ?? 0, current);
