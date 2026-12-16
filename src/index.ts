@@ -8,7 +8,7 @@ import { COMMENT_MARKER, redactSecrets, redactSecretsDeep, sanitizeTokens, withM
 import { CONFIG_PATH, fallbackConfig, loadConfig, resolveModel } from './config';
 import { BENCH_COMMAND, runBenchCommand } from './bench';
 import { REVIEW_COMMAND, runReviewCommand } from './cli';
-import { buildAuthForProvider, createLLMClient, hasAnyProviderCredentials, latestLimits, parseModelSpec, removeSeededAuthFiles, sanitizeLogOutput } from './providers';
+import { buildAuthForProvider, createLLMClient, hasAnyProviderCredentials, latestLimits, parseModelSpec, recordCalls, removeSeededAuthFiles, sanitizeLogOutput, withSignal } from './providers';
 import type { LLMClient, ProviderAuth, ProviderInputs } from './providers';
 import { cancelOpenReviewCheck, CheckReport, completeReviewCheck, failedReport, hasQueuedCheck, outcomeReport, reportCheck, ReviewCheck, startReviewCheck } from './check-run';
 import { extractCurrentCodeWindow, locatePostedFile, locatePostedLine } from './code-window';
@@ -19,7 +19,8 @@ import { addCodeContext, changeDigest, hideSeenNotes, onlyCommitChanging, parseP
 import { handleBoxCommand, handleReviewCommentReply, handleReviewCommentCommand, handlePRComment, isReviewRequest, isBotMentionNonReview, hasBotMention, mentionsMankiUser, parseCommand, isLLMAccessAllowed } from './interaction';
 import { isEmptyInterRoundDiff } from './judge';
 import { isParsedLockfile, LockfileDiff, lockfilesLast, readLockfileChanges, withLockfiles } from './lockfile';
-import { MemoryRefusedError, MemorySkip, openMemoryStore } from './memory';
+import { MemoryRefusedError, MemorySkip, MemoryStore, openMemoryStore } from './memory';
+import { shadowFacts } from './memory-facts';
 import { githubLines, mergedRecords, saveMergedMemory } from './memory-merge';
 import type { MemoryWrites } from './memory-merge';
 import { MCP_SERVER_COMMAND, runMcpServer } from './mcp-server';
@@ -1251,17 +1252,15 @@ async function postUnreviewedRound(
 /** Reads the repo's fix-rate history from its memory, with how the read went. */
 async function loadRunMemory(
   octokit: Octokit, config: ReviewConfig, owner: string, repo: string, prNumber: number,
-): Promise<{ memoryLoadStatus: MemoryLoadStatus; memoryLoadError?: string; memorySkip?: MemorySkip; fixRates?: FixRateHistory }> {
+): Promise<{ memoryLoadStatus: MemoryLoadStatus; memoryLoadError?: string; memorySkip?: MemorySkip; fixRates?: FixRateHistory; store?: MemoryStore }> {
   if (!config.memory?.enabled) {
     return { memoryLoadStatus: 'disabled' };
   }
-  const { store, skip } = await openMemoryStore(octokit, config.memory, owner, repo, prNumber);
-  if (!store) {
-    return { memoryLoadStatus: 'skipped', memorySkip: skip };
-  }
   try {
+    const { store, skip } = await openMemoryStore(octokit, config.memory, owner, repo, prNumber);
+    if (!store) return { memoryLoadStatus: 'skipped', memorySkip: skip };
     const fixRates = await readFixRateHistory(store);
-    return { memoryLoadStatus: 'loaded', ...(fixRates && { fixRates }) };
+    return { store, memoryLoadStatus: 'loaded', ...(fixRates && { fixRates }) };
   } catch (error) {
     if (error instanceof MemoryRefusedError) {
       core.warning(`Memory is skipped: ${error.skip.message}`);
@@ -2469,7 +2468,7 @@ async function runFullReview(
     await warmUpClients(clients);
 
     const repoContext = await fetchRepoContext(target.octokit, target.owner, target.repo, target.baseRef, diff.files.map(f => f.path), config.closed_paths);
-    const { memoryLoadStatus, memoryLoadError, memorySkip, fixRates } = await loadRunMemory(octokit, config, owner, repo, prNumber);
+    const { memoryLoadStatus, memoryLoadError, memorySkip, fixRates, store } = await loadRunMemory(octokit, config, owner, repo, prNumber);
 
     const priorRoundCount = recap.priorRounds.length;
     const maxAutoRounds = config.max_auto_rounds ?? 0;
@@ -2496,14 +2495,15 @@ async function runFullReview(
     };
 
     if (failed) await markFailedProgressSuperseded(octokit, owner, repo, failed, commitSha);
+    // Counted from the start of the action, which is as close to the job's start as a step can see.
+    const deadline = Date.now() - process.uptime() * 1000 + ROUND_TIME_MS;
     const stage = await reviewRound(run, clients, {
       checkpoint: async () => {
         stop.signal.throwIfAborted();
         await assertHeadUnchanged(octokit, owner, repo, prNumber, commitSha, target.closedAtStart);
       },
       signal: stop.signal,
-      // Counted from the start of the action, which is as close to the job's start as a step can see.
-      deadline: Date.now() - process.uptime() * 1000 + ROUND_TIME_MS,
+      deadline,
       config,
       diff,
       rawDiff,
@@ -2537,6 +2537,16 @@ async function runFullReview(
     // A model call the stop aborted can end the round incomplete, and that round must not be posted.
     stop.signal.throwIfAborted();
     const { result } = stage;
+    const reviewed = withLockfiles(diff, lockfiles);
+    const factBudgetMs = Math.min(30_000, Math.floor(deadline - Date.now()));
+    if (store && factBudgetMs > 0) {
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(factBudgetMs)]);
+      const client = result.reviewComplete && clients.dedup
+        ? withSignal(recordCalls(clients.dedup, { stage: 'memory_facts' }, result.llmCalls ??= []), signal)
+        : undefined;
+      run.memoryFacts = await shadowFacts(store, reviewed, result, githubRepoFiles(octokit, owner, repo, commitSha), config.closed_paths ?? [], signal, client);
+      stop.signal.throwIfAborted();
+    }
 
     const reviewTimeMs = Date.now() - startTime;
     const buildContext = () => buildRoundContext({ ...run, tokenServiceCalls: tokenServiceCalls(), runner: runnerDiagnostics() }, result, {
@@ -2550,7 +2560,6 @@ async function runFullReview(
       return;
     }
 
-    const reviewed = withLockfiles(diff, lockfiles);
     addCodeContext(result.findings, reviewed);
     tagFindingOrigins(result.findings, reviewed, options.fullReview ? undefined : priorChange, interRoundDiff ? parsePRDiff(interRoundDiff) : undefined, citedPlaces);
     if (priorRoundCount > 0 && (options.fullReview || !priorChange)) result.originsWithoutPrior = true;
