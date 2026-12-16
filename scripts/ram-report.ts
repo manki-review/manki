@@ -1,7 +1,7 @@
 /** Offline review memory report. See docs/ram-report.md for the inputs and denominators. */
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
-import { parseArgs } from 'node:util';
+import { createReadStream } from 'fs';
+import { createInterface } from 'readline';
+import { parseArgs } from 'util';
 import { z } from 'zod';
 
 import { parseModelSpec } from '../src/providers/model-registry';
