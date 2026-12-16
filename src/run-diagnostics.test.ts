@@ -47,12 +47,14 @@ describe('treeMemoryBytes', () => {
 });
 
 describe('process roles', () => {
-  it('tells the helpers of Manki by their own script or by the subcommand of `index.js`, and git by its program', () => {
+  it('tells the helpers of Manki by their own script or by the subcommand of `index.js` or of its own script, and git by its program', () => {
     const node = '/usr/bin/node';
     expect(commandRole([node, '/opt/action/dist/mcp-server.js', '/work', '--file-tools'])).toBe('mcp');
     expect(commandRole([node, '/opt/action/dist/step-hook.js', '/tmp/steps', '30'])).toBe('hook');
     expect(commandRole([node, '/opt/action/dist/index.js', MCP_SERVER_COMMAND, '/work'])).toBe('mcp');
     expect(commandRole([node, '/opt/action/dist/index.js', STEP_HOOK_COMMAND, '/tmp/steps', '30'])).toBe('hook');
+    // Manki starts its helpers with its own script, which is the `manki` bin link in a local run.
+    expect(commandRole([node, process.argv[1], MCP_SERVER_COMMAND, '/work'])).toBe('mcp');
     expect(['git', '/usr/bin/git', '/usr/lib/git-core/git-remote-https'].map(git => commandRole([git, 'fetch']))).toEqual(['git', 'git', 'git']);
     // A subcommand of another script, a path that only holds a helper's name and anything unreadable are other.
     expect(commandRole([node, '/opt/other.js', MCP_SERVER_COMMAND])).toBe('other');

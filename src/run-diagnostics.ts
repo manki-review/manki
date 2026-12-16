@@ -30,7 +30,10 @@ const LOG_GROWTH_RATIO = 1.25;
 const LOG_GROWTH_BYTES = 256 * MIB;
 const LOG_INTERVAL_MS = 10_000;
 const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'hook', 'git', 'analyzer', 'other'];
-/** Manki's own helpers, by the script a CLI starts them with or by the subcommand of `index.js` that older builds use. */
+/**
+ * Manki's own helpers, by the script a CLI starts them with, or by their subcommand of `index.js` or of the script this
+ * process runs, which is the `manki` bin link in a local run.
+ */
 const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'step-hook.js': 'hook' };
 const HELPER_SUBCOMMANDS: Readonly<Record<string, ProcessRole>> = { 'mcp-server': 'mcp', 'step-hook': 'hook' };
 const CGROUP_ROOT = '/sys/fs/cgroup';
@@ -92,7 +95,8 @@ export function treeMemoryBytes(rows: readonly ProcessRow[], root: number): numb
 /** Returns the role of a process Manki did not start itself, by its `argv`. A command it cannot tell is `other`. */
 export function commandRole(argv: readonly string[]): ProcessRole {
   const [program = '', script = '', subcommand = ''] = argv;
-  const helper = HELPER_SCRIPTS[basename(script)] ?? (basename(script) === 'index.js' ? HELPER_SUBCOMMANDS[subcommand] : undefined);
+  const viaManki = basename(script) === 'index.js' || script === process.argv[1];
+  const helper = HELPER_SCRIPTS[basename(script)] ?? (viaManki ? HELPER_SUBCOMMANDS[subcommand] : undefined);
   if (helper) return helper;
   return /^git(?:-|$)/.test(basename(program)) ? 'git' : 'other';
 }
