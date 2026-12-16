@@ -1,23 +1,23 @@
 name: Review statistics
 
-# Posts the review statistics of manki and token-service once a week on one tracking issue, so trends show without
-# anyone running the script. It only reads pull requests and the fix rates in the central memory repository, and comments
-# on that issue.
+# The Monday report combines historical fix rates with the per-repository stores.
 on:
   schedule:
     - cron: '17 6 * * 1'
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pull-requests: read
-  issues: write
+permissions: {}
 
 concurrency:
   group: review-stats
 
 jobs:
   report:
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -34,11 +34,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           MEMORY_REPO: manki-review/review-memory
         run: |
+          set -euo pipefail
           for repo in manki-review/manki manki-review/token-service; do
             gh api -H 'Accept: application/vnd.github.raw' "repos/$MEMORY_REPO/contents/$repo/metrics/fix-rate.jsonl" > fix-rate.jsonl
-            npm run -s review-stats -- --repo "$repo" --fix-rate fix-rate.jsonl
-            echo
-          done > report.md
+            npm run -s review-stats -- --repo "$repo" --fix-rate fix-rate.jsonl --weekly-output "$RUNNER_TEMP/${repo#*/}.md"
+          done
+          cat "$RUNNER_TEMP/manki.md" "$RUNNER_TEMP/token-service.md" > report.md
       - name: Comment on the tracking issue, opening it the first time
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,7 +50,7 @@ jobs:
             --jq "map(select(.title == env.TITLE))[0].number // empty")
           if [ -z "$number" ]; then
             url=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" \
-              --body 'The review statistics workflow comments here every week with `npm run review-stats` for manki and token-service.')
+              --body 'The review statistics workflow posts the weekly reports for manki and token-service here.')
             number=${url##*/}
           fi
           gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file report.md
