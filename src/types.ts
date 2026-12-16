@@ -3288,7 +3288,7 @@ export interface RoundFindings {
   originsWithoutPrior?: true;
 }
 
-/** The fix rate of a finding's class, from the repo's `metrics/fix-rate.jsonl`. */
+/** The fix rate of a finding's class, from the repo's fix-rate history. */
 export interface FindingCalibration {
   /** Severity and finder model, plus the category when that finer class has enough posted findings. */
   class: string;

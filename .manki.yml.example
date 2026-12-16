@@ -229,9 +229,9 @@
 # With memory on, a merge counts per severity and finder how many posted
 # findings were fixed, changed, deferred, dismissed or left unanswered. The count
 # goes to the job summary and to the repo's memory.
-# Without `repo`, a public repo's memory lives in the central memory, which the
-# token service keeps, and needs no token. A repo of your own needs the `memory_repo_token` input, and
-# a private repo needs one that is private and has the same owner.
+# Without `repo`, the token service keeps a separate store for each public
+# repo. A memory repo of your own needs the `memory_repo_token` input.
+# A private repo needs a private memory repo with the same owner.
 # memory:
 #   enabled: false
 #   repo: ""
