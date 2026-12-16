@@ -1,19 +1,4 @@
-import { execFile } from 'child_process';
-import { readdir, readFile } from 'fs/promises';
-import { promisify } from 'util';
-
-import { parseProcStatus, parsePsOutput, ProcessRow, treeMemoryBytes } from '../src/run-diagnostics';
-
-async function processes(): Promise<ProcessRow[]> {
-  if (process.platform === 'darwin') {
-    const { stdout } = await promisify(execFile)('ps', ['-A', '-o', 'pid=,ppid=,rss=']);
-    return parsePsOutput(stdout);
-  }
-  const pids = (await readdir('/proc')).filter(name => /^\d+$/.test(name));
-  const rows = await Promise.all(pids.map(pid => readFile(`/proc/${pid}/status`, 'utf8')
-    .then(status => parseProcStatus(Number(pid), status), () => undefined)));
-  return rows.filter((row): row is ProcessRow => !!row);
-}
+import { listProcesses, ProcessRow, treeMemoryBytes } from '../src/run-diagnostics';
 
 /** All roots must be present in the same snapshot. The benchmark driver is outside these trees. */
 export function snapshot(rows: ProcessRow[], roots: number[]) {
@@ -50,7 +35,7 @@ export async function measure<T>(roots: number[], work: () => Promise<T>) {
   const samples: Sample[] = [];
   let missed = 0;
   async function sample() {
-    const point = await processes().then(rows => snapshot(rows, roots), () => undefined);
+    const point = await listProcesses().then(rows => rows && snapshot(rows, roots), () => undefined);
     if (point) samples.push(point);
     else missed++;
     return point;
