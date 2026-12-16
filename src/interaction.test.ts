@@ -696,8 +696,11 @@ describe('handlePRComment', () => {
     expect(await inThread({ line: 12, start_line: 10 })).toEqual(lines(10, 12));
     expect(await inThread({ line: 12 }, true)).toEqual(lines(12, 12));
     expect(await inThread({ subject_type: 'file', line: null })).toEqual(file);
-    // Removed lines are not in the code a fact is kept for, so the thread ties it to the file.
+    // Removed lines are not in the code a fact is kept for, so the thread ties it to the file, also when its range only
+    // starts on them, since its start line is then a base line.
     expect(await inThread({ side: 'LEFT', line: 12 })).toEqual(file);
+    expect(await inThread({ start_side: 'LEFT', start_line: 10, line: 12 })).toEqual(file);
+    expect(await inThread({ start_side: 'LEFT', start_line: 10, line: null, original_line: 8, original_start_line: 6 })).toEqual(file);
     // An outdated thread ties it to the lines it was posted on, at the commit it was posted on.
     expect(await inThread({ line: null, original_line: 8, original_start_line: 6 })).toEqual(lines(6, 8, 'old-sha'));
     expect(await inThread({ line: null, original_line: null })).toEqual(file);

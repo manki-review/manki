@@ -245,7 +245,7 @@ async function threadPlace(octokit: Octokit, owner: string, repo: string, commen
   const root = (await fetchThreadRoot(octokit, owner, repo, commentId, data))?.comment;
   if (!root) throw new Error(`the thread of comment ${commentId} is deeper than ${MAX_REPLY_DEPTH} replies`);
   const file = { origin: { from: 'file' as const, file: root.path }, ref: root.commit_id };
-  if (root.subject_type === 'file' || root.side === 'LEFT') return file;
+  if (root.subject_type === 'file' || root.side === 'LEFT' || root.start_side === 'LEFT') return file;
   if (root.line) return { origin: { from: 'lines', file: root.path, start_line: root.start_line ?? root.line, end_line: root.line }, ref: root.commit_id };
   if (!root.original_line) return file;
   return {
