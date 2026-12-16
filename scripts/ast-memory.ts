@@ -1,3 +1,14 @@
+/**
+ * Compares the memory and latency of the MCP structural search with two variants that start a parser process per
+ * search, on a generated Rust repository.
+ *
+ * Usage:
+ *   npm run --silent ast-memory -- [--files <n>] [--lines <n>] [--servers <n>] [--bursts <n>] [--pairs <n>]
+ *
+ * Prints JSON lines, and exits non-zero when the responses differ or a trial fails. `docs/ast-memory.md` explains the
+ * run setup and how to read the results.
+ */
+
 import { strict as assert } from 'assert';
 import { createHash } from 'crypto';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
