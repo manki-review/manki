@@ -29,7 +29,7 @@ const MIB = 1024 ** 2;
 const LOG_GROWTH_RATIO = 1.25;
 const LOG_GROWTH_BYTES = 256 * MIB;
 const LOG_INTERVAL_MS = 10_000;
-const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'hook', 'parser', 'git', 'analyzer', 'other'];
+const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'hook', 'git', 'analyzer', 'other'];
 /** Manki's own helpers, by the script a CLI starts them with or by the subcommand of `index.js` that older builds use. */
 const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'step-hook.js': 'hook' };
 const HELPER_SUBCOMMANDS: Readonly<Record<string, ProcessRole>> = { 'mcp-server': 'mcp', 'step-hook': 'hook' };

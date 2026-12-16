@@ -2609,10 +2609,10 @@ export interface RoundRunner {
 }
 
 /**
- * What a process in Manki's tree is: Manki itself, a model CLI, Manki's tool server or step hook, a parser, git, a static
- * analyzer, or anything else. Only kinds are kept, never a pid, path or argument.
+ * What a process in Manki's tree is: Manki itself, a model CLI, Manki's tool server or step hook, git, a static analyzer,
+ * or anything else. Only kinds are kept, never a pid, path or argument.
  */
-export type ProcessRole = 'main' | 'cli' | 'mcp' | 'hook' | 'parser' | 'git' | 'analyzer' | 'other';
+export type ProcessRole = 'main' | 'cli' | 'mcp' | 'hook' | 'git' | 'analyzer' | 'other';
 
 /** The memory samples of one run. Times are in ms on the run's clock, which `LLMCall.startMs` shares. */
 export interface RunMemory {
