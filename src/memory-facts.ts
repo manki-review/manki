@@ -7,7 +7,7 @@ import { extractJSON } from './json';
 import { byLastUse, MemoryEntry, MemoryStore, sanitizeForPromptEmbed } from './memory';
 import { namesSymbol } from './memory-entries';
 import { Fact, factTokens, finderFacts, judgeFacts, locate, roundFiles } from './memory-rules';
-import { LLMClient } from './providers';
+import { LLMClient, recordCalls, withSignal } from './providers';
 import { parseLocation } from './review';
 import { ParsedDiff, ReviewResult, RoundFacts } from './types';
 
@@ -25,6 +25,7 @@ interface FactInput {
   /** The diff and the symbols listed outside it, to avoid fetching whole files to search for names. */
   symbolText?: ReadonlyMap<string, string>;
   client?: LLMClient;
+  checkTime?: () => void;
 }
 
 async function coveredFiles(entry: MemoryEntry, { files, symbolText, readLines }: FactInput): Promise<string[]> {
@@ -48,14 +49,14 @@ async function coveredFiles(entry: MemoryEntry, { files, symbolText, readLines }
 }
 
 /** Even a glob or symbol may cite lines in another file. Check those lines independently of the scope match. */
-async function atHead(entry: MemoryEntry, readLines: FactInput['readLines']): Promise<CandidateFact | undefined> {
+async function atHead(entry: MemoryEntry, { readLines, checkTime }: FactInput): Promise<CandidateFact | undefined> {
   const { id, text: sentence, file, start_line: start, end_line: end, hash } = entry;
   const anchors: Fact['anchors'] = [];
   if (entry.scope === 'lines' || hash !== null || start !== null || end !== null) {
     if (!file || !hash || !start || !end || start < 1 || end < start || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return;
     const lines = await readLines(file);
     const anchor = { file, line: start, length: end - start + 1, hash };
-    const at = lines && locate(anchor, lines);
+    const at = lines && locate(anchor, lines, checkTime);
     if (!at) return;
     anchors.push({ ...anchor, line: at.start });
   } else if (file && await readLines(file) === null) return;
@@ -81,7 +82,7 @@ async function rankFacts(client: LLMClient, files: readonly string[], facts: Can
 
 /** Selects facts for a round without sending any to a reviewer or giving any credit for use. */
 export async function selectFacts(input: FactInput): Promise<{ finder: CandidateFact[]; judge: CandidateFact[]; record: RoundFacts }> {
-  const { entries, files, findings, readLines, client } = input;
+  const { entries, files, findings, client, checkTime } = input;
   const considered: number[] = [];
   const voided: number[] = [];
   const live: CandidateFact[] = [];
@@ -89,10 +90,11 @@ export async function selectFacts(input: FactInput): Promise<{ finder: Candidate
   const active = entries.filter(e => e.status === 'active' && e.kind === 'fact' && Number.isSafeInteger(e.id) && e.text?.trim())
     .sort((a, b) => Number(a.scope === 'repo') - Number(b.scope === 'repo') || b.score - a.score || byLastUse(b, a));
   for (const entry of active) {
+    checkTime?.();
     const paths = await coveredFiles(entry, input);
     if (entry.scope !== 'repo' && paths.length === 0) continue;
     considered.push(entry.id);
-    const fact = await atHead(entry, readLines);
+    const fact = await atHead(entry, input);
     if (!fact) {
       voided.push(entry.id);
       continue;
@@ -101,6 +103,7 @@ export async function selectFacts(input: FactInput): Promise<{ finder: Candidate
     live.push(fact);
   }
 
+  checkTime?.();
   let candidates = finderFacts(live);
   let calls = 0;
   if (client && live.length > 1 && candidates.over > 0) {
@@ -123,12 +126,23 @@ export async function selectFacts(input: FactInput): Promise<{ finder: Candidate
 
 /** Runs after grading. An unreadable store or head leaves the review and its fix-rate history alone. */
 export async function shadowFacts(
-  store: MemoryStore, diff: ParsedDiff, result: ReviewResult, head: RepoFiles, closed: readonly string[], signal: AbortSignal, client?: LLMClient,
+  store: MemoryStore, diff: ParsedDiff, result: ReviewResult, head: RepoFiles, closed: readonly string[],
+  timing: { startTime: number; deadline: number; signal: AbortSignal }, client?: LLMClient,
 ): Promise<RoundFacts | undefined> {
-  // A read already in flight may outlive the budget. Never start another read or a ranking call after it.
+  const now = Date.now();
+  const budget = Math.floor(Math.min((now - timing.startTime) * 0.02, 5_000, timing.deadline - now));
+  if (budget <= 0 || timing.signal.aborted) return;
+  const until = now + budget;
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), budget);
+  const signal = AbortSignal.any([timing.signal, timeout.signal]);
+  // A synchronous search for a moved citation can run past the deadline before the timer fires.
+  const checkTime = () => {
+    if (Date.now() >= until) timeout.abort();
+    signal.throwIfAborted();
+  };
   const stopped = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   try {
-    signal.throwIfAborted();
     const files = [...roundFiles(diff.files, result.usesOutsideDiff)].filter(file => !findClosedPattern(file, closed));
     const renamed = new Map(diff.files.flatMap(f =>
       f.changeType === 'renamed' && f.oldPath && !findClosedPattern(f.oldPath, closed) && files.includes(f.path) ? [[f.oldPath, f.path]] : []));
@@ -147,15 +161,22 @@ export async function shadowFacts(
     }
     const read = cachedFileLines(openRepoFiles(head, closed, true), 'skipping shadow facts');
     const readLines = async (file: string) => {
-      signal.throwIfAborted();
+      checkTime();
       const lines = await Promise.race([read(file), stopped]);
       if (!lines) throw new Error('Unreadable head file');
       return lines.length ? lines : null;
     };
-    const { record } = await selectFacts({ entries, files, findings: result.allJudgedFindings ?? result.findings, readLines, symbolText, client });
+    // Limit the provider to the time left after validation. Stop waiting even if it ignores cancellation.
+    const ranking = client && withSignal(recordCalls({
+      sendMessage: (...args) => Promise.race([client.sendMessage(...args), stopped]),
+    }, { stage: 'memory_facts' }, result.llmCalls ??= []), signal, until);
+    const { record } = await selectFacts({ entries, files, findings: result.allJudgedFindings ?? result.findings, readLines, symbolText, client: ranking, checkTime });
+    checkTime();
     return record;
   } catch {
-    core.warning('Could not select facts for the round record. The review continues without them.');
+    if (!signal.aborted) core.warning('Could not select facts for the round record. The review continues without them.');
     return undefined;
+  } finally {
+    clearTimeout(timer);
   }
 }

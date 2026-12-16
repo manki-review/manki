@@ -72,7 +72,7 @@ File and symbol matches come before repo-wide facts, then higher scores and more
 
 The [round record](how-reviews-work.md#round-records) keeps IDs under `memory.facts`. The `considered` list includes matches before validation and `voided` lists those that failed it. The `finder` and `judge` lists show what would fit, with estimates in `finderTokens` and `judgeTokens`. The `overCap` count covers valid facts outside the finder budget. The `calls` count covers ranking attempts, with usage under `memory_facts`. The `sent`, `citedByFinder` and `citedByJudge` lists stay empty. No candidate earns a hit or a score change.
 
-If Manki cannot read the store or check the head in time, the review continues without the fact record. A record too large to post can also leave out `memory.facts`, with the omission listed in `meta.omitted`.
+The shadow pass has at most 2% of the elapsed review time, capped at 5 seconds and the time left in the round. Reads, validation and ranking share that budget. If a read fails or the budget runs out, the review continues without the fact record. A record too large to post can also leave out `memory.facts`, with the omission listed in `meta.omitted`.
 
 ## Memory entries
 

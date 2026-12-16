@@ -129,11 +129,12 @@ export function anchorOf(file: string, lines: readonly string[], start: number, 
 }
 
 /** Returns where the anchored lines are in `lines`, the match nearest to where they were, or nothing when they changed. */
-export function locate(anchor: Anchor, lines: readonly string[]): { start: number; end: number } | undefined {
+export function locate(anchor: Anchor, lines: readonly string[], checkTime?: () => void): { start: number; end: number } | undefined {
   const end = anchor.line + anchor.length - 1;
   if (hashFileLines(lines, anchor.line, end) === anchor.hash) return { start: anchor.line, end };
   let best: number | undefined;
   for (let start = 1; start + anchor.length - 1 <= lines.length; start++) {
+    checkTime?.();
     if (hashFileLines(lines, start, start + anchor.length - 1) !== anchor.hash) continue;
     if (best === undefined || Math.abs(start - anchor.line) < Math.abs(best - anchor.line)) best = start;
   }

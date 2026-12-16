@@ -162,8 +162,9 @@ jest.mock('./memory', () => ({
 }));
 
 const readEntries = jest.fn().mockResolvedValue([]);
-const MEMORY_STORE: memoryModule.MemoryStore = {
-  name: 'test-owner/review-memory', readEntries, read: jest.fn(), append: jest.fn(), writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn(),
+const MEMORY_STORE = {
+  name: 'test-owner/review-memory', read: jest.fn(), append: jest.fn(), readFixRate: jest.fn(), appendFixRate: jest.fn(),
+  readEntries, writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn(),
 };
 
 jest.mock('./recap', () => ({
@@ -4892,14 +4893,22 @@ describe('runFullReview orchestration', () => {
         { kind: 'fact', status: 'active', id: 7, scope: 'symbol', pattern: 'parse', text: 'A private observation.', file: null, start_line: null, end_line: null, hash: null },
       ]);
       const warning = { severity: 'warning' as const, title: 'Race', file: 'src/app.ts', line: 5, description: 'd', reviewers: ['GPT 6.2 Sol · high'] };
-      jest.mocked(reviewModule.runReview).mockResolvedValue({
-        verdict: 'COMMENT', outcome: 'READY' as const, summary: 'done',
-        usesOutsideDiff: { symbols: [{ name: 'parse', declared: 'src/parser.ts:2', uses: ['src/app.ts:5', 'src/caller.ts:3'] }] },
-        findings: [warning], highlights: [], reviewComplete: true,
-        agentNames: ['GPT 6.2 Sol · high'],
+      jest.mocked(reviewModule.runReview).mockImplementationOnce(async () => {
+        jest.advanceTimersByTime(10_000);
+        return {
+          verdict: 'COMMENT', outcome: 'READY' as const, summary: 'done',
+          usesOutsideDiff: { symbols: [{ name: 'parse', declared: 'src/parser.ts:2', uses: ['src/app.ts:5', 'src/caller.ts:3'] }] },
+          findings: [warning], highlights: [], reviewComplete: true,
+          agentNames: ['GPT 6.2 Sol · high'],
+        };
       });
 
-      await callRunFullReview();
+      jest.useFakeTimers();
+      try {
+        await callRunFullReview();
+      } finally {
+        jest.useRealTimers();
+      }
 
       const call = jest.mocked(ghUtils.postReview).mock.calls[0];
       expect(fixRateModule.readFixRateHistory).toHaveBeenCalledWith(MEMORY_STORE);

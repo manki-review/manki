@@ -8,7 +8,7 @@ import { COMMENT_MARKER, redactSecrets, redactSecretsDeep, sanitizeTokens, withM
 import { CONFIG_PATH, fallbackConfig, loadConfig, resolveModel } from './config';
 import { BENCH_COMMAND, runBenchCommand } from './bench';
 import { REVIEW_COMMAND, runReviewCommand } from './cli';
-import { buildAuthForProvider, createLLMClient, hasAnyProviderCredentials, latestLimits, parseModelSpec, recordCalls, removeSeededAuthFiles, sanitizeLogOutput, withSignal } from './providers';
+import { buildAuthForProvider, createLLMClient, hasAnyProviderCredentials, latestLimits, parseModelSpec, removeSeededAuthFiles, sanitizeLogOutput } from './providers';
 import type { LLMClient, ProviderAuth, ProviderInputs } from './providers';
 import { cancelOpenReviewCheck, CheckReport, completeReviewCheck, failedReport, hasQueuedCheck, outcomeReport, reportCheck, ReviewCheck, startReviewCheck } from './check-run';
 import { extractCurrentCodeWindow, locatePostedFile, locatePostedLine } from './code-window';
@@ -2538,13 +2538,9 @@ async function runFullReview(
     stop.signal.throwIfAborted();
     const { result } = stage;
     const reviewed = withLockfiles(diff, lockfiles);
-    const factBudgetMs = Math.min(30_000, Math.floor(deadline - Date.now()));
-    if (store && factBudgetMs > 0) {
-      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(factBudgetMs)]);
-      const client = result.reviewComplete && clients.dedup
-        ? withSignal(recordCalls(clients.dedup, { stage: 'memory_facts' }, result.llmCalls ??= []), signal)
-        : undefined;
-      run.memoryFacts = await shadowFacts(store, reviewed, result, githubRepoFiles(octokit, owner, repo, commitSha), config.closed_paths ?? [], signal, client);
+    if (store) {
+      run.memoryFacts = await shadowFacts(store, reviewed, result, githubRepoFiles(octokit, owner, repo, commitSha), config.closed_paths ?? [],
+        { startTime, deadline, signal: stop.signal }, result.reviewComplete ? clients.dedup : undefined);
       stop.signal.throwIfAborted();
     }
 

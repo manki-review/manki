@@ -326,7 +326,8 @@ describe('selectFacts', () => {
       verdict: 'APPROVE' as const, summary: '', findings: [], highlights: [], reviewComplete: true, agentNames: [],
     };
     const stop = new AbortController();
-    const select = () => shadowFacts(store, diff, result, { read, list: jest.fn() }, ['closed.ts'], stop.signal);
+    const timing = { startTime: Date.now() - 60_000, deadline: Date.now() + 60_000, signal: stop.signal };
+    const select = () => shadowFacts(store, diff, result, { read, list: jest.fn() }, ['closed.ts'], timing);
     expect(await select()).toMatchObject({ considered: [3, 2, 1], finder: [3, 2, 1], judge: [], calls: 0 });
     expect(read.mock.calls).toEqual([['caller.ts', false], ['src/parse.ts', false]]);
     store.readEntries.mockReturnValueOnce(new Promise(() => {}));
@@ -334,6 +335,45 @@ describe('selectFacts', () => {
     stop.abort();
     expect(await waiting).toBeUndefined();
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['a quick review', 1_049, 60_000, 20],
+    ['a long review', 400_000, 60_000, 5_000],
+    ['little time left', 10_000, 12, 12],
+    ['an expired round', 10_000, 0, 0],
+    ['less than a millisecond to spare', 49, 60_000, 0],
+    ['a cancelled review', 10_000, 60_000, 200],
+  ] as const)('bounds the whole shadow pass including an unresponsive ranking call on %s', async (name, elapsed, left, budget) => {
+    jest.useFakeTimers({ now: elapsed });
+    try {
+      const store = fakeStore(Array.from({ length: 9 }, (_, i) => entry(i + 1, { scope: 'repo', file: null })));
+      store.readEntries.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(store.entries), 3)));
+      const sendMessage = jest.fn<ReturnType<LLMClient['sendMessage']>, Parameters<LLMClient['sendMessage']>>(() => new Promise(() => {}));
+      const stop = new AbortController();
+      const result = { verdict: 'APPROVE' as const, summary: '', findings: [], highlights: [], reviewComplete: true, agentNames: [] };
+      const pending = shadowFacts(store, { files: [], totalAdditions: 0, totalDeletions: 0 }, result, { read: jest.fn(), list: jest.fn() }, [],
+        { startTime: 0, deadline: elapsed + left, signal: stop.signal }, { sendMessage });
+      if (budget === 0) {
+        expect(await pending).toBeUndefined();
+        expect(store.readEntries).not.toHaveBeenCalled();
+        expect(sendMessage).not.toHaveBeenCalled();
+        return;
+      }
+      await jest.advanceTimersByTimeAsync(3);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const options = sendMessage.mock.calls[0][2]!;
+      expect(options.timeoutMs).toBe(budget - 3);
+      expect(options.signal?.aborted).toBe(false);
+      if (name === 'a cancelled review') stop.abort();
+      else await jest.advanceTimersByTimeAsync(budget - 3);
+      expect(await pending).toBeUndefined();
+      expect(options.signal?.aborted).toBe(true);
+      expect(stop.signal.aborted).toBe(name === 'a cancelled review');
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('ranks overflow once, restricts the answer to live ids and keeps deterministic candidates on failure', async () => {
