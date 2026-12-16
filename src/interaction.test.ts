@@ -392,6 +392,15 @@ describe('isReviewRequest', () => {
   it('returns false for text without bot mention', () => {
     expect(isReviewRequest('please review this')).toBe(false);
   });
+
+  it('returns false for remember or forget whose words say review, and true for any other command that does', () => {
+    expect(isReviewRequest('/manki remember we review migrations by hand')).toBe(false);
+    expect(isReviewRequest('@manki forget 7, the review changed')).toBe(false);
+    expect(isBotMentionNonReview('/manki remember we review migrations by hand')).toBe(true);
+    expect(isReviewRequest('@manki help me review this')).toBe(true);
+    expect(isReviewRequest('@manki explain the review findings')).toBe(true);
+    expect(isReviewRequest('@manki please review again')).toBe(true);
+  });
 });
 
 describe('isBotMentionNonReview', () => {

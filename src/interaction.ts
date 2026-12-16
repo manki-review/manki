@@ -1375,9 +1375,13 @@ function mentionsMankiUser(body: string): boolean {
   return /@manki(?![\w-])/i.test(withoutCode(body));
 }
 
+/**
+ * Whether `body` asks Manki for a review: it mentions Manki and the word "review", and is no `remember` or `forget`
+ * command, whose free words may say "review".
+ */
 function isReviewRequest(body: string): boolean {
   const lower = body.toLowerCase();
-  if (!BOT_MENTION_PATTERN.test(lower)) return false;
+  if (!BOT_MENTION_PATTERN.test(lower) || ['remember', 'forget'].includes(parseCommand(body).type)) return false;
   const afterMention = lower.replace(
     new RegExp(BOT_MENTION_PATTERN.source, 'g'), ''
   );
@@ -1385,12 +1389,7 @@ function isReviewRequest(body: string): boolean {
 }
 
 function isBotMentionNonReview(body: string): boolean {
-  const lower = body.toLowerCase();
-  if (!BOT_MENTION_PATTERN.test(lower)) return false;
-  const afterMention = lower.replace(
-    new RegExp(BOT_MENTION_PATTERN.source, 'g'), ''
-  );
-  return !/\breview\b/.test(afterMention);
+  return hasBotMention(body) && !isReviewRequest(body);
 }
 
 /**
