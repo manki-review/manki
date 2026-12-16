@@ -121,7 +121,7 @@ export async function maintainMemory(pr: Merge, ctx: Maintenance): Promise<void>
       for (const path of paths) changed.set(path, filename);
     }
   }
-  const kept: MemoryEntry[] = [];
+  let kept: MemoryEntry[] = [];
   for (const entry of entries) {
     if (entry.file && (closed.has(entry.file) || findClosedPattern(entry.file, closedPaths))) continue;
     const path = entry.file && changed.get(entry.file);
@@ -133,7 +133,12 @@ export async function maintainMemory(pr: Merge, ctx: Maintenance): Promise<void>
     }
   }
   const changes = counterChanges(kept, ctx.outcomes);
-  if (changes.length) await store.useEntries(changes);
+  if (changes.length) {
+    await store.useEntries(changes);
+    // The pair check compares snapshots after the call, so a counted entry must be read again.
+    const ids = new Set(kept.map(e => e.id));
+    kept = (await store.readEntries()).filter(e => ids.has(e.id) && e.status === 'active');
+  }
 
   const date = new Date(merged);
   date.setUTCHours(0, 0, 0, 0);
