@@ -75,6 +75,7 @@ At run time, `runReview` in `src/review.ts` calls dedup before the judge:
 - `src/reply-check.ts`: the code checks on a thread reply's structured answer (`checkReply`): its outcome's proof, the statements it lists, and a fix it places in another pull request (`checkFixedElsewhere`).
 - `src/state.ts`: the approval check after a thread or review changes.
 - `src/index.ts`: top-level orchestration per dispatched event (`src/dispatch.ts`).
+- `src/mcp-server.ts` and `src/tool-steps.ts`: the tool server and the Claude CLI step hook a model call starts. `npm run build` bundles each from its own entry (`src/mcp-server-main.ts`, `src/step-hook-main.ts`, through `scripts/build-helpers.js`) into `dist/mcp-server.js` and `dist/step-hook.js`, so they load only their own code. Whatever those two modules import lands in every such process, so keep heavy modules such as `src/github.ts` out of them.
 - `action.yml`: action inputs/outputs.
 
 The `effort` level maps to provider-specific thinking or reasoning settings inside each client's `sendMessage`.
