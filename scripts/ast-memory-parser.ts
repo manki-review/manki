@@ -83,11 +83,15 @@ export function withParser(signal: AbortSignal, search: (parser: SearchParser) =
     const active = AbortSignal.any([signal, disconnected.signal]);
     active.throwIfAborted();
     const parser = new SearchParser(active);
+    let output: string;
     try {
-      return await search(parser);
-    } finally {
-      await parser.stop();
+      output = await search(parser);
+    } catch (error) {
+      await parser.stop().catch(() => undefined);
+      throw error;
     }
+    await parser.stop();
+    return output;
   });
   tail = result.then(() => undefined, () => undefined);
   return result;

@@ -69,7 +69,7 @@ describe('ast-memory', () => {
     await expect(withParser(controller.signal, async parser => {
       await parser.find('rust', 'fail', 'x', 1);
       return 'unreachable';
-    })).rejects.toThrow('parser failed');
+    })).rejects.toThrow('parser exited before replying');
     await expect(withParser(controller.signal, async parser => {
       await parser.find('rust', 'x', 'x', 1);
       controller.abort();
