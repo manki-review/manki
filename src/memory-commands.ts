@@ -47,6 +47,22 @@ const REFUSALS: Readonly<Record<MemoryRefusal, string>> = {
 /** Why a fact posted on an issue was refused for its scope. An issue has no PR files or review threads. */
 const ISSUE_SCOPE = 'it could not be tied to code. On an issue a fact can name a function or type, or name no code for a fact about the whole repository';
 
+const NAMES_CLOSED_FILE = 'it names a file that `closed_paths` closes, which memory never cites';
+
+/**
+ * Whether `words` name a file `closedPaths` closes: by a path anywhere in the repository, or by the file name of a
+ * closed file in `prFiles`. A word counts as a path when it holds a `/` or a `.`. A `:` or `#` and what follows, such as
+ * a line number, is not part of it.
+ */
+function namesClosedFile(words: string, prFiles: readonly string[], closedPaths: readonly string[]): boolean {
+  if (closedPaths.length === 0) return false;
+  const paths = words.split(/[\s`'"()<>[\]{},;!?]+/)
+    .map(word => word.replace(/[:#].*$/, '').replace(/\.+$/, '').replace(/^\/+/, ''))
+    .filter(word => /[/.]/.test(word));
+  return paths.some(path => findClosedPattern(path, closedPaths) !== undefined)
+    || namesAnyFile(words, prFiles.filter(file => findClosedPattern(file, closedPaths)));
+}
+
 /** Returns the words of the `/manki remember` command in `body` as written, after the command. */
 export function rememberedWords(body: string): string {
   return body.match(/(?:@manki-review|@manki|\/manki)\s+remember\b([\s\S]*)/i)?.[1].trim() ?? '';
@@ -67,14 +83,11 @@ export async function remember(
     const opened = memory ? await memory.open() : { skip: MEMORY_OFF };
     if ('skip' in opened) return `Nothing was saved, since ${opened.skip}.`;
     const { origin: posted, ref } = await at();
-    // A closed file's name never reaches the check, so no inferred scope can name or match it. Words that name one are
-    // refused here, since the check could otherwise give them the whole repository. A thread on a closed file reads as
-    // citing no code, which refuses the fact before the check.
-    let origin = posted;
-    if (posted.from === 'comment') {
-      if (namesAnyFile(words, posted.prFiles.filter(file => findClosedPattern(file, opened.closedPaths)))) return savedNote({ outcome: 'refused', reason: 'scope' }, posted);
-      origin = { ...posted, prFiles: posted.prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) };
-    }
+    // The check never sees a closed file's name, so words that name one are refused here. A thread on a closed file
+    // reads as citing no code, which refuses the fact before the check.
+    const prFiles = posted.from === 'comment' ? posted.prFiles : [];
+    if (namesClosedFile(words, prFiles, opened.closedPaths)) return `Nothing was saved, since ${NAMES_CLOSED_FILE}.`;
+    const origin = posted.from === 'comment' ? { ...posted, prFiles: prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) } : posted;
     const files = openRepoFiles(githubRepoFiles(octokit, owner, repo, ref), opened.closedPaths);
     const saved = await saveMemory(
       { kind: 'fact', words, origin, source: { url, by } },

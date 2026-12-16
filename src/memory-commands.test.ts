@@ -63,7 +63,7 @@ describe('memory commands', () => {
     jest.mocked(saveMemory).mockImplementation(jest.requireActual<typeof import('./memory-entries')>('./memory-entries').saveMemory);
     const sendMessage = jest.fn(async () => ({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'glob', pattern: 'src/secret*' }) }));
     const store = { readEntries: jest.fn(async () => []), writeEntry: jest.fn() };
-    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts'] }) };
+    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**'] }) };
     const at = async () => ({ origin: { from: 'comment' as const, prFiles: ['src/secret.ts', 'src/parse.ts'] }, ref: 'head-sha' });
 
     expect(await remember(octokit, 'o', 'r', INPUT, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
@@ -74,11 +74,26 @@ describe('memory commands', () => {
     expect(store.writeEntry).not.toHaveBeenCalled();
 
     // Words that name a closed file are refused before the check, so an answer of `repo` cannot save them repo-wide.
+    // That holds for a closed file of the PR named by its file name, for one the PR does not touch, on an issue and in
+    // a thread.
     sendMessage.mockClear().mockResolvedValue({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'repo' }) });
-    const namingClosed = { ...INPUT, words: 'src/secret.ts loads keys lazily.' };
-    expect(await remember(octokit, 'o', 'r', namingClosed, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
+    const refused = 'Nothing was saved, since it names a file that `closed_paths` closes, which memory never cites.';
+    const onIssue = async () => ({ origin: { from: 'comment' as const, prFiles: [] }, ref: 'main' });
+    for (const [words, place] of [
+      ['secret.ts loads keys lazily.', at],
+      ['vendor/keys/main.pem is rotated monthly.', at],
+      ['`src/secret.ts:12` loads keys lazily.', onIssue],
+      ['See /vendor/keys/README.md#rotation, (vendor/keys/old.pem).', onIssue],
+      ['./src/secret.ts loads keys lazily.', async () => AT],
+    ] as const) {
+      expect(await remember(octokit, 'o', 'r', { ...INPUT, words }, place, memory)).toBe(refused);
+    }
     expect(sendMessage).not.toHaveBeenCalled();
     expect(store.writeEntry).not.toHaveBeenCalled();
+
+    // Words that only look like paths, or name an open file beside a closed folder, reach the check.
+    await remember(octokit, 'o', 'r', { ...INPUT, words: 'vendor/README.md and https://example.com/keys say e.g. keys rotate...' }, onIssue, memory);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
 
     // A thread on a closed file cites no code it may read, so the fact is refused before the check.
     sendMessage.mockClear();
