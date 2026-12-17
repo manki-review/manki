@@ -59,7 +59,7 @@ export function parsePsOutput(output: string): ProcessRow[] {
 }
 
 /** Lists the running processes, or `undefined` on a platform this cannot read. Linux reads `/proc`, since a slim runner image has no `ps`. */
-async function listProcesses(): Promise<ProcessRow[] | undefined> {
+export async function listProcesses(): Promise<ProcessRow[] | undefined> {
   if (process.platform === 'linux') {
     const pids = (await readdir('/proc')).filter(name => /^\d+$/.test(name)).map(Number);
     // A process can exit between the listing and the read.
