@@ -7,7 +7,8 @@ const GIB = 1024 ** 3;
 const base = makeRoundContext(1);
 const runner = { memoryLimitBytes: 8 * GIB, peakCliProcesses: 2, peakMemoryBytes: GIB };
 const usage = { wallClockMs: 100, llmCalls: [{ model: 'gpt-5', stage: 'reviewer' }] };
-const line = (sourceId: number, fields: object) => JSON.stringify({ kind: 'round', sourceId, record: { ...base, ...fields } });
+const configured = { models: { judge: 'gpt-5' }, routing: { reviewers: [{ provider: 'openai' }] } };
+const line = (sourceId: number, fields: object) => JSON.stringify({ kind: 'round', sourceId, record: { ...base, ...configured, ...fields } });
 
 describe('offline RAM report', () => {
   it('reads full review history, counts explicit cuts and malformed parts, and keeps missing diagnostics distinct from zero', async () => {
@@ -20,7 +21,7 @@ describe('offline RAM report', () => {
       line(4, { runner: { peakCliProcesses: 0 }, usage: { durationMs: 999 } }),
       line(5, {
         runner: { peakMemoryBytes: 2 * GIB, peakCliProcesses: -1, memory: { samples: 'many', peak: { treeBytes: 'x' } } },
-        usage: { wallClockMs: 50, llmCalls: [{ model: 5 }] }, comparisons: [{ kind: 'field' }],
+        usage: { wallClockMs: 50, llmCalls: [{ failed: 5 }] }, comparisons: [{ kind: 'field' }],
       }),
       '{"kind":"reply"}', '{"kind":"undecoded"}', 'broken', '', '{"kind":"round","record":null}',
       line(6, { meta: { ...base.meta, omitted: 'runner' } }),
@@ -121,12 +122,12 @@ describe('offline RAM report', () => {
     const meta = { ...base.meta, mankiCommit: sha };
     const history = [
       line(1, { runner, usage, comparisons: [{ kind: 'field', status: 'answered' }] }),
-      line(2, { runner, usage: { wallClockMs: 106, llmCalls: [...usage.llmCalls, { failed: true }] }, meta, comparisons: [{ kind: 'field', status: 'cut' }] }),
+      line(2, { runner, usage: { wallClockMs: 106 }, meta: { ...meta, omitted: ['usage.llmCalls'] }, comparisons: [{ kind: 'field', status: 'cut' }] }),
       line(3, { runner, usage, meta, diff: { lines: 801 } }), line(4, { runner, usage, meta, slicing: { files: [1, 1] } }),
       line(5, { runner: { ...runner, peakCliProcesses: 3 }, usage, meta }),
       line(6, { runner: { ...runner, memoryLimitBytes: GIB }, usage, meta }),
-      line(7, { runner }), line(8, { runner, meta }),
-      ...[{}, { meta }].map((fields, i) => line(9 + i, { runner: { peakCliProcesses: 2, memoryBytes: 16 * GIB }, usage, ...fields })),
+      line(7, { runner, usage, routing: undefined }), line(8, { runner, usage, meta, routing: undefined }),
+      ...[{}, { meta }].map((fields, i) => line(9 + i, { runner: { peakCliProcesses: 2, memoryBytes: 16 * GIB }, usage, models: { judge: 'openai/my-deployment' }, ...fields })),
     ];
     const report = await ramReport(history, undefined, base.meta.mankiVersion);
     expect(report.cohorts).toHaveLength(7);
@@ -137,6 +138,19 @@ describe('offline RAM report', () => {
       { metric: 'wallClockMs', stat: 'p95', delta: 6, ratio: 1.06, regression: true },
       { metric: 'siblingChecks', stat: 'p50', delta: -1, ratio: 0, regression: true },
     ]));
+    const models = { planner: 'gemini-3', judge: 'openai/my-deployment', dedup: 'claude-x' };
+    for (const [fields, providers] of [
+      [{ models }, 'anthropic+openai'],
+      [{ models, planner: { source: 'planner' } }, 'anthropic+gemini+openai'],
+      [{ models, planner: { source: 'heuristic_fallback' } }, 'anthropic+gemini+openai'],
+      [{ models: { judge: 'gpt-5', refuterPair: 'gemini-3' } }, 'gemini+openai'],
+      [{ models: { judge: 'gpt-5', fallbacks: [{ fallbackModel: 'anthropic/custom' }] } }, 'anthropic+openai'],
+      [{ routing: { reviewers: [{ provider: 'openai' }, { provider: 'anthropic' }] } }, 'anthropic+openai'],
+      [{ models: { judge: 'custom' } }, 'openai+unknown'],
+      [{ routing: undefined }, null],
+    ] as const) {
+      expect((await ramReport([line(1, fields)])).cohorts[0].workload.providers).toBe(providers);
+    }
     await expect(ramReport(history, undefined, '0.0.1')).rejects.toThrow('Baseline absent');
   });
 });

@@ -87,8 +87,12 @@ without durations as missing. Calls without step telemetry supply no steps.
 ## Compare builds
 
 `builds` uses the full Manki build SHA when recorded and the release version otherwise.
-`cohorts` splits those summaries by memory limit, observed provider mix, peak CLI count,
+`cohorts` splits those summaries by memory limit, configured provider mix, peak CLI count,
 first or later round, slicing and diff size (under 300, 300–800, over 800 lines).
+The mix covers the round's finders, judge and dedup, plus the planner and second refuter
+when they ran. It comes from `routing` and `models`, which stay when a record is cut. A stage
+that moved to a fallback provider shows only while `models.fallbacks` is kept. A record
+without `routing` has no known mix.
 
 Pass an exact build or release as `--baseline` to compare matching cohorts with known
 dimensions. The memory limit is the machine's memory when the runner sets no limit.

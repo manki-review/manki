@@ -34,7 +34,7 @@ const memory = z.object({
   })),
 });
 const call = z.object({
-  model: z.string().optional(), startMs: reading, elapsedMs: reading, failed: z.boolean().optional(),
+  startMs: reading, elapsedMs: reading, failed: z.boolean().optional(),
   toolSteps: part(z.array(z.object({ tool: z.string(), durationMs: reading }))),
 });
 const check = z.object({ status: z.string(), reused: z.boolean().optional() });
@@ -45,6 +45,12 @@ const round = z.object({
     round: reading, incomplete: z.boolean().optional(), outcome: z.string().optional(),
     omitted: z.array(z.string()).optional(), compacted: z.array(z.string()).optional(),
   }),
+  planner: part(z.object({ source: z.string() })),
+  models: part(z.object({
+    planner: z.string().optional(), judge: z.string(), refuterPair: z.string().optional(), dedup: z.string().optional(),
+    fallbacks: z.array(z.object({ fallbackModel: z.string() })).optional(),
+  })),
+  routing: part(z.object({ reviewers: z.array(z.object({ provider: z.string() })) })),
   runner: part(z.object({
     memoryBytes: reading, memoryLimitBytes: reading, peakMemoryBytes: reading, peakCliProcesses: reading, memory: part(memory),
   })),
@@ -101,6 +107,18 @@ function provider(model: string) {
   }
 }
 
+/** Returns the providers the round's stages were set up with, or null when the record does not name them all. */
+function configuredProviders({ planner, models, routing }: z.infer<typeof round>) {
+  if (!planner || !models || !routing?.reviewers.length) return null;
+  // The record names the planner's model even when no planner was called.
+  const plannerRan = planner.source === 'planner' || planner.source === 'heuristic_fallback';
+  const specs = [
+    plannerRan ? models.planner : undefined, models.judge, models.refuterPair, models.dedup,
+    ...(models.fallbacks ?? []).map(f => f.fallbackModel),
+  ].flatMap(spec => spec ?? []);
+  return [...new Set([...routing.reviewers.map(r => r.provider), ...specs.map(provider)])].sort().join('+');
+}
+
 function observe(record: z.infer<typeof round>, run?: Workflow) {
   const { meta, runner, usage, comparisons } = record;
   const mem = runner?.memory;
@@ -108,13 +126,11 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const group = mem?.cgroup;
   const calls = usage?.llmCalls;
   const steps = calls?.flatMap(c => c.toolSteps ?? []);
-  // A failed call records no model, so it says nothing about the provider mix.
-  const models = calls?.flatMap(c => c.model ?? []);
   const lines = record.diff?.lines;
   const build = meta.mankiCommit || meta.mankiVersion || null;
   const workload = {
     limitBytes: runner?.memoryLimitBytes ?? group?.limitBytes ?? runner?.memoryBytes ?? null,
-    providers: models?.length ? [...new Set(models.map(provider))].sort().join('+') : null,
+    providers: configuredProviders(record),
     peakClis: runner?.peakCliProcesses ?? null,
     firstRound: meta.round == null ? null : meta.round === 1,
     diffSize: lines == null ? null : lines < 300 ? 'small' : lines <= 800 ? 'medium' : 'large',
