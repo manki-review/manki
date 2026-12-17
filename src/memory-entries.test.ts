@@ -462,7 +462,7 @@ describe('maintainMemory', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it('counts a real hide or confirmed citation once, gives contradictions precedence and ignores all shadow selections', async () => {
+  it('counts a real hide or confirmed citation once, gives contradictions precedence, ignores all shadow selections and still pairs a counted entry', async () => {
     const { store, run } = merge([entry(1, decision), entry(2), entry(3, { file: 'b' }), entry(4, { ...decision, file: 'c' })]);
     const shadow = { finder: [2], judge: [2], sent: [], citedByFinder: [], citedByJudge: [] };
     const facts = { ...shadow, sent: [2, 3], citedByFinder: [2], citedByJudge: [3] };
@@ -479,6 +479,15 @@ describe('maintainMemory', () => {
       { id: 1, hit: true, score: 1 }, { id: 2, hit: true, score: 1 },
       { id: 3, hit: false, score: -1 }, { id: 4, hit: false, score: -1 },
     ]]]);
+
+    const pair = merge([entry(1), entry(2)]);
+    // A new object, so a snapshot taken before the count differs from the stored entry.
+    pair.store.useEntries.mockImplementation(async () => {
+      pair.store.entries[1] = { ...pair.store.entries[1], score: 3, hits: 1, last_hit: pr.mergedAt };
+    });
+    await pair.run([fact]);
+    expect(pair.store.mergeEntry.mock.calls).toEqual([[1, entry(2).sources[0], entry(2).text]]);
+    expect(pair.store.retireEntry.mock.calls).toEqual([[2]]);
   });
 
   it('skips incompatible anchors, multi-source donors, later merges of the week and reruns', async () => {
