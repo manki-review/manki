@@ -81,6 +81,8 @@ describe('findRelatedWork', () => {
     expect(closed.items.find(i => i.number === 20)?.files).toEqual(['src/a.ts']);
     // The declared names come first, the generic `value` is left out, and the conventional prefix is not searched.
     expect(search).toHaveBeenCalledWith({ q: 'repo:o/r is:issue is:open (fetchLinkedIssues OR overlapping OR requests)', per_page: 6, request });
+    await findRelatedWork(octokit, target(diff, { title: 'custom-type(review)!: flag overlapping pull requests' }));
+    expect(search).toHaveBeenLastCalledWith({ q: 'repo:o/r is:issue is:open (fetchLinkedIssues OR overlapping OR requests)', per_page: 6, request });
     expect(work.items.filter(i => i.kind === 'issue')).toEqual([{ kind: 'issue', number: 42, title: 'Duplicate PRs go unnoticed', excerpt: '' }]);
     expect(work.skipped).toBeUndefined();
     // A body that links the issue by its URL links it as well.
