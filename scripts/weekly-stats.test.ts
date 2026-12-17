@@ -44,6 +44,7 @@ describe('weekly review statistics', () => {
     const records = prs.map(pr => prRecords(target, pr, { reviews: [], threadComments: [] }));
     const usageReport = memoryUsage(records, lines);
     expect(usageReport).toContain('| Merges | 2/4 | 7 | 2 | 2 | 0 | 0.0055 |');
+    expect(usageReport).toContain('A merge without a completed review round records no usage');
     expect(usageReport).toContain('| Completed rounds | 0/0 | - | - | - | - | - |');
     expect(memory).toContain('| decision | 2 | 1 | 2 | 1 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |');
     expect(memory).toContain('| fact | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 0 |');
