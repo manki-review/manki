@@ -217,22 +217,50 @@ function oneLine(value: unknown, max: number): string | null {
   return line && line.length <= max ? line : null;
 }
 
+/** Returns `text` with each URL-encoded run decoded, where it is valid, and one `/` for each run of `/` and `\`. */
+function withPlainPaths(text: string): string {
+  return text.replace(/(?:%[\da-f]{2})+/gi, run => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  }).replace(/[\\/]+/g, '/');
+}
+
 /**
- * Returns the words of `text` that can be paths: runs of letters, digits and `_ . - / \\ @ + ~ %`, with `/` for `\\`,
- * without a leading `/` or `./` and a trailing `.`. A word in the `_` of markdown emphasis also counts without them.
+ * What separates the words of a text that can be paths. A file name can hold most punctuation, so no single set fits:
+ * the first keeps only common path characters, the second keeps names such as `$id.tsx` and `(auth)/[id].tsx` whole, and
+ * the third also finds `app/[id].tsx` in `(app/[id].tsx)` and in a link with a query.
+ */
+const PATH_SEPARATORS = [/[^\p{L}\p{N}_.\-/@+~%]+/u, /[\s"'`,;:|<>#*]+/, /[\s"'`,;:|<>#*()=?!&]+/];
+
+/**
+ * Returns the words of `text` that can be paths, split at each of `PATH_SEPARATORS`, without a leading `/` or `./` and a
+ * trailing `.`. A word with markdown or other punctuation at its edges, such as `~~a.ts~~`, also counts without it.
  */
 export function pathWords(text: string): string[] {
-  return (text.match(/[\p{L}\p{N}_.\-/\\@+~%]+/gu) ?? []).flatMap(run => {
-    const word = run.replace(/\\/g, '/').replace(/^(?:\.?\/)+/, '').replace(/\.+$/, '');
-    const bare = word.replace(/^_+|_+$/g, '');
+  const plain = withPlainPaths(text);
+  return PATH_SEPARATORS.flatMap(separator => plain.split(separator)).flatMap(run => {
+    const word = run.replace(/^(?:\.?\/)+/, '').replace(/\.+$/, '');
+    const bare = word.replace(/^[_~+@%-]+|[_~+@%.-]+$/g, '');
     return bare === word ? [word] : [word, bare];
   }).filter(Boolean);
 }
 
-/** Whether a whole word of `words` is the path or the file name of any of `files`. */
+/**
+ * Whether `words` hold the path or the file name of any of `files`, but not inside a longer name. A file name at the end
+ * of another path does not count.
+ */
 export function namesAnyFile(words: string, files: readonly string[]): boolean {
-  const named = new Set(pathWords(words));
-  return files.some(file => named.has(file) || named.has(file.split('/').pop()!));
+  const text = withPlainPaths(words);
+  const holds = (name: string, notAfter: string) =>
+    new RegExp(`(?<!${notAfter})${escapeRegExp(name)}(?![_.\\-@+~$]*[\\p{L}\\p{N}])`, 'u').test(text);
+  return files.map(withPlainPaths).some(file => {
+    const name = file.split('/').pop()!;
+    return text.includes(name)
+      && (holds(file, '[\\p{L}\\p{N}][_.\\-@+~$]*') || holds(name, '[\\p{L}\\p{N}][_.\\-@+~$/]*|[\\])}]/'));
+  });
 }
 
 /**

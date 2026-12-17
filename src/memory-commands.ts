@@ -1,3 +1,5 @@
+import { posix } from 'path';
+
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 
@@ -53,13 +55,15 @@ const NAMES_CLOSED_FILE = 'it names a file that `closed_paths` closes, which mem
 /**
  * Whether `words` name a file `closedPaths` closes: by a path anywhere in the repository, or by the path or file name of
  * one of `closedFiles`. A word that holds a `/` or a `.` is checked as a path, and so is each end of it after a `/`, so
- * a link or a longer path that ends in a closed path names it too.
+ * a link or a longer path that ends in a closed path names it too. An end that leaves the repository, such as `../x`, is
+ * skipped, since `findClosedPattern` counts every such path as closed.
  */
 function namesClosedFile(words: string, closedPaths: readonly string[], closedFiles: readonly string[]): boolean {
   if (closedPaths.length === 0) return false;
   const paths = pathWords(words).filter(word => /[/.]/.test(word))
-    .flatMap(word => word.split('/').map((_, i, parts) => parts.slice(i).join('/')));
-  return paths.some(path => path && findClosedPattern(path, closedPaths) !== undefined) || namesAnyFile(words, closedFiles);
+    .flatMap(word => word.split('/').map((_, i, parts) => parts.slice(i).join('/')))
+    .filter(path => path && !/^(?:\.\.)?(?:\/|$)/.test(posix.normalize(path)));
+  return paths.some(path => findClosedPattern(path, closedPaths) !== undefined) || namesAnyFile(words, closedFiles);
 }
 
 /** Returns the words of the `/manki remember` command in `body` as written, after the command. */

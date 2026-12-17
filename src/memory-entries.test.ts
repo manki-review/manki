@@ -240,6 +240,7 @@ describe('saveMemory', () => {
       ['a symbol the words do not name', 'The parser is fuzzed.', { scope: 'symbol', pattern: 'parse' }, 'scope'],
       ['repo for words that name a PR file', 'parse.ts is fuzzed.', { scope: 'repo' }, 'scope'],
       ['repo for words that name a PR file by its path', 'See `src/parse.ts:3`.', { scope: 'repo' }, 'scope'],
+      ['repo for words that name a PR file with punctuation in its name', 'See app/[id].tsx.', { scope: 'repo' }, 'scope', ['app/[id].tsx']],
       ['repo with cited lines', 'Empty input is handled.', { scope: 'repo', file: 'src/parse.ts', start_line: 3, end_line: 3 }, 'scope'],
       ['a scope of lines', 'Empty input is handled.', { scope: 'lines' }, 'scope'],
       ['no scope', 'Empty input is handled.', {}, 'scope'],

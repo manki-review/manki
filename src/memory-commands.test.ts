@@ -63,7 +63,7 @@ describe('memory commands', () => {
     jest.mocked(saveMemory).mockImplementation(jest.requireActual<typeof import('./memory-entries')>('./memory-entries').saveMemory);
     const sendMessage = jest.fn(async () => ({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'glob', pattern: 'src/secret*' }) }));
     const store = { readEntries: jest.fn(async () => []), writeEntry: jest.fn() };
-    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**', '/lib/creds.ts'], closedFiles: ['src/secret.ts', 'vendor/keys/creds.ts', 'lib/creds.ts'] }) };
+    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**', '/lib/creds.ts', 'src/routes/$id.tsx', 'app/\\[id\\].tsx', 'docs/Secret Plan.md'], closedFiles: ['src/secret.ts', 'vendor/keys/creds.ts', 'lib/creds.ts', 'docs/Secret Plan.md'] }) };
     const at = async () => ({ origin: { from: 'comment' as const, prFiles: ['src/secret.ts', 'src/parse.ts'] }, ref: 'head-sha' });
 
     expect(await remember(octokit, 'o', 'r', INPUT, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
@@ -75,8 +75,8 @@ describe('memory commands', () => {
 
     // Words that name a closed file are refused before the check, so an answer of `repo` cannot save them repo-wide.
     // That holds for a closed file of the PR named by its file name, either name of a closed rename, a closed file the
-    // PR does not touch, a path in markdown emphasis, after a `:` or at the end of a link, on an issue and in a thread
-    // on an open file.
+    // PR does not touch, a path in markdown emphasis, after a `:`, URL-encoded or at the end of a link, a name that
+    // holds punctuation or a space, on an issue and in a thread on an open file.
     sendMessage.mockClear().mockResolvedValue({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'repo' }) });
     const refused = 'Nothing was saved, since it names a file that `closed_paths` closes, which memory never cites.';
     const onIssue = async () => ({ origin: { from: 'comment' as const, prFiles: [] }, ref: 'main' });
@@ -92,16 +92,32 @@ describe('memory commands', () => {
       ['__src/secret.ts__ loads keys lazily.', onIssue],
       ['Rotation is in path=vendor/keys/a.pem|see:vendor/keys/b.pem.', onIssue],
       ['See https://github.com/o/r/blob/main/vendor/keys/a.pem for it.', onIssue],
+      ['~~vendor/keys/a.pem~~ is rotated.', onIssue],
+      ['~~src/secret.ts~~ loads keys lazily.', onIssue],
+      ['See vendor%2Fkeys%2Fa.pem.', onIssue],
+      ['../vendor/keys/a.pem is rotated.', onIssue],
+      ['src/routes/$id.tsx loads keys lazily.', onIssue],
+      ['Keys load lazily (see app/[id].tsx).', onIssue],
+      ['See https://github.com/o/r/blob/main/app/%5Bid%5D.tsx?plain=1#L3.', onIssue],
+      ['docs/Secret Plan.md says it.', onIssue],
+      ['[The plan](docs/Secret%20Plan.md) says it.', onIssue],
+      ['Secret Plan.md, 100%ff sure.', onIssue],
     ] as const) {
       expect(await remember(octokit, 'o', 'r', { ...INPUT, words }, place, memory)).toBe(refused);
     }
     expect(sendMessage).not.toHaveBeenCalled();
     expect(store.writeEntry).not.toHaveBeenCalled();
 
-    // Words that only look like paths, name an open file beside a closed folder, or hold a closed file name inside a
-    // longer name, reach the check.
-    await remember(octokit, 'o', 'r', { ...INPUT, words: 'vendor/README.md, mysecret.ts and https://example.com/keys say e.g. keys rotate...' }, onIssue, memory);
-    expect(sendMessage).toHaveBeenCalledTimes(1);
+    // Words that only look like paths, name an open file beside a closed folder or by a relative path, or hold a closed
+    // file name inside a longer name or at the end of another path, reach the check.
+    const open = [
+      'vendor/README.md, mysecret.ts and https://example.com/keys say e.g. keys rotate...',
+      'my_secret.ts, my-secret.ts, secret.ts.bak, other/secret.ts and [id]/secret.ts load keys lazily.',
+      '../shared/config.ts, ./../config.ts and ~/config.ts load keys lazily.',
+      'src//parse.ts loads keys lazily.',
+    ];
+    for (const words of open) await remember(octokit, 'o', 'r', { ...INPUT, words }, onIssue, memory);
+    expect(sendMessage).toHaveBeenCalledTimes(open.length);
 
     // A thread on a closed file cites no code it may read, so the fact is refused before the check.
     sendMessage.mockClear();
