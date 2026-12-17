@@ -6,7 +6,7 @@ import type * as github from '@actions/github';
 import { findClosedPattern } from './diff';
 import { sanitizeForPromptEmbed } from './memory';
 import type { MemoryEntry, MemoryStore, MemoryUse } from './memory';
-import { hashFileLines, mayMerge } from './memory-entries';
+import { mayMerge } from './memory-entries';
 import type { ReadLines } from './memory-merge';
 import { locate } from './memory-rules';
 import type { LLMClient } from './providers';
@@ -83,22 +83,24 @@ async function firstMerge({ octokit, owner, repo }: Maintenance, pr: Merge, mond
   return false;
 }
 
-/** A file that is missing at a known merge commit is gone. A read failure gives no evidence either way. */
-async function atMerge(entry: MemoryEntry, file: string, pr: Merge, { store, readLines }: Maintenance): Promise<MemoryEntry | undefined> {
-  const lines = await readLines(pr.mergedSha, file);
+/**
+ * Returns `entry` as it stands after the merge, moved along with its code, or nothing when its place is gone or unknown.
+ * Only a place the default branch had just before the merge can be gone. `/manki remember` can cite code that only an
+ * open PR has, and such an entry stays as it is. A failed read throws, since it gives no evidence either way.
+ */
+async function atMerge(
+  entry: MemoryEntry, file: string, pr: Merge, { store, readLines }: Maintenance, linesBefore: () => Promise<string[] | undefined>,
+): Promise<MemoryEntry | undefined> {
   const { scope, hash, start_line: start, end_line: end } = entry;
-  if (lines && hash === null && start === null && end === null && scope !== 'lines') {
-    return file === entry.file ? entry : store.moveEntry(entry.id, { scope, file, hash, start_line: null, end_line: null });
+  const anchor = hash && start && end && end >= start ? { file, line: start, length: end - start + 1, hash } : undefined;
+  if (!anchor && (scope === 'lines' || hash !== null || start !== null || end !== null)) throw new Error('Incomplete memory anchor');
+  const find = (lines: string[] | undefined) => lines && (anchor ? locate(anchor, lines) : { start: null, end: null });
+  const found = find(await readLines(pr.mergedSha, file));
+  if (found) {
+    if (entry.file === file && found.start === start) return entry;
+    return store.moveEntry(entry.id, { scope, file, hash, start_line: found.start, end_line: found.end });
   }
-  if (lines) {
-    if (!hash || !start || !end || end < start) throw new Error('Incomplete memory anchor');
-    const found = hashFileLines(lines, start, end) === hash ? { start, end } : locate({ file, line: start, length: end - start + 1, hash }, lines);
-    if (found) {
-      if (entry.file === file && found.start === start) return entry;
-      return store.moveEntry(entry.id, { scope, file, hash, start_line: found.start, end_line: found.end });
-    }
-  }
-  await store.removeEntry(entry.id);
+  if (find(await linesBefore())) await store.removeEntry(entry.id);
   return undefined;
 }
 
@@ -107,7 +109,7 @@ async function atMerge(entry: MemoryEntry, file: string, pr: Merge, { store, rea
  * after this merge may already describe a later version of the file. A closed path closes both sides of a rename.
  */
 export async function maintainMemory(pr: Merge, ctx: Maintenance): Promise<void> {
-  const { octokit, owner, repo, store, closedPaths } = ctx;
+  const { octokit, owner, repo, store, readLines, closedPaths } = ctx;
   const merged = Date.parse(pr.mergedAt);
   if (!pr.mergedSha || !Number.isFinite(merged)) return;
   const entries = (await store.readEntries()).filter(e => e.status === 'active' && Date.parse(e.last_hit ?? e.created_at) <= merged);
@@ -123,12 +125,20 @@ export async function maintainMemory(pr: Merge, ctx: Maintenance): Promise<void>
       for (const path of paths) changed.set(path, filename);
     }
   }
+  let parent: Promise<string | undefined> | undefined;
+  // The payload's `base.sha` can be many merges old, so the merge commit's first parent is read instead.
+  const linesBefore = async (file: string) => {
+    parent ??= octokit.rest.git.getCommit({ owner, repo, commit_sha: pr.mergedSha }).then(({ data }) => data.parents[0]?.sha);
+    const ref = await parent;
+    return ref ? readLines(ref, file) : undefined;
+  };
   let kept: MemoryEntry[] = [];
   for (const entry of entries) {
     if (entry.file && (closed.has(entry.file) || findClosedPattern(entry.file, closedPaths))) continue;
-    const path = entry.file && changed.get(entry.file);
+    const { file } = entry;
+    const path = file && changed.get(file);
     try {
-      const current = path ? await atMerge(entry, path, pr, ctx) : entry;
+      const current = path ? await atMerge(entry, path, pr, ctx, () => linesBefore(file)) : entry;
       if (current) kept.push(current);
     } catch (error) {
       core.warning(`Could not check memory entry ${entry.id} at merge: ${sanitizeTokens(String(error))}`);

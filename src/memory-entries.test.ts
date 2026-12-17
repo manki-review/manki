@@ -427,32 +427,47 @@ describe('maintainMemory', () => {
     const list = jest.fn().mockResolvedValue({ data: [] });
     const paginate = jest.fn().mockResolvedValue([]);
     const readLines = jest.fn(async (_ref: string, _file: string): Promise<string[] | undefined> => FILE.split('\n'));
+    const getCommit = jest.fn().mockResolvedValue({ data: { parents: [{ sha: 'before' }] } });
     const run = (outcomes: Parameters<typeof maintainMemory>[1]['outcomes'] = []) => maintainMemory(pr, {
       ...ctx, store, client: () => ctx.client, outcomes, closedPaths: ['private/**'], readLines,
-      octokit: { rest: { pulls: { list, listFiles: jest.fn() } }, paginate } as unknown as typeof ctx.octokit,
+      octokit: { rest: { pulls: { list, listFiles: jest.fn() }, git: { getCommit } }, paginate } as unknown as typeof ctx.octokit,
     });
-    return { store, run, list, paginate, readLines, sendMessage };
+    return { store, run, list, paginate, readLines, getCommit, sendMessage };
   }
 
   it('moves unchanged lines across a rename and removes only proven losses in changed files', async () => {
-    const { run, store, paginate, readLines, sendMessage } = merge([
-      entry(1, decision), entry(2, { ...decision, hash: 'a'.repeat(64) }), entry(3, { file: 'gone.ts' }),
+    const old = FILE.replace('return null', 'return undefined');
+    const { run, store, paginate, readLines, getCommit, sendMessage } = merge([
+      entry(1, decision), entry(2, { ...decision, hash: hashCitedLines(old, 3, 3) }), entry(3, { file: 'gone.ts' }),
       entry(4, { file: 'failed.ts' }), entry(5, { file: 'untouched.ts' }), entry(6, { file: 'hidden.ts' }),
       entry(7, { file: 'gone.ts', created_at: '2026-12-02T00:00:00Z' }), entry(8, { file: 'src/parse.ts' }),
+      // Only an open PR has these lines and this file.
+      entry(9, { ...decision, hash: 'a'.repeat(64) }), entry(10, { file: 'unmerged.ts' }),
     ]);
     paginate.mockResolvedValue([
       { status: 'renamed', previous_filename: 'src/parse.ts', filename: 'new.ts' },
       { status: 'renamed', previous_filename: 'hidden.ts', filename: 'private/a.ts' },
-      { filename: 'gone.ts' }, { filename: 'failed.ts' },
+      { filename: 'gone.ts' }, { filename: 'failed.ts' }, { filename: 'unmerged.ts' },
     ]);
-    readLines.mockImplementation(async (_ref, file) => {
+    readLines.mockImplementation(async (ref, file) => {
       if (file === 'failed.ts') throw new Error('unavailable');
+      if (ref === 'before') return file === 'unmerged.ts' ? undefined : old.split('\n');
       if (file === 'new.ts') return ['// header', ...FILE.split('\n')];
       return undefined;
     });
     store.moveEntry.mockImplementation(async (id, move) => entry(id, move));
+    getCommit.mockRejectedValueOnce(new Error('unavailable'));
     await run();
-    expect(readLines.mock.calls).toEqual(['new.ts', 'new.ts', 'gone.ts', 'failed.ts', 'new.ts'].map(file => ['merged', file]));
+    expect(store.removeEntry).not.toHaveBeenCalled();
+    store.moveEntry.mockClear();
+    readLines.mockClear();
+    await run();
+    expect(readLines.mock.calls).toEqual([
+      ['merged', 'new.ts'], ['merged', 'new.ts'], ['before', 'src/parse.ts'], ['merged', 'gone.ts'], ['before', 'gone.ts'], ['merged', 'failed.ts'],
+      ['merged', 'new.ts'], ['merged', 'new.ts'], ['before', 'src/parse.ts'], ['merged', 'unmerged.ts'], ['before', 'unmerged.ts'],
+    ]);
+    expect(getCommit).toHaveBeenCalledTimes(2);
+    expect(getCommit).toHaveBeenCalledWith(expect.objectContaining({ commit_sha: 'merged' }));
     expect(store.moveEntry.mock.calls).toEqual([
       [1, { file: 'new.ts', scope: 'lines', start_line: 4, end_line: 4, hash: HASH_3 }],
       [8, { file: 'new.ts', scope: 'file', start_line: null, end_line: null, hash: null }],
