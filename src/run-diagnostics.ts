@@ -7,6 +7,7 @@ import * as os from 'os';
 import { basename, join } from 'path';
 import { performance } from 'perf_hooks';
 
+import { childRole, trackChildProcess } from './child-processes';
 import { CgroupFile, ProcessRole, RoundRunner, RunCgroup, RunMemory, RunMemoryPeak } from './types';
 import { formatDuration } from './utils';
 
@@ -43,8 +44,6 @@ const CGROUP_EVENTS = { high: 'high', max: 'max', oom: 'oom', oomKill: 'oom_kill
 let cliProcesses = 0;
 let peakCliProcesses = 0;
 let queuedMs: number | undefined;
-/** The role of each child process Manki started itself, until it ends. */
-const childRoles = new Map<number, { role: ProcessRole }>();
 
 /** One reading of a cgroup's memory files. A file that could not be read is in `missing`, and `max` is unset for no limit. */
 export interface CgroupReading {
@@ -103,7 +102,7 @@ export function commandRole(argv: readonly string[]): ProcessRole {
 
 function processRole(pid: number, argv: readonly string[] | undefined): ProcessRole {
   if (pid === process.pid) return 'main';
-  return childRoles.get(pid)?.role ?? commandRole(argv ?? []);
+  return childRole(pid) ?? commandRole(argv ?? []);
 }
 
 /** Returns how many processes of each role `rows` holds and their memory, with the largest single process. */
@@ -333,19 +332,6 @@ function formatRoles(roles: RunMemoryPeak['roles']): string {
     const sum = roles[role];
     return sum ? [`${role} ${formatMemory(sum.bytes)}${sum.count > 1 ? ` in ${sum.count}` : ''}`] : [];
   }).join(', ');
-}
-
-/**
- * Counts the child process `pid` as one of `role` while it runs, and returns the function that ends that. Calling it
- * twice ends it once, and never ends a later process that got the same pid.
- */
-export function trackChildProcess(pid: number | undefined, role: ProcessRole): () => void {
-  if (pid === undefined) return () => {};
-  const entry = { role };
-  childRoles.set(pid, entry);
-  return () => {
-    if (childRoles.get(pid) === entry) childRoles.delete(pid);
-  };
 }
 
 /** Counts one model CLI process as running, and returns the function that counts it as ended. Calling that twice counts once. */

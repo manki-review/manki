@@ -6,10 +6,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
 import {
   addSample, cgroupOf, cgroupSummary, commandRole, formatRunner, parseProcStatus, parsePsOutput, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
-  startMemorySampler, trackChildProcess, trackCliProcess, treeMemoryBytes,
+  startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
 import { STEP_HOOK_COMMAND } from './tool-steps';
 import { ProcessRole, RoundRunner, RunMemory } from './types';

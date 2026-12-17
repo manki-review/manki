@@ -2,8 +2,8 @@ import { execFile } from 'child_process';
 import { mkdirSync, writeFileSync } from 'fs';
 import { basename, dirname, join, resolve, sep } from 'path';
 
+import { trackChildProcess } from './child-processes';
 import { addedLines, repoPath } from './diff';
-import { trackChildProcess } from './run-diagnostics';
 import { installPinned, makeScratchDir, PinnedDownload } from './tool-install';
 import { DiffFile, PackageVulnerability, StaticSignal } from './types';
 import { SYSTEM_ENV } from './utils';
