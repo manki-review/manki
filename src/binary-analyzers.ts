@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve, sep } from 'path';
 import { trackChildProcess } from './child-processes';
 import { addedLines, repoPath } from './diff';
 import { installPinned, makeScratchDir, PinnedDownload } from './tool-install';
-import { DiffFile, PackageVulnerability, StaticSignal } from './types';
+import { DiffFile, PackageVulnerability, ProcessRole, StaticSignal } from './types';
 import { SYSTEM_ENV } from './utils';
 
 export type BinaryTool = 'gitleaks' | 'osv-scanner' | 'opengrep' | 'actionlint' | 'zizmor' | 'shellcheck';
@@ -113,11 +113,11 @@ export async function installTool(tool: BinaryTool): Promise<string> {
 }
 
 /**
- * Runs a tool without the action's environment, so it never sees a token. `env` adds variables, and `timeoutMs`
- * shortens the time limit. Resolves with the exit code instead of throwing, and with -1 when the tool cannot start or is killed.
+ * Runs a tool without the action's environment, so it never sees a token. `env` adds variables, `timeoutMs`
+ * shortens the time limit, and `role` is the process's role in the memory samples. Resolves with the exit code instead of throwing, and with -1 when the tool cannot start or is killed.
  */
 export function runTool(
-  binary: string, args: string[], cwd: string, { env: extraEnv = {}, timeoutMs = TOOL_TIMEOUT_MS }: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+  binary: string, args: string[], cwd: string, { env: extraEnv = {}, timeoutMs = TOOL_TIMEOUT_MS, role = 'analyzer' }: { env?: NodeJS.ProcessEnv; timeoutMs?: number; role?: ProcessRole } = {},
 ): Promise<ToolResult> {
   const env: NodeJS.ProcessEnv = { HOME: makeScratchDir('home') };
   for (const key of SYSTEM_ENV) {
@@ -131,7 +131,7 @@ export function runTool(
       const code = !error ? 0 : typeof error.code === 'number' ? error.code : -1;
       resolvePromise({ code, stdout, stderr: stderr || error?.message || '' });
     });
-    const ended = trackChildProcess(child.pid, 'analyzer');
+    const ended = trackChildProcess(child.pid, role);
   });
 }
 
