@@ -408,7 +408,7 @@ describe('selectFacts', () => {
 });
 
 describe('maintainMemory', () => {
-  const pr = { number: 42, mergedSha: 'merged', mergedAt: '2026-12-01T00:00:00Z' };
+  const pr = { number: 42, mergedSha: 'merged', mergedAt: '2026-12-01T00:00:00Z', base: 'main' };
   const decision = { kind: 'decision', scope: 'lines', start_line: 3, end_line: 3, hash: HASH_3, severity: 'warning' } as const;
   const attempt = process.env.GITHUB_RUN_ATTEMPT;
   beforeEach(() => {
@@ -502,6 +502,7 @@ describe('maintainMemory', () => {
     process.env.GITHUB_RUN_ATTEMPT = '2';
     await later.run();
     expect(later.list).toHaveBeenCalledTimes(1);
+    expect(later.list).toHaveBeenCalledWith(expect.objectContaining({ base: 'main', state: 'closed' }));
     expect(later.sendMessage).not.toHaveBeenCalled();
   });
 

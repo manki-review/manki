@@ -51,6 +51,8 @@ interface Merge {
   number: number;
   mergedSha: string;
   mergedAt: string;
+  /** The branch the PR was merged into. */
+  base: string;
 }
 
 interface Maintenance {
@@ -64,12 +66,12 @@ interface Maintenance {
   outcomes: readonly MemoryOutcome[];
 }
 
-/** The first merged PR of a UTC week runs the pass. A truncated list cannot establish that a merge was first. */
+/** The first PR merged into `pr.base` in a UTC week runs the pass. A truncated list cannot establish that a merge was first. */
 async function firstMerge({ octokit, owner, repo }: Maintenance, pr: Merge, monday: number): Promise<boolean> {
   if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1) return false;
   const merged = Date.parse(pr.mergedAt);
   for (let page = 1; page <= 3; page++) {
-    const { data } = await octokit.rest.pulls.list({ owner, repo, state: 'closed', sort: 'updated', direction: 'desc', per_page: 100, page });
+    const { data } = await octokit.rest.pulls.list({ owner, repo, base: pr.base, state: 'closed', sort: 'updated', direction: 'desc', per_page: 100, page });
     for (const other of data) {
       if (Date.parse(other.updated_at) < monday) return true;
       if (!other.merged_at) continue;
@@ -101,8 +103,8 @@ async function atMerge(entry: MemoryEntry, file: string, pr: Merge, { store, rea
 }
 
 /**
- * Maintenance runs only at merge, even on a PR with no rounds. Entries created or renewed after this merge may
- * already describe a later version of the file. A closed path closes both sides of a rename.
+ * Maintenance runs only at a merge into the default branch, even on a PR with no rounds. Entries created or renewed
+ * after this merge may already describe a later version of the file. A closed path closes both sides of a rename.
  */
 export async function maintainMemory(pr: Merge, ctx: Maintenance): Promise<void> {
   const { octokit, owner, repo, store, closedPaths } = ctx;

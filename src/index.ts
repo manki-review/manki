@@ -753,9 +753,11 @@ async function handleMergedPullRequest(): Promise<void> {
   const calls: LLMCall[] = [];
   let dedup: LLMClient | undefined;
   const client = () => dedup ??= recordCalls(buildLLMClient(resolveModel(config, 'dedup'), readProviderInputs()), { stage: 'memory' }, calls);
-  if (memory && pr.merged && pr.merge_commit_sha && pr.merged_at) {
+  // An entry that a merge into another branch would move or remove can still match the default branch.
+  const intoDefault = pr.base.ref === github.context.payload.repository?.default_branch;
+  if (memory && intoDefault && pr.merged && pr.merge_commit_sha && pr.merged_at) {
     try {
-      await maintainMemory({ ...merged, mergedAt: pr.merged_at }, {
+      await maintainMemory({ ...merged, mergedAt: pr.merged_at, base: pr.base.ref }, {
         octokit, owner, repo, store: memory, readLines, closedPaths: config.closed_paths ?? [], client,
         // Shadow rounds neither hide findings nor send facts. No candidate earns a use.
         outcomes: [],
