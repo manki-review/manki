@@ -63,7 +63,7 @@ describe('memory commands', () => {
     jest.mocked(saveMemory).mockImplementation(jest.requireActual<typeof import('./memory-entries')>('./memory-entries').saveMemory);
     const sendMessage = jest.fn(async () => ({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'glob', pattern: 'src/secret*' }) }));
     const store = { readEntries: jest.fn(async () => []), writeEntry: jest.fn() };
-    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**', '/lib/creds.ts', 'src/routes/$id.tsx', 'app/\\[id\\].tsx', 'docs/Secret Plan.md'], closedFiles: ['src/secret.ts', 'vendor/keys/creds.ts', 'lib/creds.ts', 'docs/Secret Plan.md'] }) };
+    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**', '/lib/creds.ts', 'src/routes/$id.tsx', 'app/\\[id\\].tsx', 'docs/Secret Plan.md', 'docs/Key Rota.md', '/ops/Old Keys/**', 'runbooks/*.md'], closedFiles: ['src/secret.ts', 'vendor/keys/creds.ts', 'lib/creds.ts', 'docs/Secret Plan.md'] }) };
     const at = async () => ({ origin: { from: 'comment' as const, prFiles: ['src/secret.ts', 'src/parse.ts'] }, ref: 'head-sha' });
 
     expect(await remember(octokit, 'o', 'r', INPUT, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
@@ -76,7 +76,8 @@ describe('memory commands', () => {
     // Words that name a closed file are refused before the check, so an answer of `repo` cannot save them repo-wide.
     // That holds for a closed file of the PR named by its file name, either name of a closed rename, a closed file the
     // PR does not touch, a path in markdown emphasis, after a `:`, URL-encoded or at the end of a link, a name that
-    // holds punctuation or a space, on an issue and in a thread on an open file.
+    // holds punctuation or a space, also of a closed file the PR does not touch, on an issue and in a thread on an open
+    // file.
     sendMessage.mockClear().mockResolvedValue({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'repo' }) });
     const refused = 'Nothing was saved, since it names a file that `closed_paths` closes, which memory never cites.';
     const onIssue = async () => ({ origin: { from: 'comment' as const, prFiles: [] }, ref: 'main' });
@@ -102,6 +103,10 @@ describe('memory commands', () => {
       ['docs/Secret Plan.md says it.', onIssue],
       ['[The plan](docs/Secret%20Plan.md) says it.', onIssue],
       ['Secret Plan.md, 100%ff sure.', onIssue],
+      ['Rotation follows docs/Key Rota.md.', onIssue],
+      ['Keys rotate monthly (see docs/Key Rota.md).', onIssue],
+      ['[The rota](docs/Key%20Rota.md) says it.', onIssue],
+      ['Read ops/Old Keys/main.pem first.', onIssue],
     ] as const) {
       expect(await remember(octokit, 'o', 'r', { ...INPUT, words }, place, memory)).toBe(refused);
     }
@@ -115,9 +120,15 @@ describe('memory commands', () => {
       'my_secret.ts, my-secret.ts, secret.ts.bak, other/secret.ts and [id]/secret.ts load keys lazily.',
       '../shared/config.ts, ./../config.ts and ~/config.ts load keys lazily.',
       'src//parse.ts loads keys lazily.',
+      'The docs/Key file, Rota.md and ops/Old hold no keys.',
+      'Outside runbooks/ README.md lists no keys.',
+      'a/'.repeat(30_000),
     ];
+    const started = Date.now();
     for (const words of open) await remember(octokit, 'o', 'r', { ...INPUT, words }, onIssue, memory);
     expect(sendMessage).toHaveBeenCalledTimes(open.length);
+    // The long word of slashes is cut, so checking it takes no noticeable time.
+    expect(Date.now() - started).toBeLessThan(5_000);
 
     // A thread on a closed file cites no code it may read, so the fact is refused before the check.
     sendMessage.mockClear();

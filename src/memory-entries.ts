@@ -24,7 +24,7 @@ const MAX_CANDIDATES = 10;
 const MAX_LISTED_FILES = 300;
 /** The limits the store sets on `text`, `words` and `pattern`. */
 const MAX_TEXT_LENGTH = 500;
-const MAX_WORDS_LENGTH = 4000;
+export const MAX_WORDS_LENGTH = 4000;
 const MAX_PATTERN_LENGTH = 200;
 
 /**
@@ -231,21 +231,34 @@ function withPlainPaths(text: string): string {
 /**
  * What separates the words of a text that can be paths. A file name can hold most punctuation, so no single set fits:
  * the first keeps only common path characters, the second keeps names such as `$id.tsx` and `(auth)/[id].tsx` whole, and
- * the third also finds `app/[id].tsx` in `(app/[id].tsx)` and in a link with a query.
+ * the third also finds `app/[id].tsx` in `(app/[id].tsx)` and in a link with a query. Each captures its match, so a split
+ * also returns what separated two words.
  */
-const PATH_SEPARATORS = [/[^\p{L}\p{N}_.\-/@+~%]+/u, /[\s"'`,;:|<>#*]+/, /[\s"'`,;:|<>#*()=?!&]+/];
+const PATH_SEPARATORS = [/([^\p{L}\p{N}_.\-/@+~%]+)/u, /([\s"'`,;:|<>#*]+)/, /([\s"'`,;:|<>#*()=?!&]+)/];
 
 /**
  * Returns the words of `text` that can be paths, split at each of `PATH_SEPARATORS`, without a leading `/` or `./` and a
- * trailing `.`. A word with markdown or other punctuation at its edges, such as `~~a.ts~~`, also counts without it.
+ * trailing `.`. A word with markdown or other punctuation at its edges, such as `~~a.ts~~`, also counts without it. Words
+ * with only whitespace between them also count joined by one space, up to `spaces` of them in one path.
  */
-export function pathWords(text: string): string[] {
+export function* pathWords(text: string, spaces = 0): Generator<string> {
   const plain = withPlainPaths(text);
-  return PATH_SEPARATORS.flatMap(separator => plain.split(separator)).flatMap(run => {
-    const word = run.replace(/^(?:\.?\/)+/, '').replace(/\.+$/, '');
-    const bare = word.replace(/^[_~+@%-]+|[_~+@%.-]+$/g, '');
-    return bare === word ? [word] : [word, bare];
-  }).filter(Boolean);
+  for (const separator of PATH_SEPARATORS) {
+    let joinable: string[] = [];
+    for (const [i, part] of plain.split(separator).entries()) {
+      if (i % 2 === 1) {
+        if (part.trim()) joinable = [];
+        continue;
+      }
+      joinable = [...joinable, part].slice(-(spaces + 1));
+      for (let first = 0; first < joinable.length; first++) {
+        const word = joinable.slice(first).join(' ').replace(/^(?:\.?\/)+/, '').replace(/\.+$/, '');
+        const bare = word.replace(/^[_~+@%-]+|[_~+@%.-]+$/g, '');
+        if (word) yield word;
+        if (bare && bare !== word) yield bare;
+      }
+    }
+  }
 }
 
 /**

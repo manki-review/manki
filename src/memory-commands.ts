@@ -6,9 +6,10 @@ import * as github from '@actions/github';
 import { findClosedPattern } from './diff';
 import { githubRepoFiles, hasWriteAccess, openRepoFiles, sanitizeMarkdown } from './github';
 import type { MemoryStore } from './memory';
-import { describeScope, namesAnyFile, pathWords, saveMemory } from './memory-entries';
+import { describeScope, MAX_WORDS_LENGTH, namesAnyFile, pathWords, saveMemory } from './memory-entries';
 import type { MemoryOrigin, MemoryRefusal, SavedMemory } from './memory-entries';
 import type { LLMClient } from './providers';
+import { redactSecrets } from './utils';
 
 type Octokit = ReturnType<typeof github.getOctokit>;
 
@@ -52,18 +53,40 @@ const ISSUE_SCOPE = 'it could not be tied to code. On an issue a fact can name a
 
 const NAMES_CLOSED_FILE = 'it names a file that `closed_paths` closes, which memory never cites';
 
+/** The most segments of a path the closed name check reads, which bounds its work on a long word of slashes. */
+const MAX_PATH_SEGMENTS = 64;
+
+/**
+ * Whether any of `words` is a path `closedPaths` closes. A word that holds a `/` or a `.` is checked as a path, and so is
+ * each end of it after a `/`, so a link or a longer path that ends in a closed path names it too. An end that leaves the
+ * repository, such as `../x`, is skipped, since `findClosedPattern` counts every such path as closed.
+ */
+function holdsClosedPath(words: Iterable<string>, closedPaths: readonly string[]): boolean {
+  const checked = new Set<string>();
+  for (const word of words) {
+    if (checked.has(word) || !/[/.]/.test(word)) continue;
+    checked.add(word);
+    const parts = word.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      const path = parts.slice(i, i + MAX_PATH_SEGMENTS).join('/');
+      if (path && !/^(?:\.\.)?(?:\/|$)/.test(posix.normalize(path)) && findClosedPattern(path, closedPaths)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Whether `words` name a file `closedPaths` closes: by a path anywhere in the repository, or by the path or file name of
- * one of `closedFiles`. A word that holds a `/` or a `.` is checked as a path, and so is each end of it after a `/`, so
- * a link or a longer path that ends in a closed path names it too. An end that leaves the repository, such as `../x`, is
- * skipped, since `findClosedPattern` counts every such path as closed.
+ * one of `closedFiles`. Words joined by a space are checked only against the patterns that hold a space, since `docs/*.md`
+ * would also match the sentence part `docs/ has a.md`.
  */
 function namesClosedFile(words: string, closedPaths: readonly string[], closedFiles: readonly string[]): boolean {
   if (closedPaths.length === 0) return false;
-  const paths = pathWords(words).filter(word => /[/.]/.test(word))
-    .flatMap(word => word.split('/').map((_, i, parts) => parts.slice(i).join('/')))
-    .filter(path => path && !/^(?:\.\.)?(?:\/|$)/.test(posix.normalize(path)));
-  return paths.some(path => findClosedPattern(path, closedPaths) !== undefined) || namesAnyFile(words, closedFiles);
+  const spaced = closedPaths.filter(pattern => pattern.includes(' '));
+  const spaces = Math.max(0, ...spaced.map(pattern => pattern.split(' ').length - 1));
+  return holdsClosedPath(pathWords(words), closedPaths)
+    || (spaces > 0 && holdsClosedPath(pathWords(words, spaces), spaced))
+    || namesAnyFile(words, closedFiles);
 }
 
 /** Returns the words of the `/manki remember` command in `body` as written, after the command. */
@@ -77,9 +100,12 @@ export function rememberedWords(body: string): string {
  * was saved. A failure is logged and answered, never thrown.
  */
 export async function remember(
-  octokit: Octokit, owner: string, repo: string, { words, by, url }: { words: string; by?: string; url: string },
+  octokit: Octokit, owner: string, repo: string, { words: written, by, url }: { words: string; by?: string; url: string },
   at: () => Promise<RememberedAt>, memory: MemoryAccess | undefined,
 ): Promise<string> {
+  // Cut here, so the closed name check reads all that the write-time check gets, and only after redacting, so no part of
+  // a secret is kept.
+  const words = redactSecrets(written).slice(0, MAX_WORDS_LENGTH);
   if (!words) return REMEMBER_USAGE;
   if (!by || !await hasWriteAccess(octokit, owner, repo, by)) return `Nothing was saved, since ${REFUSALS.no_write_access}.`;
   try {
