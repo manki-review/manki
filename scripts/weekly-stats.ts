@@ -191,5 +191,7 @@ export function memoryUsage(prs: PrRecords[], lines: string[]): string {
     '',
     'Estimates cover priced calls only. Unpriced calls succeeded without a price. “Attempts only” counts calls without outcome and cost details. A dash means the figure is unavailable.',
     '',
+    'The merge count covers every merged PR in the sample. A merge without a completed review round records no usage, so its costs are unknown.',
+    '',
   ].join('\n');
 }
