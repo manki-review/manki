@@ -24,7 +24,7 @@ const MAX_CANDIDATES = 10;
 const MAX_LISTED_FILES = 300;
 /** The limits the store sets on `text`, `words` and `pattern`. */
 const MAX_TEXT_LENGTH = 500;
-const MAX_WORDS_LENGTH = 4000;
+export const MAX_WORDS_LENGTH = 4000;
 const MAX_PATTERN_LENGTH = 200;
 
 /**
@@ -174,7 +174,7 @@ function pickCandidates(entries: MemoryEntry[], memory: NewMemory, nearText: str
 }
 
 /** Describes where `entry` is tied to, such as `lines src/a.ts:3-5`. */
-function placeOf(entry: Anchor): string {
+export function describeScope(entry: Pick<NewMemoryEntry, 'scope' | 'pattern' | 'file' | 'start_line' | 'end_line'>): string {
   switch (entry.scope) {
     case 'lines': return `lines ${entry.file}:${entry.start_line}-${entry.end_line}`;
     case 'file': return `file ${entry.file}`;
@@ -201,11 +201,11 @@ function checkMessage(memory: NewMemory, cited: CitedCode | null, candidates: Me
   const parts = [
     `## New memory\nKind: ${memory.kind}`,
     scope,
-    `The maintainer's words:\n${fenceText(memory.words || '(none)')}`,
+    `The maintainer's words:\n${fenceText(memory.words.slice(0, MAX_WORDS_LENGTH) || '(none)')}`,
     ...(memory.statement ? [`What Manki established about the cited code:\n${fenceText(memory.statement)}`] : []),
     ...(finding ? [`The finding:\n${fenceText(`${finding.title}\n\n${finding.description}`)}`] : []),
     ...(cited ? [`The cited code:\n${fenceText(cited.code)}`] : []),
-    `## Existing memories\n${candidates.map((entry, i) => `${i + 1}. [${entry.kind}, ${sanitizeForPromptEmbed(placeOf(entry))}] ${sanitizeForPromptEmbed(entry.text)}`).join('\n') || '(none)'}`,
+    `## Existing memories\n${candidates.map((entry, i) => `${i + 1}. [${entry.kind}, ${sanitizeForPromptEmbed(describeScope(entry))}] ${sanitizeForPromptEmbed(entry.text)}`).join('\n') || '(none)'}`,
   ];
   return parts.join('\n\n');
 }
@@ -215,6 +215,68 @@ function oneLine(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null;
   const line = value.replace(/\s+/g, ' ').trim();
   return line && line.length <= max ? line : null;
+}
+
+/**
+ * Returns `text` with each URL-encoded run decoded, where it is valid, one `/` for each run of `/` and `\`, and one space
+ * for each run of whitespace.
+ */
+function withPlainPaths(text: string): string {
+  return text.replace(/(?:%[\da-f]{2})+/gi, run => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  }).replace(/[\\/]+/g, '/').replace(/\s+/g, ' ');
+}
+
+/**
+ * What separates the words of a text that can be paths. A file name can hold most punctuation, so no single set fits:
+ * the first keeps only common path characters, the second keeps names such as `$id.tsx` and `(auth)/[id].tsx` whole, and
+ * the third also finds `app/[id].tsx` in `(app/[id].tsx)` and in a link with a query. Each captures its match, so a split
+ * also returns what separated two words.
+ */
+const PATH_SEPARATORS = [/([^\p{L}\p{N}_.\-/@+~%]+)/u, /([\s"'`,;:|<>#*]+)/, /([\s"'`,;:|<>#*()=?!&]+)/];
+
+/**
+ * Returns the words of `text` that can be paths, split at each of `PATH_SEPARATORS`, without a leading `/` or `./` and a
+ * trailing `.`. A word with markdown or other punctuation at its edges, such as `~~a.ts~~`, also counts without it. Words
+ * with only whitespace between them also count joined by one space, up to `spaces` of them in one path.
+ */
+export function* pathWords(text: string, spaces = 0): Generator<string> {
+  const plain = withPlainPaths(text);
+  for (const separator of PATH_SEPARATORS) {
+    let joinable: string[] = [];
+    for (const [i, part] of plain.split(separator).entries()) {
+      if (i % 2 === 1) {
+        if (part.trim()) joinable = [];
+        continue;
+      }
+      joinable = [...joinable, part].slice(-(spaces + 1));
+      for (let first = 0; first < joinable.length; first++) {
+        const word = joinable.slice(first).join(' ').replace(/^(?:\.?\/)+/, '').replace(/\.+$/, '');
+        const bare = word.replace(/^[_~+@%-]+|[_~+@%.-]+$/g, '');
+        if (word) yield word;
+        if (bare && bare !== word) yield bare;
+      }
+    }
+  }
+}
+
+/**
+ * Whether `words` hold the path or the file name of any of `files`, but not inside a longer name. A file name at the end
+ * of another path does not count. With `pathsOnly`, only a full path counts.
+ */
+export function namesAnyFile(words: string, files: readonly string[], pathsOnly = false): boolean {
+  const text = withPlainPaths(words);
+  const holds = (name: string, notAfter: string) =>
+    new RegExp(`(?<!${notAfter})${escapeRegExp(name)}(?![_.\\-@+~$]*[\\p{L}\\p{N}])`, 'u').test(text);
+  return files.map(withPlainPaths).some(file => {
+    const name = file.split('/').pop()!;
+    return text.includes(pathsOnly ? file : name)
+      && (holds(file, '[\\p{L}\\p{N}][_.\\-@+~$]*') || (!pathsOnly && holds(name, '[\\p{L}\\p{N}][_.\\-@+~$/]*|[\\])}]/')));
+  });
 }
 
 /**
@@ -242,8 +304,7 @@ async function inferredAnchor(reply: CheckReply, memory: NewMemory & { origin: {
     case 'symbol':
       return pattern && namesSymbol(memory.words, pattern) ? { scope: 'symbol', pattern, ...lines } : 'scope';
     case 'repo': {
-      const namesFile = memory.origin.prFiles.some(file => memory.words.includes(file) || memory.words.includes(file.split('/').pop()!));
-      return cited || namesFile ? 'scope' : { scope: 'repo', pattern: null, ...lines };
+      return cited || namesAnyFile(memory.words, memory.origin.prFiles) ? 'scope' : { scope: 'repo', pattern: null, ...lines };
     }
     default:
       return 'scope';

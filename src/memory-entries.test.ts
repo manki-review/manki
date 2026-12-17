@@ -220,6 +220,7 @@ describe('saveMemory', () => {
       ['a glob that matches a PR file', 'The parser module is fuzzed.', { scope: 'glob', pattern: 'src/**' }, { scope: 'glob', pattern: 'src/**', file: null, hash: null }],
       ['a symbol the words name', 'Callers of `parse` check for null.', { scope: 'symbol', pattern: 'parse' }, { scope: 'symbol', pattern: 'parse' }],
       ['repo for words that name no code', 'We support Node 20 and later.', { scope: 'repo' }, { scope: 'repo', pattern: null, file: null }],
+      ['repo for words that hold a PR file name only inside a longer name', 'unparse.ts and src/parse.tsx are generated.', { scope: 'repo' }, { scope: 'repo', pattern: null, file: null }],
       ['the lines the words point at', 'Empty input is handled in the parser.', { scope: 'glob', pattern: 'src/*.ts', file: 'src/parse.ts', start_line: 3, end_line: 3 },
         { scope: 'glob', file: 'src/parse.ts', start_line: 3, end_line: 3, hash: HASH_3 }],
     ])('takes %s', async (_case, words, reply, expected) => {
@@ -238,6 +239,8 @@ describe('saveMemory', () => {
       ['a glob that matches only the cited file', 'Empty input is handled.', { scope: 'glob', pattern: 'src/*.ts', file: 'src/parse.ts', start_line: 3, end_line: 3 }, 'scope', ['docs/memory.md']],
       ['a symbol the words do not name', 'The parser is fuzzed.', { scope: 'symbol', pattern: 'parse' }, 'scope'],
       ['repo for words that name a PR file', 'parse.ts is fuzzed.', { scope: 'repo' }, 'scope'],
+      ['repo for words that name a PR file by its path', 'See `src/parse.ts:3`.', { scope: 'repo' }, 'scope'],
+      ['repo for words that name a PR file with punctuation in its name', 'See app/[id].tsx.', { scope: 'repo' }, 'scope', ['app/[id].tsx']],
       ['repo with cited lines', 'Empty input is handled.', { scope: 'repo', file: 'src/parse.ts', start_line: 3, end_line: 3 }, 'scope'],
       ['a scope of lines', 'Empty input is handled.', { scope: 'lines' }, 'scope'],
       ['no scope', 'Empty input is handled.', {}, 'scope'],

@@ -69,9 +69,9 @@ Changes to security-sensitive paths, CI or dependency files and data contracts a
 | `/manki review` | Review the head commit, unless Manki's newest review of it is complete. A request for changes that a person dismissed still counts as that review. Then Manki replies that no round started, with a Review again box that reviews the commit again, runs the approval check as resolving a thread does, and the settings block shows it as up to date |
 | `/manki explain [topic]` | Ask about the PR changes |
 | `/manki dismiss [finding]` | Dismiss a finding. In a Manki finding's thread it resolves the thread, or says in the thread why it stays open or keeps blocking. A dismissal never lifts a warning's hold on the approval, and the reply says what does. In a PR comment, a name that matches a warning the last review listed only in its body, or carried there, ends that warning on this PR, for someone with write access. A finding with a thread of its own is dismissed in that thread. Otherwise Manki replies with how to use it |
-| `/manki remember <instruction>` | Saves nothing while review memory is being rebuilt, and says so |
+| `/manki remember <fact>` | Save a fact reviewers should know, for someone with write access. In a review thread on lines it is tied to those lines, in a thread on a file to the file, and in the PR conversation to the code it names, or to the whole repository when it names no code. Manki answers with the saved sentence, its scope and its id. See [Review memory](docs/memory.md#remembered-facts) |
 | `/manki check` | Check thread resolution and auto-approve if clear |
-| `/manki forget <text>` | Removes nothing while review memory is being rebuilt, and says so |
+| `/manki forget <id>` | Remove the memory entry with that id, for someone with write access |
 | `/manki allow @<login>` | Let an account without write access use Manki in this repository. Needs the `maintain` or `admin` role |
 | `/manki disallow @<login>` | Take that back. Needs the `maintain` or `admin` role |
 | `/manki allowed` | List the accounts allowed to use Manki here, with who allowed each one and when |
