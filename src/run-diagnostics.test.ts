@@ -9,7 +9,7 @@ import { join } from 'path';
 import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
 import {
-  addSample, cgroupOf, cgroupSummary, commandRole, formatRunner, parseProcStatus, parsePsOutput, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
+  addSample, cgroupOf, cgroupSummary, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
   startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
 import { STEP_HOOK_COMMAND } from './tool-steps';
@@ -62,6 +62,22 @@ describe('process roles', () => {
     expect(commandRole([node, '/work/mcp-server.js.bak'])).toBe('other');
     expect(commandRole(['/usr/bin/gitleaks', 'detect'])).toBe('other');
     expect(commandRole([])).toBe('other');
+  });
+
+  it('gives a process without a role of its own the role of its nearest ancestor that has one', () => {
+    const node = '/usr/bin/node';
+    // A CLI's Node wrapper started the native binary, which started an MCP server, which started a search.
+    const [cli, native, mcp, search, git, stray] = [900_001, 900_002, 900_003, 900_004, 900_005, 900_006];
+    const parents = new Map([[cli, process.pid], [native, cli], [mcp, native], [search, mcp], [git, native], [stray, process.pid]]);
+    const commands = new Map([[native, ['/opt/codex/codex', 'exec']], [mcp, [node, '/opt/action/dist/mcp-server.js', '/work']], [search, ['rg', 'needle']], [git, ['git', 'status']], [stray, ['ps']]]);
+    const endCli = trackChildProcess(cli, 'cli');
+    try {
+      expect([process.pid, cli, native, mcp, search, git, stray].map(pid => processRole(pid, commands, parents))).toEqual(['main', 'cli', 'cli', 'mcp', 'mcp', 'git', 'other']);
+    } finally {
+      endCli();
+    }
+    // Parents that loop through a reused pid end the search.
+    expect(processRole(native, commands, new Map([[native, mcp + 10], [mcp + 10, native]]))).toBe('other');
   });
 
   it('sums each role and keeps the largest single process', () => {

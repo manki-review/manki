@@ -100,9 +100,20 @@ export function commandRole(argv: readonly string[]): ProcessRole {
   return /^git(?:-|$)/.test(basename(program)) ? 'git' : 'other';
 }
 
-function processRole(pid: number, argv: readonly string[] | undefined): ProcessRole {
+/**
+ * Returns the role of process `pid`, with `commands` holding the command lines and `parents` the parent of each process.
+ * A process with no role of its own takes the role of its nearest ancestor below this process that has one, such as the
+ * native binary a CLI's Node wrapper starts.
+ */
+export function processRole(pid: number, commands: ReadonlyMap<number, readonly string[]>, parents: ReadonlyMap<number, number>): ProcessRole {
   if (pid === process.pid) return 'main';
-  return childRole(pid) ?? commandRole(argv ?? []);
+  const seen = new Set<number>();
+  for (let id: number | undefined = pid; id !== undefined && id !== process.pid && !seen.has(id); id = parents.get(id)) {
+    seen.add(id);
+    const role = childRole(id) ?? commandRole(commands.get(id) ?? []);
+    if (role !== 'other') return role;
+  }
+  return 'other';
 }
 
 /** Returns how many processes of each role `rows` holds and their memory, with the largest single process. */
@@ -297,10 +308,11 @@ export function startMemorySampler(): () => void {
       if (bytes > (state.memory.peak?.treeBytes ?? 0)) {
         const commands = await readCommands(tree.map(row => row.pid));
         if (stopped) return;
+        const parents = new Map(tree.map(row => [row.pid, row.ppid]));
         const { heapUsed, external } = process.memoryUsage();
         state.memory.peak = {
           atMs, treeBytes: bytes, processes: tree.length, cliProcesses,
-          ...roleSummary(tree, row => processRole(row.pid, commands.get(row.pid))),
+          ...roleSummary(tree, row => processRole(row.pid, commands, parents)),
           heapBytes: heapUsed, externalBytes: external,
         };
         logPeak(state, first);
