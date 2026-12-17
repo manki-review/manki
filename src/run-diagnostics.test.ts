@@ -264,6 +264,14 @@ describe('run diagnostics', () => {
     expect(text).not.toMatch(new RegExp(`[:,\\[]${children[0].pid}[,}\\]]`));
     expect(jest.mocked(core.info)).toHaveBeenCalledWith(expect.stringMatching(/^Memory at start: [\d.]+ [MG]iB in \d+ processes/));
     expect(jest.mocked(core.info).mock.calls.join('\n')).not.toContain(secret);
+
+    // A sample still running when the sampler stops leaves the run unchanged and logs nothing.
+    jest.mocked(core.info).mockClear();
+    startMemorySampler()();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(runnerDiagnostics().memory).toMatchObject({ samples: 0, missedSamples: 0 });
+    expect(runnerDiagnostics()).not.toHaveProperty('peakMemoryBytes');
+    expect(jest.mocked(core.info)).not.toHaveBeenCalled();
   });
 });
 

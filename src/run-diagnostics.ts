@@ -269,7 +269,10 @@ export function startMemorySampler(): () => void {
   sampled = true;
   const state = run;
   let sampling = false;
+  // A sample still running when the sampler stops changes nothing and logs nothing, so a local run's stdout ends with its result.
+  let stopped = false;
   const sample = async (): Promise<void> => {
+    if (stopped) return;
     const atMs = runOffsetMs();
     if (sampling) {
       state.last = addSample(state.memory, state.last, atMs);
@@ -279,6 +282,7 @@ export function startMemorySampler(): () => void {
     try {
       const missedBefore = state.memory.missedSamples;
       const rows = await listProcesses();
+      if (stopped) return;
       if (!rows) throw new Error('unsupported platform');
       const tree = treeRows(rows, process.pid);
       const bytes = tree.reduce((sum, row) => sum + row.rssBytes, 0);
@@ -292,6 +296,7 @@ export function startMemorySampler(): () => void {
       }
       if (bytes > (state.memory.peak?.treeBytes ?? 0)) {
         const commands = await readCommands(tree.map(row => row.pid));
+        if (stopped) return;
         const { heapUsed, external } = process.memoryUsage();
         state.memory.peak = {
           atMs, treeBytes: bytes, processes: tree.length, cliProcesses,
@@ -301,7 +306,7 @@ export function startMemorySampler(): () => void {
         logPeak(state, first);
       }
     } catch {
-      state.last = addSample(state.memory, state.last, atMs);
+      if (!stopped) state.last = addSample(state.memory, state.last, atMs);
     } finally {
       sampling = false;
     }
@@ -309,7 +314,10 @@ export function startMemorySampler(): () => void {
   void sample();
   const timer = setInterval(() => void sample(), SAMPLE_INTERVAL_MS);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 function logPeak(state: RunState, first: boolean): void {
