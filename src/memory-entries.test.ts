@@ -2,6 +2,7 @@ import * as core from '@actions/core';
 
 import { MemoryEntry, MemoryStore, NewMemoryEntry } from './memory';
 import { hashCitedLines, MemoryWriteContext, NewMemory, saveMemory } from './memory-entries';
+import { selectFacts, shadowFacts } from './memory-facts';
 import { LLMClient } from './providers';
 import { registerSecret } from './utils';
 
@@ -282,5 +283,121 @@ describe('saveMemory', () => {
       expect(await saveMemory(comment('We tag releases by hand.'), ctx)).toMatchObject({ outcome: 'written', entry: { id: 21 }, retired: [2] });
       expect(store.entries.filter(e => e.scope === 'repo' && e.status === 'active')).toHaveLength(20);
     });
+  });
+});
+
+describe('selectFacts', () => {
+  const files = ['src/parse.ts', 'src/gone.ts'];
+  const findings = [{ file: files[0] }];
+  const readLines = async (file: string) => file === files[0] ? ['// moved', ...FILE.split('\n')] : null;
+
+  it('checks even indirect citations at the head and counts only facts in scope, without ranking a set that fits', async () => {
+    const { ctx, sendMessage } = context(fakeStore(), new Error('unexpected call'));
+    const lines = { start_line: 3, end_line: 3, hash: HASH_3 };
+    const entries = [
+      entry(1, { scope: 'lines', ...lines }),
+      entry(2, { file: files[1] }),
+      entry(3, { scope: 'repo', file: null }),
+      entry(4, { scope: 'glob', pattern: 'src/**', file: 'lib/helper.ts', ...lines }),
+      entry(5, { scope: 'symbol', pattern: 'parse', file: null }),
+      entry(6, { scope: 'symbol', pattern: 'par', file: null }),
+      entry(7, { scope: 'glob', pattern: 'lib/**', file: null }),
+      entry(8, { scope: 'lines', ...lines, hash: hashCitedLines(FILE.replace('null', 'undefined'), 3, 3) }),
+      entry(9, { status: 'retired' }), entry(10, { kind: 'decision' }), entry(11, { file: 'unrelated.ts' }),
+      entry(12, { scope: 'glob', pattern: 'src/*.ts', file: null }),
+    ];
+    const { finder, record } = await selectFacts({ entries, files, findings, readLines, client: ctx.client });
+    expect(record).toMatchObject({
+      considered: [12, 8, 5, 4, 2, 1, 3], voided: [8, 4, 2], finder: [12, 5, 1, 3], judge: [12, 5, 1], calls: 0,
+    });
+    expect(finder[2].anchors).toEqual([{ file: files[0], line: 4, length: 1, hash: HASH_3 }]);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('reads renamed and reached files once, leaves closed citations alone and gives up on a stopped read', async () => {
+    const store = fakeStore([
+      entry(1, { file: 'old.ts' }), entry(2, { file: 'old.ts', scope: 'lines', start_line: 3, end_line: 3, hash: HASH_3 }),
+      entry(3, { file: 'caller.ts' }), entry(4, { file: 'closed.ts', scope: 'glob', pattern: '**/*.ts', start_line: 3, end_line: 3, hash: HASH_3 }),
+    ]);
+    const read = jest.fn().mockResolvedValue(FILE);
+    const diff = { files: [{ path: files[0], oldPath: 'old.ts', changeType: 'renamed' as const, hunks: [] }], totalAdditions: 0, totalDeletions: 0 };
+    const result = {
+      usesOutsideDiff: { symbols: [{ name: 'parse', declared: 'src/parse.ts:1', uses: ['caller.ts:3'] }] },
+      verdict: 'APPROVE' as const, summary: '', findings: [], highlights: [], reviewComplete: true, agentNames: [],
+    };
+    const stop = new AbortController();
+    const timing = { startTime: Date.now() - 60_000, deadline: Date.now() + 60_000, signal: stop.signal };
+    const select = () => shadowFacts(store, diff, result, { read, list: jest.fn() }, ['closed.ts'], timing);
+    expect(await select()).toMatchObject({ considered: [3, 2, 1], finder: [3, 2, 1], judge: [], calls: 0 });
+    expect(read.mock.calls).toEqual([['caller.ts', false], ['src/parse.ts', false]]);
+    store.readEntries.mockReturnValueOnce(new Promise(() => {}));
+    const waiting = select();
+    stop.abort();
+    expect(await waiting).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['a quick review', 1_049, 60_000, 20],
+    ['a long review', 400_000, 60_000, 5_000],
+    ['little time left', 10_000, 12, 12],
+    ['an expired round', 10_000, 0, 0],
+    ['less than a millisecond to spare', 49, 60_000, 0],
+    ['a cancelled review', 10_000, 60_000, 200],
+  ] as const)('bounds the whole shadow pass including an unresponsive ranking call on %s', async (name, elapsed, left, budget) => {
+    jest.useFakeTimers({ now: elapsed });
+    const warning = jest.spyOn(core, 'warning').mockImplementation(() => {});
+    try {
+      const store = fakeStore(Array.from({ length: 9 }, (_, i) => entry(i + 1, { scope: 'repo', file: null })));
+      store.readEntries.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(store.entries), 3)));
+      const sendMessage = jest.fn<ReturnType<LLMClient['sendMessage']>, Parameters<LLMClient['sendMessage']>>(() => new Promise(() => {}));
+      const stop = new AbortController();
+      const result = { verdict: 'APPROVE' as const, summary: '', findings: [], highlights: [], reviewComplete: true, agentNames: [] };
+      const pending = shadowFacts(store, { files: [], totalAdditions: 0, totalDeletions: 0 }, result, { read: jest.fn(), list: jest.fn() }, [],
+        { startTime: 0, deadline: elapsed + left, signal: stop.signal }, { sendMessage });
+      if (budget === 0) {
+        expect(await pending).toBeUndefined();
+        expect(store.readEntries).not.toHaveBeenCalled();
+        expect(sendMessage).not.toHaveBeenCalled();
+        return;
+      }
+      await jest.advanceTimersByTimeAsync(3);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const options = sendMessage.mock.calls[0][2]!;
+      expect(options.timeoutMs).toBe(budget - 3);
+      expect(options.signal?.aborted).toBe(false);
+      if (name === 'a cancelled review') stop.abort();
+      else await jest.advanceTimersByTimeAsync(budget - 3);
+      expect(await pending).toBeUndefined();
+      expect(options.signal?.aborted).toBe(true);
+      expect(stop.signal.aborted).toBe(name === 'a cancelled review');
+      expect(jest.getTimerCount()).toBe(0);
+      expect(warning).not.toHaveBeenCalledWith(expect.stringContaining('keep their order'));
+    } finally {
+      warning.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('ranks overflow once, restricts the answer to live ids and keeps deterministic candidates on failure', async () => {
+    const entries = Array.from({ length: 9 }, (_, i) => entry(i + 1));
+    const input = { entries, files, findings, readLines };
+    const { ctx, sendMessage } = context(fakeStore(), { ids: [1, 99, 1, 2] });
+    const stale = entry(10, { file: files[1] });
+    const fits = await selectFacts({ ...input, entries: [...entries.slice(1), stale], client: ctx.client });
+    expect(fits.record).toMatchObject({ voided: [10], overCap: 0, calls: 0 });
+    expect(sendMessage).not.toHaveBeenCalled();
+    const { record } = await selectFacts({ ...input, entries: [...entries, stale], client: ctx.client });
+    expect(JSON.stringify(sendMessage.mock.calls)).not.toContain(stale.text);
+    expect(record).toMatchObject({ calls: 1, overCap: 1, finder: [1, 2, 9, 8, 7, 6, 5, 4], judge: [1, 2, 9] });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    for (const reply of [new Error('timeout'), 'bad json']) {
+      const failed = context(fakeStore(), reply);
+      const fallback = await selectFacts({ ...input, client: failed.ctx.client });
+      expect(fallback.record).toEqual({ ...(await selectFacts(input)).record, calls: 1 });
+      expect(failed.sendMessage).toHaveBeenCalledTimes(1);
+    }
+    const capped = await selectFacts({ ...input, entries: entries.map(e => ({ ...e, text: 'x'.repeat(1800) })) });
+    expect(capped.record).toMatchObject({ finderTokens: 900, judgeTokens: 450, overCap: 7, calls: 0 });
   });
 });

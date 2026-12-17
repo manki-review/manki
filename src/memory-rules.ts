@@ -5,7 +5,7 @@ import { isGuarded } from './recap';
 import type { PreviousFinding } from './recap';
 import { parseLocation } from './review';
 import { isSecurityFinding, UNBUILT_TAG, UNPROVEN_TAG } from './types';
-import type { FindingFingerprint, FindingFingerprintEntry, RoundContext } from './types';
+import type { FindingFingerprint, FindingFingerprintEntry, RoundContext, RoundUses } from './types';
 
 /** The most facts a finder prompt carries, and the most tokens they take together. */
 const FINDER_FACTS = { count: 8, tokens: 1200 } as const;
@@ -129,9 +129,12 @@ export function anchorOf(file: string, lines: readonly string[], start: number, 
 }
 
 /** Returns where the anchored lines are in `lines`, the match nearest to where they were, or nothing when they changed. */
-export function locate(anchor: Anchor, lines: readonly string[]): { start: number; end: number } | undefined {
+export function locate(anchor: Anchor, lines: readonly string[], checkTime?: () => void): { start: number; end: number } | undefined {
+  const end = anchor.line + anchor.length - 1;
+  if (hashFileLines(lines, anchor.line, end) === anchor.hash) return { start: anchor.line, end };
   let best: number | undefined;
   for (let start = 1; start + anchor.length - 1 <= lines.length; start++) {
+    checkTime?.();
     if (hashFileLines(lines, start, start + anchor.length - 1) !== anchor.hash) continue;
     if (best === undefined || Math.abs(start - anchor.line) < Math.abs(best - anchor.line)) best = start;
   }
@@ -232,6 +235,12 @@ function shortSentence(text: string): string {
   return first.length > FACT_CHARS ? `${first.slice(0, FACT_CHARS - 1)}…` : first;
 }
 
+/** The files a round changed and the files its uses outside the diff reached. */
+export function roundFiles(changed: ReadonlyArray<{ path: string }>, uses?: RoundUses): Set<string> {
+  const reached = (uses?.symbols ?? []).flatMap(s => [s.declared, ...s.uses]).flatMap(at => parseLocation(at)?.file ?? []);
+  return new Set([...changed.map(f => f.path), ...reached]);
+}
+
 /** Returns the tokens `fact` takes in a prompt, estimated from its sentence and the places it cites. */
 export function factTokens(fact: Fact): number {
   const places = fact.anchors.map(a => `${a.file}:${a.line}`).join(', ');
@@ -242,8 +251,8 @@ export function factTokens(fact: Fact): number {
  * Returns the facts a finder gets from `facts`, which are live and ordered by preference: as many as fit `FINDER_FACTS`.
  * `over` says how many more matched, which a selection call would choose from.
  */
-export function finderFacts(facts: readonly Fact[]): { sent: Fact[]; over: number } {
-  const sent: Fact[] = [];
+export function finderFacts<T extends Fact>(facts: readonly T[]): { sent: T[]; over: number } {
+  const sent: T[] = [];
   let tokens = 0;
   for (const fact of facts) {
     if (sent.length === FINDER_FACTS.count || tokens + factTokens(fact) > FINDER_FACTS.tokens) break;
@@ -255,13 +264,16 @@ export function finderFacts(facts: readonly Fact[]): { sent: Fact[]; over: numbe
 
 /**
  * Returns the facts the judge gets for the files of `findings`: for each finding, up to `JUDGE_FACTS.perFinding` of the
- * live `facts` that cite its file, while all of them together fit `JUDGE_FACTS.tokens`. A fact counts once.
+ * live `facts` that cover its file, while all of them together fit `JUDGE_FACTS.tokens`. A fact counts once.
  */
-export function judgeFacts(findings: ReadonlyArray<{ file: string }>, facts: readonly Fact[]): Fact[] {
-  const sent = new Set<Fact>();
+export function judgeFacts<T extends Fact>(
+  findings: ReadonlyArray<{ file: string }>, facts: readonly T[],
+  covers: (fact: T, file: string) => boolean = (fact, file) => fact.anchors.some(a => a.file === file),
+): T[] {
+  const sent = new Set<T>();
   let tokens = 0;
   for (const { file } of findings) {
-    for (const fact of facts.filter(f => f.anchors.some(a => a.file === file)).slice(0, JUDGE_FACTS.perFinding)) {
+    for (const fact of facts.filter(f => covers(f, file)).slice(0, JUDGE_FACTS.perFinding)) {
       if (sent.has(fact) || tokens + factTokens(fact) > JUDGE_FACTS.tokens) continue;
       sent.add(fact);
       tokens += factTokens(fact);

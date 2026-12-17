@@ -141,7 +141,7 @@ async function readCitedCode(readFile: MemoryWriteContext['readFile'], file: str
 }
 
 /** Whether `text` names `symbol` as a whole identifier. */
-function namesSymbol(text: string, symbol: string): boolean {
+export function namesSymbol(text: string, symbol: string): boolean {
   return new RegExp(`(?:^|[^\\w$])${escapeRegExp(symbol)}(?:[^\\w$]|$)`).test(text);
 }
 

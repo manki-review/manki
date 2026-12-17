@@ -146,7 +146,7 @@ function omitBulkyDiagnostics(context: RoundContext, keepTraces: boolean): Round
     ['diff.perFile', context.diff.perFile], ['diff.excludedFiles', context.diff.excludedFiles], ['diff.binarySkipped', context.diff.binarySkipped],
     ['judge.dropped', context.judge.dropped],
     ['dedup.duplicateMatches', context.dedup.duplicateMatches], ['dedup.staticSignalMatches', context.dedup.staticSignalMatches],
-    ['recap.reclassifiedPriors', context.recap?.reclassifiedPriors],
+    ['recap.reclassifiedPriors', context.recap?.reclassifiedPriors], ['memory.facts', context.memory?.facts],
     ['units', context.units], ['reviewers.agentMetrics.units', unitLines],
     ...(keepTraces ? [] : traces),
   ];
@@ -155,6 +155,7 @@ function omitBulkyDiagnostics(context: RoundContext, keepTraces: boolean): Round
   return {
     ...context,
     units: undefined,
+    ...(context.memory?.facts && { memory: { ...context.memory, facts: undefined } }),
     usesOutsideDiff: keepTraces && uses ? { ...uses, ...(uses.types && { types: uses.types.map(t => t.match(/^(.+?:\d+):/)?.[1] ?? t) }) } : undefined,
     meta: { ...context.meta, omitted: named(present), ...(compacted.length > 0 && { compacted }) },
     diff,

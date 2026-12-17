@@ -3213,7 +3213,26 @@ export type MemoryLoadStatus = 'loaded' | 'disabled' | 'skipped' | 'failed';
  */
 export type MemorySkipReason = 'private_repo' | 'no_token' | 'memory_repo_unreadable' | 'memory_repo_public' | 'memory_repo_other_owner' | 'refused';
 
+/** Fact ids only. Finder and judge candidates are never counted as sent or cited in shadow mode. */
+export interface RoundFacts {
+  considered: number[];
+  voided: number[];
+  finder: number[];
+  judge: number[];
+  finderTokens: number;
+  judgeTokens: number;
+  /** Valid facts outside the finder budget. */
+  overCap: number;
+  /** Attempts to rank the overflow on the dedup model. */
+  calls: number;
+  sent: number[];
+  citedByFinder: number[];
+  citedByJudge: number[];
+}
+
 export interface RoundMemory {
+  /** Absent when the round could not read facts or predates shadow selection. */
+  facts?: RoundFacts;
   /**
    * Outcome of the memory-load step. `disabled` when `config.memory.enabled`
    * is false, `skipped` with `skipReason` when the run may not use memory,

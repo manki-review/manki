@@ -81,6 +81,8 @@ jest.mock('./providers', () => ({
   sanitizeLogOutput: jest.requireActual('./providers').sanitizeLogOutput,
   summarizeCalls: jest.requireActual('./providers').summarizeCalls,
   latestLimits: jest.requireActual('./providers').latestLimits,
+  recordCalls: jest.requireActual('./providers').recordCalls,
+  withSignal: jest.requireActual('./providers').withSignal,
   createLLMClient: jest.fn().mockImplementation(() => ({ sendMessage: jest.fn() })),
   parseModelSpec: jest.fn().mockImplementation((m: string) => ({ provider: 'anthropic', model: m })),
   removeSeededAuthFiles: jest.fn(),
@@ -154,10 +156,16 @@ jest.mock('./issue-tick', () => ({
 
 jest.mock('./memory', () => ({
   openMemoryStore: jest.fn().mockResolvedValue({}),
+  byLastUse: jest.requireActual('./memory').byLastUse,
+  sanitizeForPromptEmbed: jest.requireActual('./memory').sanitizeForPromptEmbed,
   MemoryRefusedError: jest.requireActual('./memory').MemoryRefusedError,
 }));
 
-const MEMORY_STORE = { name: 'test-owner/review-memory' } as memoryModule.MemoryStore;
+const readEntries = jest.fn().mockResolvedValue([]);
+const MEMORY_STORE = {
+  name: 'test-owner/review-memory', read: jest.fn(), append: jest.fn(), readFixRate: jest.fn(), appendFixRate: jest.fn(),
+  readEntries, writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn(),
+};
 
 jest.mock('./recap', () => ({
   fetchRecapState: jest.fn().mockResolvedValue({ previousFindings: [], priorRounds: [] }),
@@ -185,6 +193,7 @@ jest.mock('./review', () => ({
     reviewComplete: true,
     agentNames: ['general'],
   }),
+  parseLocation: jest.requireActual('./review').parseLocation,
   teamModels: jest.requireActual('./review').teamModels,
   RETRY_HINT: jest.requireActual('./review').RETRY_HINT,
   ROUND_TIME_MS: jest.requireActual('./review').ROUND_TIME_MS,
@@ -4835,6 +4844,8 @@ describe('runFullReview orchestration', () => {
       const rc = jest.mocked(ghUtils.postReview).mock.calls[0][7];
       expect(rc!.memory.loadStatus).toBe('disabled');
       expect(rc!.memory.loadError).toBeUndefined();
+      expect(rc!.memory.facts).toBeUndefined();
+      expect(readEntries).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -4867,7 +4878,7 @@ describe('runFullReview orchestration', () => {
       expect(metadata?.config.memoryRepo).toBe(`skipped: ${reason}`);
     });
 
-    it('records the fix rate of each posted finding\'s class from the history memory holds, and posts the finding unchanged', async () => {
+    it.each(['loaded', 'failed'])('records fix rates and posts the finding unchanged when the fact read %s', async status => {
       jest.mocked(configModule.loadConfig).mockReturnValue({
         auto_review: true, auto_approve: false, exclude_paths: [], max_diff_lines: 10000,
         instructions: '',
@@ -4877,18 +4888,39 @@ describe('runFullReview orchestration', () => {
       jest.mocked(fixRateModule.readFixRateHistory).mockResolvedValueOnce(fixRateModule.aggregateFixRates([
         JSON.stringify({ format: 2, pr: 1, counts: [{ severity: 'warning', specialist: 'GPT 6.2 Sol · high', posted: 40, fixed: 10 }] }),
       ]));
+      if (status === 'failed') readEntries.mockRejectedValueOnce(new Error('offline'));
+      else readEntries.mockResolvedValueOnce([
+        { kind: 'fact', status: 'active', id: 7, scope: 'symbol', pattern: 'parse', text: 'A private observation.', file: null, start_line: null, end_line: null, hash: null },
+      ]);
       const warning = { severity: 'warning' as const, title: 'Race', file: 'src/app.ts', line: 5, description: 'd', reviewers: ['GPT 6.2 Sol · high'] };
-      jest.mocked(reviewModule.runReview).mockResolvedValue({
-        verdict: 'COMMENT', outcome: 'READY' as const, summary: 'done',
-        findings: [warning], highlights: [], reviewComplete: true,
-        agentNames: ['GPT 6.2 Sol · high'],
+      jest.mocked(reviewModule.runReview).mockImplementationOnce(async () => {
+        jest.advanceTimersByTime(10_000);
+        return {
+          verdict: 'COMMENT', outcome: 'READY' as const, summary: 'done',
+          usesOutsideDiff: { symbols: [{ name: 'parse', declared: 'src/parser.ts:2', uses: ['src/app.ts:5', 'src/caller.ts:3'] }] },
+          findings: [warning], highlights: [], reviewComplete: true,
+          agentNames: ['GPT 6.2 Sol · high'],
+        };
       });
 
-      await callRunFullReview();
+      jest.useFakeTimers();
+      try {
+        await callRunFullReview();
+      } finally {
+        jest.useRealTimers();
+      }
 
       const call = jest.mocked(ghUtils.postReview).mock.calls[0];
       expect(fixRateModule.readFixRateHistory).toHaveBeenCalledWith(MEMORY_STORE);
+      expect(readEntries).toHaveBeenCalledWith(['src/app.ts', 'src/parser.ts', 'src/caller.ts']);
+      expect(readEntries.mock.invocationCallOrder[0]).toBeGreaterThan(jest.mocked(reviewModule.runReview).mock.invocationCallOrder[0]);
       expect(call[5].findings).toEqual([warning]);
+      expect(call[5].verdict).toBe('COMMENT');
+      expect(call[7]!.memory.facts).toEqual(status === 'failed' ? undefined : {
+        considered: [7], voided: [], finder: [7], judge: [7], finderTokens: 6, judgeTokens: 6, overCap: 0, calls: 0,
+        sent: [], citedByFinder: [], citedByJudge: [],
+      });
+      expect(JSON.stringify(call[7])).not.toContain('A private observation.');
       expect(call[7]!.findings.entries[0].calibration).toEqual({ class: 'warning · GPT 6.2 Sol', posted: 40, fixed: 10, rate: 0.25, wouldLower: true });
       expect(call[7]!.meta.calibrationLowered).toBe(1);
       expect(core.info).toHaveBeenCalledWith('Fix-rate calibration: 1 of 1 calibrated findings would be lowered, nothing changed');

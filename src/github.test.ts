@@ -1869,13 +1869,17 @@ describe('postReview with context', () => {
     const llmCalls = Array.from({ length: 300 }, () => ({ stage: 'reviewer', model: noise(), attempt: 1, durationMs: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0 }));
     const threadEvaluations = [{ threadId: 'T_OLD', status: 'addressed' as const, reason: 'Fixed.' }];
     const cut = makeContext({
+      memory: { loadStatus: 'loaded', facts: {
+        considered: [1], voided: [], finder: [1], judge: [], finderTokens: 3, judgeTokens: 0, overCap: 0, calls: 0, sent: [], citedByFinder: [], citedByJudge: [],
+      } },
       findings: { count: 40, severityCounts: { warning: 40 }, entries: graded },
       judge: { summary: 'Fine.', threadEvaluations },
       usage: { llmCalls },
     });
     await postReview(mockOctokit, 'owner', 'repo', 99, 'abc', result, undefined, cut, 1000);
     const [trimmed] = extractReviewRecords(mockCreateReview.mock.calls[2][0].body as string).records.map(r => JSON.parse(r) as RoundContext);
-    expect(trimmed.meta.omitted).toEqual(['usage.llmCalls', 'findings.entries.judgeNotes']);
+    expect(trimmed.meta.omitted).toEqual(['memory.facts', 'usage.llmCalls', 'findings.entries.judgeNotes']);
+    expect(trimmed.memory).toEqual({ loadStatus: 'loaded' });
     expect(trimmed.findings.entries.map(e => [e.threadId, e.refutation?.reason])).toEqual(graded.map(e => [e.threadId, e.refutation.reason]));
 
     // As the last resort the review posts the minimal record, which still holds each finding with its fingerprint,

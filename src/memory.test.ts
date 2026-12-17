@@ -366,15 +366,18 @@ describe('central memory entries through the token service', () => {
     expect(requests[0].body).toEqual({ owner: 'owner', repo: 'test-repo', pr: 7 });
   });
 
-  it('sends a failed write only once, and fails a merge the service refuses', async () => {
-    const requests = mockEntryService(endpoint => (endpoint === '/memory/write'
-      ? new Response('Bad Gateway', { status: 502 })
-      : Response.json({ error: 'entry 1 is retired' }, { status: 409 })));
+  it('fails a read without `entries`, sends a failed write only once, and fails a merge the service refuses', async () => {
+    const requests = mockEntryService(endpoint => (endpoint === '/memory/read'
+      ? Response.json({ repo: {}, global: {} })
+      : endpoint === '/memory/write'
+        ? new Response('Bad Gateway', { status: 502 })
+        : Response.json({ error: 'entry 1 is retired' }, { status: 409 })));
     const store = await centralStore();
 
+    await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('reply to `/memory/read` has no `entries`');
     await expect(pastRetryWait(() => store.writeEntry(newEntry()))).rejects.toThrow('answered 502 to `/memory/write`');
     await expect(store.mergeEntry(1, newEntry().sources[0], null)).rejects.toThrow('answered 409 to `/memory/merge`');
-    expect(requests.map(r => r.endpoint)).toEqual(['/memory/write', '/memory/merge']);
+    expect(requests.map(r => r.endpoint)).toEqual(['/memory/read', '/memory/write', '/memory/merge']);
   });
 });
 

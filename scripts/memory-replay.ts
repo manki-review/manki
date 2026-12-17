@@ -21,11 +21,10 @@ import type { PostedOutcome } from '../src/fix-rate';
 import { BOT_LOGIN, hasWriteAccess } from '../src/github';
 import { GoneCommit, githubLines, mergedMemory, mergedRecords } from '../src/memory-merge';
 import type { MergedRecords as PrRecords, ReadLines } from '../src/memory-merge';
-import { factTokens, finderFacts, hideable, judgeFacts, locate, scoreHidden, touchesLines } from '../src/memory-rules';
+import { factTokens, finderFacts, hideable, judgeFacts, locate, roundFiles, scoreHidden, touchesLines } from '../src/memory-rules';
 import type { Anchor, Decision, Fact, HideScore } from '../src/memory-rules';
 import { readProviderInputsFromEnv } from '../src/providers';
 import { askSameDefects } from '../src/recap';
-import { parseLocation } from '../src/review';
 import { buildLLMClient } from '../src/review-clients';
 import { AUTHOR_CLEAR_ROLES } from '../src/types';
 import type { AuthorClearRole, FindingFingerprintEntry, RoundContext } from '../src/types';
@@ -125,12 +124,6 @@ function startOf(pr: ReplayPr, round: RoundContext): number {
   return Math.max(-Infinity, ...pr.rounds.map(r => Date.parse(r.meta.timestamp)).filter(t => t < end));
 }
 
-/** The files a round changed and the files its uses outside the diff reached. */
-function roundFiles(round: RoundContext): Set<string> {
-  const reached = (round.usesOutsideDiff?.symbols ?? []).flatMap(s => [s.declared, ...s.uses]).flatMap(at => parseLocation(at)?.file ?? []);
-  return new Set([...(round.diff.perFile ?? []).map(f => f.path), ...reached]);
-}
-
 /**
  * Replays the rounds of `prs` in the order they ran. A round reads the memory of the pull requests merged before it,
  * newest first, and checks every entry's lines at the round's commit. A decision whose lines are there and touch a
@@ -168,7 +161,7 @@ async function replayRound(pr: ReplayPr, round: RoundContext, prs: ReplayPr[], r
     return lines && locate(anchor, lines);
   };
 
-  const files = roundFiles(round);
+  const files = roundFiles(round.diff.perFile ?? [], round.usesOutsideDiff);
   const considered = memory.flatMap(p => p.facts).filter(f => f.anchors.some(a => files.has(a.file)));
   const live: Fact[] = [];
   for (const fact of considered) {
