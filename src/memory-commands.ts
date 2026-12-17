@@ -76,17 +76,19 @@ function holdsClosedPath(words: Iterable<string>, closedPaths: readonly string[]
 }
 
 /**
- * Whether `words` name a file `closedPaths` closes: by a path anywhere in the repository, or by the path or file name of
- * one of `closedFiles`. Words joined by a space are checked only against the patterns that hold a space, since `docs/*.md`
- * would also match the sentence part `docs/ has a.md`.
+ * Whether `words` name a file `closedPaths` closes: by a path the patterns match, by the path or file name of one of
+ * `closedFiles`, or by the full path of one of `repoFiles`. Words joined by a space are checked only against the patterns
+ * that hold a space, since `docs/*.md` would also match the sentence part `docs/ has a.md`.
  */
-function namesClosedFile(words: string, closedPaths: readonly string[], closedFiles: readonly string[]): boolean {
+function namesClosedFile(words: string, closedPaths: readonly string[], closedFiles: readonly string[], repoFiles: readonly string[]): boolean {
   if (closedPaths.length === 0) return false;
   const spaced = closedPaths.filter(pattern => pattern.includes(' '));
   const spaces = Math.max(0, ...spaced.map(pattern => pattern.split(' ').length - 1));
   return holdsClosedPath(pathWords(words), closedPaths)
     || (spaces > 0 && holdsClosedPath(pathWords(words, spaces), spaced))
-    || namesAnyFile(words, closedFiles);
+    || namesAnyFile(words, closedFiles)
+    // A path without a `/` or a `.`, such as `credentials`, may be an ordinary word.
+    || namesAnyFile(words, repoFiles.filter(path => /[/.]/.test(path) && findClosedPattern(path, closedPaths)), true);
 }
 
 /** Returns the words of the `/manki remember` command in `body` as written, after the command. */
@@ -111,12 +113,14 @@ export async function remember(
   try {
     const opened = memory ? await memory.open() : { skip: MEMORY_OFF };
     if ('skip' in opened) return `Nothing was saved, since ${opened.skip}.`;
+    const { origin: posted, ref } = await at();
+    const repoFiles = githubRepoFiles(octokit, owner, repo, ref);
+    const listed = opened.closedPaths.length > 0 ? await repoFiles.list() : [];
     // The check never sees a closed file's name, so words that name one are refused here. A thread on a closed file
     // reads as citing no code, which refuses the fact before the check.
-    if (namesClosedFile(words, opened.closedPaths, opened.closedFiles)) return `Nothing was saved, since ${NAMES_CLOSED_FILE}.`;
-    const { origin: posted, ref } = await at();
+    if (namesClosedFile(words, opened.closedPaths, opened.closedFiles, listed)) return `Nothing was saved, since ${NAMES_CLOSED_FILE}.`;
     const origin = posted.from === 'comment' ? { ...posted, prFiles: posted.prFiles.filter(file => !findClosedPattern(file, opened.closedPaths)) } : posted;
-    const files = openRepoFiles(githubRepoFiles(octokit, owner, repo, ref), opened.closedPaths);
+    const files = openRepoFiles(repoFiles, opened.closedPaths);
     const saved = await saveMemory(
       { kind: 'fact', words, origin, source: { url, by } },
       { store: opened.store, client: opened.client(), octokit, owner, repo, readFile: path => files.read(path) },

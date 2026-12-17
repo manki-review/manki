@@ -217,7 +217,10 @@ function oneLine(value: unknown, max: number): string | null {
   return line && line.length <= max ? line : null;
 }
 
-/** Returns `text` with each URL-encoded run decoded, where it is valid, and one `/` for each run of `/` and `\`. */
+/**
+ * Returns `text` with each URL-encoded run decoded, where it is valid, one `/` for each run of `/` and `\`, and one space
+ * for each run of whitespace.
+ */
 function withPlainPaths(text: string): string {
   return text.replace(/(?:%[\da-f]{2})+/gi, run => {
     try {
@@ -225,7 +228,7 @@ function withPlainPaths(text: string): string {
     } catch {
       return run;
     }
-  }).replace(/[\\/]+/g, '/');
+  }).replace(/[\\/]+/g, '/').replace(/\s+/g, ' ');
 }
 
 /**
@@ -263,16 +266,16 @@ export function* pathWords(text: string, spaces = 0): Generator<string> {
 
 /**
  * Whether `words` hold the path or the file name of any of `files`, but not inside a longer name. A file name at the end
- * of another path does not count.
+ * of another path does not count. With `pathsOnly`, only a full path counts.
  */
-export function namesAnyFile(words: string, files: readonly string[]): boolean {
+export function namesAnyFile(words: string, files: readonly string[], pathsOnly = false): boolean {
   const text = withPlainPaths(words);
   const holds = (name: string, notAfter: string) =>
     new RegExp(`(?<!${notAfter})${escapeRegExp(name)}(?![_.\\-@+~$]*[\\p{L}\\p{N}])`, 'u').test(text);
   return files.map(withPlainPaths).some(file => {
     const name = file.split('/').pop()!;
-    return text.includes(name)
-      && (holds(file, '[\\p{L}\\p{N}][_.\\-@+~$]*') || holds(name, '[\\p{L}\\p{N}][_.\\-@+~$/]*|[\\])}]/'));
+    return text.includes(pathsOnly ? file : name)
+      && (holds(file, '[\\p{L}\\p{N}][_.\\-@+~$]*') || (!pathsOnly && holds(name, '[\\p{L}\\p{N}][_.\\-@+~$/]*|[\\])}]/')));
   });
 }
 

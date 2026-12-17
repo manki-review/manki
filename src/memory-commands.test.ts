@@ -63,7 +63,9 @@ describe('memory commands', () => {
     jest.mocked(saveMemory).mockImplementation(jest.requireActual<typeof import('./memory-entries')>('./memory-entries').saveMemory);
     const sendMessage = jest.fn(async () => ({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'glob', pattern: 'src/secret*' }) }));
     const store = { readEntries: jest.fn(async () => []), writeEntry: jest.fn() };
-    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**', '/lib/creds.ts', 'src/routes/$id.tsx', 'app/\\[id\\].tsx', 'docs/Secret Plan.md', 'docs/Key Rota.md', '/ops/Old Keys/**', 'runbooks/*.md'], closedFiles: ['src/secret.ts', 'vendor/keys/creds.ts', 'lib/creds.ts', 'docs/Secret Plan.md'] }) };
+    const memory: MemoryAccess = { open: async () => ({ store: store as unknown as MemoryStore, client: () => ({ sendMessage }) as unknown as LLMClient, closedPaths: ['src/secret.ts', 'vendor/keys/**', '/lib/creds.ts', 'src/routes/$id.tsx', 'app/\\[id\\].tsx', 'docs/Secret Plan.md', 'docs/Key Rota.md', '/ops/Old Keys/**', 'runbooks/*.md', 'credentials'], closedFiles: ['src/secret.ts', 'vendor/keys/creds.ts', 'lib/creds.ts', 'docs/Secret Plan.md'] }) };
+    const list = async () => ['README.md', 'credentials', 'runbooks/Old Keys.md', 'runbooks/a, b.md', 'vendor/keys/README.md'];
+    jest.mocked(githubRepoFiles).mockReturnValue({ read: async (path: string) => `text of ${path}`, list });
     const at = async () => ({ origin: { from: 'comment' as const, prFiles: ['src/secret.ts', 'src/parse.ts'] }, ref: 'head-sha' });
 
     expect(await remember(octokit, 'o', 'r', INPUT, at, memory)).toMatch(/^Nothing was saved, since it could not be tied to code\./);
@@ -76,8 +78,8 @@ describe('memory commands', () => {
     // Words that name a closed file are refused before the check, so an answer of `repo` cannot save them repo-wide.
     // That holds for a closed file of the PR named by its file name, either name of a closed rename, a closed file the
     // PR does not touch, a path in markdown emphasis, after a `:`, URL-encoded or at the end of a link, a name that
-    // holds punctuation or a space, also of a closed file the PR does not touch, on an issue and in a thread on an open
-    // file.
+    // holds punctuation or a space, also of a closed file the PR does not touch or one only a wildcard covers, on an
+    // issue and in a thread on an open file.
     sendMessage.mockClear().mockResolvedValue({ content: JSON.stringify({ text: 'Keys load lazily.', scope: 'repo' }) });
     const refused = 'Nothing was saved, since it names a file that `closed_paths` closes, which memory never cites.';
     const onIssue = async () => ({ origin: { from: 'comment' as const, prFiles: [] }, ref: 'main' });
@@ -107,6 +109,10 @@ describe('memory commands', () => {
       ['Keys rotate monthly (see docs/Key Rota.md).', onIssue],
       ['[The rota](docs/Key%20Rota.md) says it.', onIssue],
       ['Read ops/Old Keys/main.pem first.', onIssue],
+      ['See runbooks/Old Keys.md.', onIssue],
+      ['[it](runbooks/Old%20Keys.md) lists them.', onIssue],
+      ['The keys are listed in runbooks/Old\nKeys.md.', onIssue],
+      ['runbooks/a, b.md lists them.', onIssue],
     ] as const) {
       expect(await remember(octokit, 'o', 'r', { ...INPUT, words }, place, memory)).toBe(refused);
     }
@@ -122,6 +128,8 @@ describe('memory commands', () => {
       'src//parse.ts loads keys lazily.',
       'The docs/Key file, Rota.md and ops/Old hold no keys.',
       'Outside runbooks/ README.md lists no keys.',
+      'README.md lists no keys.',
+      'The caller checks the credentials.',
       'a/'.repeat(30_000),
     ];
     const started = Date.now();
@@ -164,6 +172,12 @@ describe('memory commands', () => {
     expect(core.warning).toHaveBeenCalledWith(`Failed to save the memory from ${INPUT.url}: Error: the token service answered 502`);
     const failing: MemoryAccess = { open: async () => { throw new Error('no dedup credentials'); } };
     expect(await remember(octokit, 'o', 'r', INPUT, at, failing)).toBe('Could not save this memory. The run log has the reason.');
+
+    // Without the repository's files a closed name cannot be ruled out.
+    jest.mocked(saveMemory).mockClear();
+    jest.mocked(githubRepoFiles).mockReturnValue({ read: jest.fn(), list: async () => { throw new Error('no tree'); } });
+    expect(await remember(octokit, 'o', 'r', INPUT, at, access())).toBe('Could not save this memory. The run log has the reason.');
+    expect(saveMemory).not.toHaveBeenCalled();
   });
 
   it('removes an entry by its id for someone with write access, and answers every other case without throwing', async () => {
