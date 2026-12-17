@@ -138,6 +138,10 @@ describe('offline RAM report', () => {
       { metric: 'wallClockMs', stat: 'p95', delta: 6, ratio: 1.06, regression: true },
       { metric: 'siblingChecks', stat: 'p50', delta: -1, ratio: 0, regression: true },
     ]));
+    const sliced = await ramReport([
+      line(1, { slicing: { files: [1, 1] } }), line(2, { meta: { ...base.meta, omitted: ['slicing'] } }), line(3, { slicing: { files: 2 } }),
+    ]);
+    expect(sliced.cohorts.map(c => [c.workload.sliced, c.versions[0].rounds])).toEqual([[true, 2], [null, 1]]);
     const models = { planner: 'gemini-3', judge: 'openai/my-deployment', dedup: 'claude-x' };
     for (const [fields, providers] of [
       [{ models }, 'anthropic+openai'],

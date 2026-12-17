@@ -134,7 +134,8 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     peakClis: runner?.peakCliProcesses ?? null,
     firstRound: meta.round == null ? null : meta.round === 1,
     diffSize: lines == null ? null : lines < 300 ? 'small' : lines <= 800 ? 'medium' : 'large',
-    sliced: meta.omitted?.includes('slicing') || record.slicing === null ? null : !!record.slicing,
+    // The writer cuts only a part the record has, and it has `slicing` only when the diff was read in slices.
+    sliced: meta.omitted?.includes('slicing') || (record.slicing === null ? null : !!record.slicing),
   };
   const incomplete = !!meta.incomplete || meta.outcome === 'INCOMPLETE';
   const completed = !incomplete && (!run || (run.conclusion === 'success' && !run.oomKilled));
