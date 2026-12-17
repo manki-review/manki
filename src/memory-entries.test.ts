@@ -477,6 +477,21 @@ describe('maintainMemory', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it('follows a file whose old path another renamed file takes, in either order of the listing', async () => {
+    const renames = [
+      { status: 'renamed', previous_filename: 'b.ts', filename: 'a.ts' },
+      { status: 'renamed', previous_filename: 'c.ts', filename: 'b.ts' },
+    ];
+    for (const files of [renames, [...renames].reverse()]) {
+      const { run, store, paginate } = merge([entry(1, { file: 'b.ts' }), entry(2, { file: 'c.ts' })]);
+      paginate.mockResolvedValue(files);
+      store.moveEntry.mockImplementation(async (id, move) => entry(id, move));
+      await run();
+      expect(store.moveEntry.mock.calls.map(([id, { file }]) => [id, file])).toEqual([[1, 'a.ts'], [2, 'b.ts']]);
+      expect(store.removeEntry).not.toHaveBeenCalled();
+    }
+  });
+
   it('counts a real hide or confirmed citation once, gives contradictions precedence, ignores all shadow selections and still pairs a counted entry', async () => {
     const { store, run } = merge([entry(1, decision), entry(2), entry(3, { file: 'b' }), entry(4, { ...decision, file: 'c' })]);
     const shadow = { finder: [2], judge: [2], sent: [], citedByFinder: [], citedByJudge: [] };

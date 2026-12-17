@@ -118,11 +118,14 @@ export async function maintainMemory(pr: Merge, ctx: Maintenance): Promise<void>
   const changed = new Map<string, string>();
   const closed = new Set<string>();
   for (const { filename, previous_filename: previous, status } of files) {
-    const paths = previous && status === 'renamed' ? [previous, filename] : [filename];
+    const renamed = previous && status === 'renamed' ? previous : undefined;
+    const paths = renamed ? [renamed, filename] : [filename];
     if (paths.some(path => findClosedPattern(path, closedPaths))) {
       for (const path of paths) closed.add(path);
     } else {
-      for (const path of paths) changed.set(path, filename);
+      if (renamed) changed.set(renamed, filename);
+      // A PR can rename a file and give its old path to another one. Entries then follow the renamed file.
+      if (!changed.has(filename)) changed.set(filename, filename);
     }
   }
   let parent: Promise<string | undefined> | undefined;
