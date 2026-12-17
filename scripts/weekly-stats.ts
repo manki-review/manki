@@ -53,8 +53,14 @@ export async function weeklyStats(target: string, prs: number[], history: string
   const byPr = new Map<number, string>();
   for (const line of history) {
     if (!line.trim()) continue;
-    const row = JSON.parse(line);
-    if (row.format === FIX_RATE_FORMAT && selected.has(row.pr)) byPr.set(row.pr, line);
+    let row: { format?: unknown; pr?: number } | null;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      console.error(`Skipping a line that is not JSON: ${line.slice(0, 80)}`);
+      continue;
+    }
+    if (row?.format === FIX_RATE_FORMAT && row.pr !== undefined && selected.has(row.pr)) byPr.set(row.pr, line);
   }
 
   try {
