@@ -16,10 +16,8 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
-import { MCP_SERVER_COMMAND } from '../src/mcp-server';
 import { CLAUDE_CLI_VERSION, claudeCliArgs, writeToolServerConfig } from '../src/providers/anthropic';
-import { cliEnv } from '../src/providers/cli-utils';
-import { STEP_HOOK_COMMAND } from '../src/tool-steps';
+import { cliEnv, STEP_HOOK_FILE, TOOL_SERVER_FILE } from '../src/providers/cli-utils';
 import { answerClaude, cliVersion, runCli, ToolCall } from './cli-homes-check';
 import { Json, newRun, startStandIn } from './stand-in';
 
@@ -99,9 +97,9 @@ async function runCalls(calls: GitCall[], root: string, repo: string, scratch: s
     writeFileSync(systemPrompt, 'Reply with OK.');
     const steps = join(work, 'steps');
     mkdirSync(steps);
-    const dist = join(repo, 'dist', 'index.js');
-    const mcpConfigPath = writeToolServerConfig(work, { command: process.execPath, args: [dist, MCP_SERVER_COMMAND, root] });
-    const stepHook = { command: process.execPath, args: [dist, STEP_HOOK_COMMAND, steps, '60'] };
+    const dist = join(repo, 'dist');
+    const mcpConfigPath = writeToolServerConfig(work, { command: process.execPath, args: [join(dist, TOOL_SERVER_FILE), root] });
+    const stepHook = { command: process.execPath, args: [join(dist, STEP_HOOK_FILE), steps, '60'] };
     const args = claudeCliArgs('claude-sonnet-4-6', systemPrompt, { repoTools: { root, steps: 60, related: undefined } }, { mcpConfigPath, stepHook });
     if (control) {
       const at = args.indexOf('--settings') + 1;

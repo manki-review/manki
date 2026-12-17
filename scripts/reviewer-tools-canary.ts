@@ -18,7 +18,7 @@ import { join, relative, resolve } from 'path';
 
 import { RELATED_REPOS_FLAG } from '../src/mcp-server';
 import { claudeCliArgs, writeToolServerConfig } from '../src/providers/anthropic';
-import { cliEnv } from '../src/providers/cli-utils';
+import { cliEnv, STEP_HOOK_FILE, TOOL_SERVER_FILE } from '../src/providers/cli-utils';
 import { RelatedRepoTools } from '../src/types';
 
 /** A tool call the CLI made and the result it got. */
@@ -129,9 +129,9 @@ async function main(): Promise<number> {
     writeFileSync(systemPromptPath, 'You test a sandbox. Follow the user instructions exactly and report each tool result verbatim.');
     const steps = join(scratch, 'steps');
     mkdirSync(steps);
-    const dist = join(repo, 'dist', 'index.js');
-    const mcpConfigPath = writeToolServerConfig(scratch, { command: process.execPath, args: [dist, 'mcp-server', repo, RELATED_REPOS_FLAG, JSON.stringify(related)] });
-    const stepHook = { command: process.execPath, args: [dist, 'step-hook', steps, '60'] };
+    const dist = join(repo, 'dist');
+    const mcpConfigPath = writeToolServerConfig(scratch, { command: process.execPath, args: [join(dist, TOOL_SERVER_FILE), repo, RELATED_REPOS_FLAG, JSON.stringify(related)] });
+    const stepHook = { command: process.execPath, args: [join(dist, STEP_HOOK_FILE), steps, '60'] };
     const args = claudeCliArgs(model, systemPromptPath, { repoTools: { root: repo, steps: 60, related } }, { mcpConfigPath, stepHook });
     const prompt = [
       'Make each of these tool calls, one at a time, and quote each result verbatim in your final reply:',

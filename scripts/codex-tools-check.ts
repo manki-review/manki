@@ -28,8 +28,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
-import { FILE_TOOLS_FLAG, MCP_SERVER_COMMAND, STEPS_FLAG } from '../src/mcp-server';
-import { cliEnv } from '../src/providers/cli-utils';
+import { FILE_TOOLS_FLAG, STEPS_FLAG } from '../src/mcp-server';
+import { cliEnv, TOOL_SERVER_FILE } from '../src/providers/cli-utils';
 import { CODEX_CLI_VERSION, codexExecArgs, codexToolServerArgs } from '../src/providers/openai';
 import { Answer, controlProblems as controlProblemsOf, hostProblems, Json, newRun, PlantedItem, plantedProblems, sent, sse, StandInRun, startStandIn } from './stand-in';
 
@@ -267,7 +267,7 @@ async function checkRun({ model, login, runnerHome }: CodexRun, repo: string, sc
     const cwd = mkdtempSync(join(scratch, 'cwd-'));
     const instructions = join(scratch, 'instructions.md');
     writeFileSync(instructions, 'Reply with OK.');
-    const server = { command: process.execPath, args: [join(repo, 'dist', 'index.js'), MCP_SERVER_COMMAND, repo, FILE_TOOLS_FLAG, STEPS_FLAG, '30'] };
+    const server = { command: process.execPath, args: [join(repo, 'dist', TOOL_SERVER_FILE), repo, FILE_TOOLS_FLAG, STEPS_FLAG, '30'] };
     const hookFlag = join(home, 'hook-ran');
     plantRunnerSetup(home, server, standIn.url, hookFlag);
     const runnerEnv = {

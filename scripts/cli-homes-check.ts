@@ -26,11 +26,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 
-import { MCP_SERVER_COMMAND } from '../src/mcp-server';
 import { CLAUDE_CLI_VERSION, claudeCliArgs, writeToolServerConfig } from '../src/providers/anthropic';
-import { cliEnv, cliHome, MankiCommand } from '../src/providers/cli-utils';
+import { cliEnv, cliHome, MankiCommand, STEP_HOOK_FILE, TOOL_SERVER_FILE } from '../src/providers/cli-utils';
 import { GEMINI_CLI_VERSION, GEMINI_NO_TOOLS_POLICY, geminiCliArgs, geminiCwd } from '../src/providers/gemini';
-import { STEP_HOOK_COMMAND } from '../src/tool-steps';
 import { Answer, controlProblems, hostProblems, Json, makeCertificate, newRun, PlantedItem, plantedProblems, sent, ServedHosts, sse, StandInRun, startStandIn } from './stand-in';
 
 const HOOK_TEXT = 'runner-hook-context';
@@ -316,7 +314,7 @@ async function checkRun({ cli, control, tools = false, cloud }: CheckRun, repo: 
     let args: string[];
     let env: NodeJS.ProcessEnv;
     if (cli === 'claude') {
-      const server = { command: process.execPath, args: [join(repo, 'dist', 'index.js'), MCP_SERVER_COMMAND, repo] };
+      const server = { command: process.execPath, args: [join(repo, 'dist', TOOL_SERVER_FILE), repo] };
       plantClaudeSetup(home, server, standIn.url, flags);
       Object.assign(runnerEnv, cloud ? plantCloudCredentials(home, cloud, standIn.url) : { ANTHROPIC_BASE_URL: standIn.url });
       const login = { CLAUDE_CODE_OAUTH_TOKEN: STAND_IN_LOGIN };
@@ -324,7 +322,7 @@ async function checkRun({ cli, control, tools = false, cloud }: CheckRun, repo: 
       writeFileSync(systemPrompt, 'Reply with OK.');
       const steps = join(work, 'steps');
       mkdirSync(steps);
-      const stepHook = { command: process.execPath, args: [join(repo, 'dist', 'index.js'), STEP_HOOK_COMMAND, steps, '30'] };
+      const stepHook = { command: process.execPath, args: [join(repo, 'dist', STEP_HOOK_FILE), steps, '30'] };
       const setup = tools ? { mcpConfigPath: writeToolServerConfig(work, server), stepHook } : undefined;
       args = control
         ? ['-p', '--verbose', '--output-format', 'stream-json', `--model=${MODEL.claude}`]

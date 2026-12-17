@@ -12,12 +12,13 @@ import { z } from 'zod';
 import { AST_GREP_FAMILIES, AstGrepApi, languageOf, loadAstGrep } from './ast-grep';
 import { findClosedPattern, findExcludePattern } from './diff';
 import { dependencyLoader, DependencyLoaderOptions } from './dependency-sources';
-import { fenceText, MANKI_VERSION } from './github';
+import { fenceText } from './fence';
 import { relatedRepoLoader, RelatedRepoPending } from './related-repos';
 import { writableOnlyByUs } from './tool-install';
 import { claimStep, stepCheck } from './tool-steps';
 import { RelatedRepoTools } from './types';
 import { safeJsonParse } from './utils';
+import { MANKI_VERSION } from './version';
 import { BASE_REF, baseReadsOf, closedPathsOf, gitEnv, WORKSPACE_DEPTH } from './workspace';
 
 const execFileAsync = promisify(execFile);
