@@ -23,8 +23,9 @@ describe('weekly review statistics', () => {
     const prior = { ...row, pr: 42, memory: { usage } };
     const history = [
       JSON.stringify({ ...prior, counts: [] }), JSON.stringify(prior), JSON.stringify({ ...row, counts: [], memory: { usage } }),
-      JSON.stringify({ ...row, pr: 44, format: undefined }), JSON.stringify({ ...row, pr: 45 }), '',
+      JSON.stringify({ ...row, pr: 44, format: undefined }), JSON.stringify({ ...row, pr: 45 }), '', '{"pr":42',
     ];
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const replacement = { ...row, memory: { usage: { ...usage, calls: 4, estimatedCostUsd: 0.002 } } };
     const service = jest.spyOn(auth, 'callTokenService').mockResolvedValue({
       ok: true, status: 200, data: { rows: [replacement, { ...row, pr: 46 }], stats },
@@ -33,6 +34,7 @@ describe('weekly review statistics', () => {
     const { lines, memory } = await weeklyStats(target, prs, history);
     expect(service).toHaveBeenCalledWith('weekly-stats', { owner: 'manki-review', repo: 'manki', target, prs }, auth.NOTHING_FOR_RUN, true);
     expect(lines.map(s => JSON.parse(s).pr)).toEqual([42, 43, 46]);
+    expect(errorSpy).toHaveBeenCalledWith('Skipping a line that is not JSON: {"pr":42');
     const tables = aggregate(lines);
     expect(tables.get('severity')?.get('warning')).toMatchObject({ posted: 9, fixed: 3 });
     expect(tables.get('checkStatus')?.get('confirmed')).toMatchObject({ posted: 9, fixed: 3 });
