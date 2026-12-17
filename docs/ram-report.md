@@ -75,9 +75,8 @@ without durations as missing. Calls without step telemetry supply no steps.
   `callsAtPeak` counts attempts whose start through elapsed end includes that instant,
   including failures and fallbacks. It requires timings for every attempt.
   `wallClockMs` excludes queue time.
-- `astSteps` counts reported structural searches. Parser files and source bytes cover
-  main-process parsing only. Completed checks count fresh answers by type, including
-  conclusive claim and fix checks. A check list the record leaves out counts as zero.
+- `astSteps` counts reported structural searches. Completed checks count fresh answers
+  by type, including conclusive claim and fix checks. A check list the record leaves out counts as zero.
   Only a malformed list or one named in `meta.omitted` or `meta.compacted` stays missing. Check counts,
   failed model calls and tool outcomes help detect savings from lost work.
 - `outliers` identifies input line numbers where observed RSS exceeds the

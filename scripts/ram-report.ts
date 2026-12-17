@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { parseModelSpec } from '../src/providers/model-registry';
 
 const GIB = 1024 ** 3;
-const ROLES = ['main', 'cli', 'mcp', 'hook', 'parser', 'git', 'analyzer', 'other'] as const;
+const ROLES = ['main', 'cli', 'mcp', 'hook', 'git', 'analyzer', 'other'] as const;
 const sourceId = z.int().positive();
 
 // Counts the optional parts the current parse replaced with null, which reads as a missing measurement.
@@ -26,7 +26,6 @@ const memory = z.object({
     roles: part(z.partialRecord(z.enum(ROLES), z.object({ bytes: reading }))),
     largest: part(z.object({ bytes: reading, role: z.enum(ROLES) })),
   })),
-  parser: part(z.object({ files: reading, sourceBytes: reading })),
   cgroup: part(z.object({
     scope: z.enum(['root', 'nested', 'none']), limitBytes: reading, startBytes: reading,
     peakSampledBytes: reading, peakBytes: reading, peakAtStartBytes: reading,
@@ -164,7 +163,6 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     cgroupPeakBytes: group?.peakBytes, cgroupPeakAtStartBytes: group?.peakAtStartBytes,
     cgroupOomKills: group?.events?.oomKill,
     heapBytes: peak?.heapBytes, externalBytes: peak?.externalBytes, largestBytes: peak?.largest?.bytes,
-    parserFiles: mem?.parser?.files, parserSourceBytes: mem?.parser?.sourceBytes,
     astSteps: calls?.some(c => c.toolSteps) && !calls.some(c => c.toolSteps === null) ? steps?.filter(s => s.tool === 'mcp__manki__ast_grep' || s.tool === 'ast_grep').length : undefined,
     failedCalls: calls?.filter(c => c.failed).length,
     toolFailures: run?.toolFailures, truncatedResults: run?.truncatedResults,

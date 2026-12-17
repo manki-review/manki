@@ -61,7 +61,6 @@ describe('offline RAM report', () => {
         atMs: 15, treeBytes: 4 * GIB, cliProcesses: 1, roles: { mcp: { bytes: GIB }, cli: { bytes: 3 * GIB } },
         largest: { role: 'cli', bytes: 2 * GIB },
       },
-      parser: { files: 3, sourceBytes: 91 },
       cgroup: { scope: 'nested', startBytes: 100, peakSampledBytes: 200, peakBytes: 300, peakAtStartBytes: 300, events: { oomKill: 1 } },
     };
     const calls = [
@@ -84,7 +83,7 @@ describe('offline RAM report', () => {
       sampledMs: { p50: 0, max: 3000 }, missedSamples: { max: 1 }, sampleCoverage: { p50: 0.8 }, wallClockMs: { max: 6000 },
       cgroupSampledBytes: { max: 200 }, cgroupPeakBytes: { max: 300 }, cgroupOomKills: { max: 1 },
       callsAtPeak: { n: 1, p50: 2 }, clisAtPeak: { max: 1 }, peakClis: { max: 2 },
-      astSteps: { n: 1, max: 1 }, parserFiles: { max: 3 }, failedCalls: { max: 1 },
+      astSteps: { n: 1, max: 1 }, failedCalls: { max: 1 },
       patternChecks: { max: 1 }, siblingChecks: { max: 0 }, claimChecks: { max: 1 }, fixChecks: { n: 2, max: 0 },
       relatedChecks: { n: 2, max: 0 }, secondReads: { n: 2, max: 0 }, sweeps: { n: 1, missing: 1, max: 0 },
       toolFailures: { n: 0 }, truncatedResults: { n: 0 },
