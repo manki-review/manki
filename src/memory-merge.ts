@@ -137,7 +137,7 @@ async function commitsOf(octokit: Octokit, owner: string, repo: string, number: 
 /**
  * Returns a `ReadLines` over the repository's files at each commit that reads each file once. A file GitHub answers 404
  * for has no lines, unless the commit is gone too. Any other file it does not return, such as one it failed to read or
- * one too large, throws.
+ * one too large, throws. A failed read is not kept, so the next call for that file asks GitHub again.
  */
 export function githubLines(octokit: Octokit, owner: string, repo: string): ReadLines {
   const read = new Map<string, Promise<string[] | undefined>>();
@@ -145,6 +145,7 @@ export function githubLines(octokit: Octokit, owner: string, repo: string): Read
   const hasCommit = (ref: string) => {
     const known = commits.get(ref) ?? octokit.rest.git.getCommit({ owner, repo, commit_sha: ref }).then(() => true, (error: { status?: number }) => {
       if (error.status === 404) return false;
+      commits.delete(ref);
       throw error;
     });
     commits.set(ref, known);
@@ -158,6 +159,9 @@ export function githubLines(octokit: Octokit, owner: string, repo: string): Read
       if (!notFound.has(file)) throw new Error(`Could not read ${file} at ${ref.slice(0, 7)}`);
       if (!await hasCommit(ref)) throw new GoneCommit(`GitHub no longer has commit ${ref.slice(0, 7)}`);
       return undefined;
+    }).catch((error: unknown) => {
+      read.delete(key);
+      throw error;
     });
     read.set(key, lines);
     return lines;
