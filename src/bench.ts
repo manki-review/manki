@@ -1881,13 +1881,15 @@ function inWorkflowJob(): boolean {
 /**
  * Lists each blocker and each warning on a case of `sets` that matched no key item, by variant, case and complete run,
  * with its place and description, so each can be checked against the code. A real defect becomes a key item, and the
- * case's key version goes up. Returns an empty string when there is none.
+ * case's key version goes up. A finding that matches a `must_not_post` item is left out, since the key already calls it
+ * wrong. Returns an empty string when there is none.
  */
 export function formatUnmatched(variants: VariantReport[], sets: CaseSet[] = ['tuning']): string {
   if (sets.includes('holdout') && inWorkflowJob()) throw new Error('The findings of hold-out cases are not listed in a workflow job, whose log and summary are public');
   const list = (severity: FindingSeverity) => variants.flatMap(v => v.cases.filter(c => sets.includes(c.set)).flatMap(c => c.runs.flatMap((run, i) => {
     if (!run.complete) return [];
-    return unmatchedFindings(c, run).filter(f => f.severity === severity).flatMap(f => [
+    const forbidden = new Set((run.forbidden ?? []).filter(m => m.verdict === 'MATCH').flatMap(m => m.findings.map(n => run.findings[n])));
+    return unmatchedFindings(c, run).filter(f => f.severity === severity && !forbidden.has(f)).flatMap(f => [
       `${v.name} ${c.id} key v${c.keyVersion} run ${i + 1}: ${oneLine(f.file)}:${f.line}: ${oneLine(f.title)}`,
       // The text comes from a model reading outside code. The indent keeps a code fence in it from closing the block.
       ...(f.description === undefined ? [] : outsideLines(f.description.trim()).map(line => `    | ${line}`)),

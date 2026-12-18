@@ -992,6 +992,9 @@ must_not_post:
     expect(failed.results[0].runs[0]).toMatchObject({
       memory: { checkFailed: true, hidden: [] }, forbidden: [{ item: 'X1', verdict: 'MATCH' }], unexpectedWarnings: 1, extraFindings: 2,
     });
+    const unmatched = formatUnmatched(buildReport(report, [failed]).variants);
+    expect(unmatched).toContain('src/read.rs:2: Protected');
+    expect(unmatched).not.toContain('Intended allocation');
     const rekeyed = { ...c, keyVersion: 3, mustCatch: [{ ...c.mustCatch[0], id: 'X1' }], mustNotPost: [] };
     const rescored = await rescoreReport(report, [rekeyed], matcher);
     const wrongHide = rescored.report.variants[0].cases[0].runs[0];

@@ -198,7 +198,7 @@ A case with no `must_catch` items is clean: a review of it should approve, and e
 
 ### Memory fixtures and findings to keep out
 
-`must_not_post` takes the same fields as `must_catch`, with its own item ids. A run passes a negative item when no posted finding gets a MATCH against it, at any grade. A PARTIAL may describe a different problem on the same lines. A negative match earns no recall and still counts as noise unless a positive item also matches it. The comparison table shows how often each negative item passed. The run keeps these matches in `forbidden`.
+`must_not_post` takes the same fields as `must_catch`, with its own item ids. A run passes a negative item when no posted finding gets a MATCH against it, at any grade. A PARTIAL may describe a different problem on the same lines. A negative match earns no recall and still counts as noise unless a positive item also matches it. The list of unmatched findings leaves it out, since the key already calls it wrong. The comparison table shows how often each negative item passed. The run keeps these matches in `forbidden`.
 
 `memory` is a list of line-scoped entries for this case alone. Each has a unique positive integer id, a kind (`fact` or `decision`), one line of text up to 300 characters, a file, inclusive line numbers and a hash. For a decision, describe the finding the maintainer accepted as intended. Cite the public review in a case comment. For example, this fact in `manki-1757` should prevent a false warning.
 
