@@ -16,10 +16,11 @@ const record = z.looseObject({
   counts: z.array(outcomes.extend({ severity: z.string(), specialist: z.string() })),
   calibration: z.array(outcomes.extend({ checkStatus: z.string() })),
 });
+const olderRecord = z.looseObject({ pr: z.int().positive(), format: z.int().positive().lt(FIX_RATE_FORMAT) });
 const entries = z.object({ active: count, retired: count });
 const actions = ['written', 'merged', 'moved', 'retired', 'removed', 'used', 'expired', 'capped', 'purged'] as const;
 const weekly = z.object({
-  rows: z.array(record),
+  rows: z.array(z.union([record, olderRecord])),
   stats: z.object({
     since: z.iso.datetime(),
     entries: z.object({ decision: entries, fact: entries }),
@@ -28,11 +29,11 @@ const weekly = z.object({
   }),
 });
 
-function memoryTable({ stats, rows }: z.infer<typeof weekly>, historical: number): string {
+function memoryTable(stats: z.infer<typeof weekly>['stats'], stored: number, historical: number): string {
   return [
     '## Review memory',
     '',
-    `Fix-rate records in this report include ${rows.length} from the store and ${historical} from history. The store holds ${stats.fix_rate_rows} across all PRs.`,
+    `Fix-rate records in this report include ${stored} from the store and ${historical} from history. The store holds ${stats.fix_rate_rows} across all PRs.`,
     '',
     `Active and retired entries are current. Activity runs from ${stats.since.slice(0, 10)} through today (UTC).`,
     '',
@@ -71,11 +72,14 @@ export async function weeklyStats(target: string, prs: number[], history: string
     if (!parsed.success) throw new Error(`invalid reply at ${parsed.error.issues[0].path.join('.') || 'root'}`);
     const report = parsed.data;
     if (report.rows.length > report.stats.fix_rate_rows) throw new Error('inconsistent fix-rate row count');
+    let stored = 0;
     for (const row of report.rows) {
       if (!selected.delete(row.pr)) throw new Error(`unexpected or duplicate row for PR #${row.pr}`);
+      if (row.format !== FIX_RATE_FORMAT) continue;
       byPr.set(row.pr, JSON.stringify(row));
+      stored++;
     }
-    return { lines: [...byPr.values()], memory: memoryTable(report, byPr.size - report.rows.length) };
+    return { lines: [...byPr.values()], memory: memoryTable(report.stats, stored, byPr.size - stored) };
   } catch (error) {
     throw new Error(`Could not read the weekly statistics store for ${target}: ${error instanceof Error ? error.message : error}`);
   }
