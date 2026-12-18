@@ -19,14 +19,17 @@ const fixture = z.strictObject({
   start_line: z.int().positive(),
   end_line: z.int().positive(),
   hash: z.string().regex(/^[a-f0-9]{64}$/),
-}).refine(e => e.start_line <= e.end_line);
+}).refine(e => e.start_line <= e.end_line, 'start_line must not be after end_line');
 
 type Fixture = z.infer<typeof fixture>;
 export type FactMode = 'facts' | 'filler';
 
 export function parseMemory(raw: unknown, file: string): Fixture[] {
   const parsed = z.array(fixture).min(1).safeParse(raw);
-  if (!parsed.success) throw new Error(`${file}: invalid memory entry at memory.${parsed.error.issues[0].path.join('.')}`);
+  if (!parsed.success) {
+    const { path, message } = parsed.error.issues[0];
+    throw new Error(`${file}: invalid memory entry at ${['memory', ...path].join('.')}: ${message}`);
+  }
   if (new Set(parsed.data.map(e => e.id)).size !== parsed.data.length) throw new Error(`${file}: duplicate memory id`);
   return parsed.data;
 }

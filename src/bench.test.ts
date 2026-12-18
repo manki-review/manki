@@ -190,8 +190,13 @@ describe('parseCase', () => {
       mustResolve: [], mustKeepOpen: [], mustNotRepeat: [],
     });
     const entry = `{ id: 1, kind: fact, text: Checked., file: a, start_line: 1, end_line: 2, hash: ${'a'.repeat(64)} }`;
-    for (const value of [entry, `[${entry}, ${entry}]`, `[${entry.replace('start_line: 1', 'start_line: 3')}]`, `[${entry.replace('fact', 'unknown')}]`]) {
-      expect(() => parseCase(CASE_YAML + 'memory: ' + value, 'bad.yml')).toThrow('memory');
+    for (const [value, message] of [
+      [entry, 'invalid memory entry at memory: '],
+      [`[${entry}, ${entry}]`, 'duplicate memory id'],
+      [`[${entry.replace('start_line: 1', 'start_line: 3')}]`, 'invalid memory entry at memory.0: start_line must not be after end_line'],
+      [`[${entry.replace('fact', 'unknown')}]`, 'invalid memory entry at memory.0.kind: '],
+    ]) {
+      expect(() => parseCase(CASE_YAML + 'memory: ' + value, 'bad.yml')).toThrow(message);
     }
     expect(() => parseCase(CASE_YAML + 'must_not_post: [{ id: K1, severity: note, mechanism: duplicate }]', 'bad.yml')).toThrow('used twice');
     for (const old of ['suggestion', 'nitpick', 'nit']) {
