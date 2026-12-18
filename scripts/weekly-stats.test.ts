@@ -18,7 +18,7 @@ const stats = {
 describe('weekly review statistics', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('counts each selected PR once, preferring store rows to the latest history, and reports activity by kind', async () => {
+  it('counts each selected PR once, preferring current store rows to the latest history, and reports activity by kind', async () => {
     const usage = { calls: 3, failedCalls: 1, unpricedCalls: 1, estimatedCostUsd: 0.0035 };
     const prior = { ...row, pr: 42, memory: { usage } };
     const history = [
@@ -28,7 +28,7 @@ describe('weekly review statistics', () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const replacement = { ...row, memory: { usage: { ...usage, calls: 4, estimatedCostUsd: 0.002 } } };
     const service = jest.spyOn(auth, 'callTokenService').mockResolvedValue({
-      ok: true, status: 200, data: { rows: [replacement, { ...row, pr: 46 }], stats },
+      ok: true, status: 200, data: { rows: [{ pr: 42, format: 1 }, replacement, { ...row, pr: 44, format: 1 }, { ...row, pr: 46 }], stats },
     });
     const prs = [42, 43, 44, 46];
     const { lines, memory } = await weeklyStats(target, prs, history);
