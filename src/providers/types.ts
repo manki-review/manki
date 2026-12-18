@@ -210,7 +210,12 @@ export interface LLMCall extends LLMUsage {
   attempt: number;
   failed?: boolean;
   error?: string;
+  /** The provider's reported latency of the call, or the time it took when the provider reports none. */
   durationMs: number;
+  /** When the call was sent, in ms on the run's clock (`runOffsetMs`), which the memory samples share. Unset in older records. */
+  startMs?: number;
+  /** The time from sending the call to its answer or failure, as Manki saw it. Unset in older records. */
+  elapsedMs?: number;
   /** Estimate at public API prices, `null` when the model has no known price or the provider reported no usage. */
   costUsd: number | null;
   /**

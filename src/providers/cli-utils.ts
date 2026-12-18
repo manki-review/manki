@@ -856,7 +856,7 @@ export function runCli(opts: RunCliOptions): Promise<CliExit> {
       env: opts.env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    const processEnded = trackCliProcess();
+    const processEnded = trackCliProcess(child.pid);
 
     let stderr = '';
     let timedOut = false;

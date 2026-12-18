@@ -18,7 +18,7 @@ import { citedLine, currentFindingLine, findPriorThreadId } from './finding-fing
 import type { FixClaim, PreviousFinding } from './recap';
 import { AUTHOR_CLEAR_ROLES, REVERT_CAUGHT, AuthorClearRole, breaksRule, overrodeJudge, cellGrade, votedDown, findingKey, isDisprovedBlocker, isGuardedFinding, isGradeCell, isNote, MAX_AGENT_RETRIES, outcomeOf, overruledDisproof, gradedAbove, pendingGrade, SEVERITY_NAME, SEVERITY_ORDER, threadBlocks } from './types';
 import { formatDuration, hiddenCharacters, ownMarker, safeTruncate, sanitizeHtmlCommentJson, sanitizeTokens, withMarkers } from './utils';
-import { compressReviewRecord, extractApprovalRecords, formatReviewRecord, hasOwnMarker, hasReviewRecord, smallerRecords } from './review-record';
+import { compressReviewRecord, extractApprovalRecords, formatReviewRecord, hasOwnMarker, hasReviewRecord, smallerRecords, withoutRunDetail } from './review-record';
 import { modelDisplayName } from './providers/model-registry';
 import { formatRunner } from './run-diagnostics';
 import { RELATED_REPO_HOST } from './related-repos';
@@ -1727,18 +1727,29 @@ const RECORD_LOG_LINE_CHARS = 1000;
 /**
  * Returns the hidden stats line and round record that end a review. `room` is what the visible body leaves, and the
  * record gets at most `MAX_RECORD_CHARS` of it. The record is plain JSON when it fits, and compressed otherwise. A
- * record over its room even compressed takes the first of `smallerRecords` that fits, or the last one when none does,
- * so the caller cuts the body. Unless `cutLog` says it already did, the log then names what was left out and holds the
- * full record compressed. Only a record whose last form is still over `MAX_RECORD_CHARS` throws, which takes hundreds of findings.
+ * record over its room even compressed first leaves out what `withoutRunDetail` drops, and then takes the first of
+ * `smallerRecords` that fits, or the last one when none does, so the caller cuts the body. Unless `cutLog` says it
+ * already did, the log then names what was left out and holds the full record compressed. Only a record whose last form is still over `MAX_RECORD_CHARS` throws, which takes hundreds of findings.
  */
-function formatRecordTrailer(context: RoundContext, reviewTimeMs: number, room: number, cutLog: { logged: boolean }): string {
-  const stats = `\n\n${formatStatsOneLiner(context, reviewTimeMs)}\n`;
+function formatRecordTrailer(full: RoundContext, reviewTimeMs: number, room: number, cutLog: { logged: boolean }): string {
+  const stats = `\n\n${formatStatsOneLiner(full, reviewTimeMs)}\n`;
   const recordRoom = Math.min(room, MAX_RECORD_CHARS);
   const fits = (record: string, limit = recordRoom): boolean => stats.length + record.length <= limit;
   // A plain record over its room is compressed before any part of it is cut.
   const plainRoom = recordRoom - stats.length;
-  const record = formatReviewRecord(context, plainRoom);
-  if (fits(record)) return `${stats}${record}`;
+  const fullRecord = formatReviewRecord(full, plainRoom);
+  if (fits(fullRecord)) return `${stats}${fullRecord}`;
+  // The run's memory detail and call timings go before any part a later round reads, and the log keeps them.
+  const context = withoutRunDetail(full) ?? full;
+  const record = context === full ? fullRecord : formatReviewRecord(context, plainRoom);
+  if (fits(record)) {
+    if (!cutLog.logged) {
+      cutLog.logged = true;
+      core.info('The round record leaves out the memory detail and the call timings to fit the review. The full record follows in the log.');
+      logFullRecord(full);
+    }
+    return `${stats}${record}`;
+  }
 
   let slim = record;
   let cut = '';
@@ -1751,13 +1762,18 @@ function formatRecordTrailer(context: RoundContext, reviewTimeMs: number, room: 
   if (!cutLog.logged) {
     cutLog.logged = true;
     core.warning(`The round record takes ${record.length} characters even compressed, more than the ${Math.max(0, recordRoom - stats.length)} the review leaves it, ${cut ? `so the review carries it ${cut}` : 'and has no part the review can leave out'}. The full record follows in the log.`);
-    const full = compressReviewRecord(context);
-    core.startGroup(`Full round record, gzip compressed and base64 encoded in ${Math.ceil(full.length / RECORD_LOG_LINE_CHARS)} lines`);
-    for (let i = 0; i < full.length; i += RECORD_LOG_LINE_CHARS) core.info(full.slice(i, i + RECORD_LOG_LINE_CHARS));
-    core.endGroup();
+    logFullRecord(full);
   }
   if (!fits(slim, MAX_RECORD_CHARS)) throw new Error(`The round record takes ${slim.length} characters even in its minimal form, too many for a review body`);
   return `${stats}${slim}`;
+}
+
+/** Writes `context` to the log gzip compressed, in lines the runner's log keeps. */
+function logFullRecord(context: RoundContext): void {
+  const full = compressReviewRecord(context);
+  core.startGroup(`Full round record, gzip compressed and base64 encoded in ${Math.ceil(full.length / RECORD_LOG_LINE_CHARS)} lines`);
+  for (let i = 0; i < full.length; i += RECORD_LOG_LINE_CHARS) core.info(full.slice(i, i + RECORD_LOG_LINE_CHARS));
+  core.endGroup();
 }
 
 /** The icon that opens a finding comment or a finding listed in the review body. */

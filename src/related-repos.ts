@@ -82,7 +82,7 @@ export interface TrackedFile {
 export async function trackedFiles(
   workspace: string, pathspecs: readonly string[] = [], skipped: readonly string[] = ['node_modules', 'target'],
 ): Promise<TrackedFile[] | undefined> {
-  const listed = await runTool('git', ['ls-files', '-s', '-z', '--', ...pathspecs], workspace, { env: gitEnv(GIT_CONFIG), timeoutMs: FETCH_TIMEOUT_MS });
+  const listed = await runTool('git', ['ls-files', '-s', '-z', '--', ...pathspecs], workspace, { env: gitEnv(GIT_CONFIG), timeoutMs: FETCH_TIMEOUT_MS, role: 'git' });
   if (listed.code !== 0) return undefined;
   // Each entry is `<mode> <object> <stage>\t<path>`, where the path may hold a tab itself, mode `120000` is a symlink and `160000` a submodule.
   return listed.stdout.split('\0').filter(Boolean).map(entry => ({ path: entry.slice(entry.indexOf('\t') + 1), symlink: entry.startsWith('120000 '), submodule: entry.startsWith('160000 ') }))
@@ -461,7 +461,7 @@ async function checkoutRelatedRepo(
   const git: Git = async (...args) => {
     const remaining = deadline - Date.now();
     const { code, stdout, stderr } = remaining > 0
-      ? await run('git', args, dir, { env: gitEnv(GIT_CONFIG), timeoutMs: remaining })
+      ? await run('git', args, dir, { env: gitEnv(GIT_CONFIG), timeoutMs: remaining, role: 'git' })
       : { code: -1, stdout: '', stderr: '' };
     if (code === 0) return stdout;
     if (Date.now() >= deadline) throw new Error(`git did not finish within ${timeoutMs / 1000}s`);

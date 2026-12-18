@@ -15,6 +15,7 @@ import type { PreviousFinding } from './recap';
 import { carryBodyWarnings, citedPlaces, ReviewProgress, runReview } from './review';
 import { buildReviewClients, warmUpClients } from './review-clients';
 import { buildRoundContext } from './round-context';
+import { runnerDiagnostics, startMemorySampler } from './run-diagnostics';
 import { makeScratchDir } from './tool-install';
 import type { AnswerStore } from './stored-answers';
 import { DISPROVED_TAG, SECURITY_TAG, threadWarns } from './types';
@@ -340,8 +341,18 @@ async function followUpInputs(
 /**
  * Runs the review pipeline a pull request round runs on a local change, and returns the result with the round record.
  * Memory, linked issues and static signals stay off, since they all come from GitHub. Prior rounds come only from `earlier`.
+ * The record's `runner` holds the memory samples of this review alone.
  */
 export async function reviewLocal(input: LocalReviewInput): Promise<LocalReview> {
+  const stopSampler = startMemorySampler();
+  try {
+    return await reviewLocalSampled(input);
+  } finally {
+    stopSampler();
+  }
+}
+
+async function reviewLocalSampled(input: LocalReviewInput): Promise<LocalReview> {
   const { repoRoot, patch, providerInputs, signal } = input;
   const configPath = input.configPath ?? CONFIG_PATH;
   const head = (await runGit(repoRoot, ['rev-parse', '--verify', `${input.head}^{commit}`])).trim();
@@ -422,6 +433,7 @@ export async function reviewLocal(input: LocalReviewInput): Promise<LocalReview>
       models, recap: { previousFindings: followUp?.previousFindings ?? [], priorRounds: followUp?.priorRounds ?? [] },
       priorRoundCount: followUp?.priorRounds.length ?? 0, maxAutoRounds: 0, diff, changeDigest: changeDigest(fullDiff), excludedFiles,
       openThreads: followUp?.openThreads ?? [], interRoundDiff: followUp?.interRoundDiff, memoryLoadStatus: 'disabled', instructions: repoContext,
+      runner: runnerDiagnostics(),
     }, result, { plannerDurationMs, judgeDurationMs: Date.now() - reviewEndTime, wallClockMs: Date.now() - startTime });
     // An earlier warning thread holds as in a pull request round, unless this round found it fixed or graded it lower.
     // No reply is known here, so an open one holds. A resolve counts as one by a person with `author_clear_role`, so of
