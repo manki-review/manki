@@ -52,6 +52,8 @@ export interface MemoryEntry extends NewMemoryEntry {
   created_at: string;
   status: 'active' | 'retired';
   retired_at: string | null;
+  /** The `merged_at` of the newest merge the entry was checked against. Missing or null before the first check. */
+  checked_merge_at?: string | null;
 }
 
 /** The most active entries of each kind a store keeps. Past it, the entries unused the longest are retired. */
@@ -91,8 +93,13 @@ export interface MemoryStore {
    * replaces the sentence. Scope and cited lines never change.
    */
   mergeEntry(id: number, source: EntrySource, text: string | null): Promise<MemoryEntry>;
-  moveEntry(id: number, move: Move): Promise<MemoryEntry>;
-  removeEntry(id: number): Promise<void>;
+  /**
+   * Stores where entry `id` points at the merge of time `mergedAt`, also when its place is unchanged. An entry that a
+   * newer merge has checked stays as it is. Returns the entry as stored.
+   */
+  moveEntry(id: number, move: Move, mergedAt: string): Promise<MemoryEntry>;
+  /** Removes entry `id`, whose place is gone at the merge of time `mergedAt`. Returns the entry when a newer merge has checked it, since it then stays. */
+  removeEntry(id: number, mergedAt: string): Promise<MemoryEntry | undefined>;
   useEntries(changes: MemoryUse[]): Promise<UseResult>;
   retireEntry(id: number): Promise<MemoryEntry>;
 }
@@ -208,6 +215,11 @@ function retire(entry: MemoryEntry, now: number): void {
   entry.retired_at = new Date(now).toISOString();
 }
 
+/** Whether `entry` was checked against a newer merge than the one at `mergedAt`. */
+function checkedLater(entry: MemoryEntry, mergedAt: string): boolean {
+  return !!entry.checked_merge_at && Date.parse(entry.checked_merge_at) > Date.parse(mergedAt);
+}
+
 /** Git has no alarm. Apply expiry in memory on read and persist it on the next entry write. */
 function gitEntries(text: string | null, now: number): StoredEntries {
   const stored: StoredEntries = text ? JSON.parse(text) as StoredEntries : { next_id: 1, entries: [] };
@@ -242,12 +254,13 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
   };
   /**
    * Replaces `file` with what `change` makes of its text, `null` for a missing file. Each attempt reads the file again,
-   * so a retry after a write conflict changes the latest version.
+   * so a retry after a write conflict changes the latest version. Unchanged text is not written, as it would add an empty commit.
    */
   const update = async (file: string, change: (text: string | null) => string, message: string): Promise<void> => {
     for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
       const { sha, text } = await read(file);
-      if (await write(file, change(text), sha, commitMessage(message))) return;
+      const changed = change(text);
+      if (changed === text || await write(file, changed, sha, commitMessage(message))) return;
       if (attempt < MAX_WRITE_ATTEMPTS) core.info(`Write conflict on ${file} in ${memoryRepo}, retrying (attempt ${attempt + 1}/${MAX_WRITE_ATTEMPTS})`);
     }
     throw new Error(`${file} in ${memoryRepo} changed during each of ${MAX_WRITE_ATTEMPTS} attempts, so the change was not saved`);
@@ -300,17 +313,22 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
       entry.last_hit = new Date(now).toISOString();
       return { ...entry };
     }, `Merge into memory entry ${id}`),
-    moveEntry: (id, move) => updateEntries(stored => {
+    moveEntry: (id, move, mergedAt) => updateEntries(stored => {
       const entry = activeEntry(stored, id);
       if (!entry.file || entry.scope !== move.scope || entry.hash !== move.hash) throw new Error(`Cannot move memory entry ${id}`);
-      entry.file = move.file;
-      entry.start_line = move.start_line;
-      entry.end_line = move.end_line;
+      if (!checkedLater(entry, mergedAt)) {
+        entry.file = move.file;
+        entry.start_line = move.start_line;
+        entry.end_line = move.end_line;
+        entry.checked_merge_at = mergedAt;
+      }
       return { ...entry };
     }, `Move memory entry ${id}`),
-    removeEntry: (id) => updateEntries(stored => {
-      activeEntry(stored, id);
+    removeEntry: (id, mergedAt) => updateEntries(stored => {
+      const entry = activeEntry(stored, id);
+      if (checkedLater(entry, mergedAt)) return { ...entry };
       stored.entries = stored.entries.filter(e => e.id !== id);
+      return undefined;
     }, `Remove memory entry ${id}`),
     async useEntries(changes) {
       if (!changes.length) return { updated: [], removed: [], missing: [] };
@@ -385,10 +403,11 @@ function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStor
     },
     writeEntry: (entry) => change('write', { entry }),
     mergeEntry: (id, source, text) => change('merge', { id, source, ...(text !== null && { text }) }),
-    moveEntry: (id, move) => change('move', { id, ...move }),
-    async removeEntry(id) {
-      const response = await call('remove', { id });
+    moveEntry: (id, move, mergedAt) => change('move', { id, ...move, merged_at: mergedAt }),
+    async removeEntry(id, mergedAt) {
+      const response = await call('remove', { id, merged_at: mergedAt });
       if (!response.ok) throw failed('remove', response.status);
+      return (response.data as { entry?: MemoryEntry }).entry;
     },
     async useEntries(changes) {
       const result: UseResult = { updated: [], removed: [], missing: [] };
