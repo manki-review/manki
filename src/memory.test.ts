@@ -9,6 +9,8 @@ import {
   NewMemoryEntry,
   openMemoryStore,
 } from './memory';
+import { hashCitedLines } from './memory-entries';
+import { maintainMemory } from './memory-lifecycle';
 import { pastRetryWait, realOctokit } from './test-utils';
 import { registerSecret } from './utils';
 
@@ -213,9 +215,9 @@ describe('memory entries in a memory repo', () => {
     const store = await repoStore(octokit);
     await store.writeEntry(newEntry());
     await store.writeEntry(newEntry());
-    const moved = await store.moveEntry(1, { file: 'b.ts', scope: 'file', hash: null, start_line: null, end_line: null });
-    expect(moved).toMatchObject({ file: 'b.ts', score: 2, hits: 0, last_hit: null });
-    await expect(store.moveEntry(1, { file: 'b.ts', scope: 'lines', hash: 'abcd', start_line: 1, end_line: 1 })).rejects.toThrow('Cannot move');
+    const moved = await store.moveEntry(1, { file: 'b.ts', scope: 'file', hash: null, start_line: null, end_line: null }, '2026-12-01T00:00:00Z');
+    expect(moved).toMatchObject({ file: 'b.ts', score: 2, hits: 0, last_hit: null, checked_merge_at: '2026-12-01T00:00:00Z' });
+    await expect(store.moveEntry(1, { file: 'b.ts', scope: 'lines', hash: 'abcd', start_line: 1, end_line: 1 }, '2026-12-01T00:00:00Z')).rejects.toThrow('Cannot move');
 
     const write = jest.mocked(octokit.rest.repos.createOrUpdateFileContents);
     write.mockClear();
@@ -228,8 +230,97 @@ describe('memory entries in a memory repo', () => {
     expect(contradicted).toMatchObject({ score: 1, hits: 0, last_hit: null });
     expect(await store.useEntries([1, 2, 9].map(id => ({ id, hit: false, score: -1 })))).toEqual({ updated: [1], removed: [2], missing: [9] });
     expect(stored(octokit).entries).toEqual([{ ...used, score: 2 }]);
-    await store.removeEntry(1);
+    await store.removeEntry(1, '2026-12-01T00:00:00Z');
     expect(stored(octokit)).toEqual({ next_id: 3, entries: [] });
+  });
+
+  describe('checked at overlapping merges', () => {
+    const CODE = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
+    /** A file whose cited line `gamma` is on line `line`. */
+    const at = (line: number) => [...Array<string>(line - 3).fill('// header'), ...CODE];
+    const EDIT = [{ filename: 'a.ts' }];
+    const RENAME = [{ status: 'renamed', previous_filename: 'a.ts', filename: 'b.ts' }];
+    interface TestMerge { files: object[]; after: Record<string, string[]> }
+
+    /** An entry on line 3 of `a.ts` in a memory repo, with the jobs of an older and a newer merge that check it. */
+    async function merges(changes: Record<'older' | 'newer', TestMerge>) {
+      jest.useFakeTimers({ now: new Date('2026-11-01T00:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      const warning = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      warning.mockClear();
+      const memory = mockMemoryOctokit({});
+      const store = await repoStore(memory);
+      await store.writeEntry(newEntry({ scope: 'lines', file: 'a.ts', start_line: 3, end_line: 3, hash: hashCitedLines(CODE.join('\n'), 3, 3) }));
+      /** Runs the job of `merge`. `meanwhile` runs after the job read the entries and before it writes. */
+      const job = (merge: 'older' | 'newer', meanwhile?: () => Promise<void>) => {
+        const { files, after } = changes[merge];
+        const octokit = {
+          rest: { pulls: { listFiles: jest.fn() }, git: { getCommit: jest.fn().mockResolvedValue({ data: { parents: [{ sha: 'before' }] } }) } },
+          paginate: jest.fn().mockResolvedValue(files),
+        } as unknown as MockOctokit;
+        return maintainMemory({ number: 1, mergedSha: merge, mergedAt: merge === 'older' ? '2026-12-01T10:00:00Z' : '2026-12-01T11:00:00Z', base: 'main' }, {
+          octokit, owner: 'owner', repo: 'test-repo', store, closedPaths: [], outcomes: [], client: jest.fn(),
+          readLines: async (ref, path) => {
+            const first = meanwhile;
+            meanwhile = undefined;
+            await first?.();
+            return ref === 'before' ? at(3) : after[path];
+          },
+        });
+      };
+      const writes = jest.mocked(memory.rest.repos.createOrUpdateFileContents).mock;
+      return { job, warning, writes, places: () => stored(memory).entries.map(e => [e.file, e.start_line]) };
+    }
+
+    const edited = (line: number): TestMerge => ({ files: EDIT, after: { 'a.ts': at(line) } });
+    const cases: Array<[string, TestMerge, TestMerge, [string, number]]> = [
+      ['moved it', edited(5), edited(8), ['a.ts', 8]],
+      ['moved it to a renamed file', edited(5), { files: RENAME, after: { 'b.ts': at(8) } }, ['b.ts', 8]],
+      ['left it in place where the older one would move it', edited(5), edited(3), ['a.ts', 3]],
+      ['left it in place where the older one would remove it', { files: EDIT, after: { 'a.ts': ['other'] } }, edited(3), ['a.ts', 3]],
+    ];
+
+    it.each(cases)('keeps the entry as the newer merge left it when that merge %s', async (name, older, newer, place) => {
+      const late = await merges({ older, newer });
+      await late.job('newer');
+      await late.job('older');
+      expect(late.places()).toEqual([place]);
+      // Neither the job of the older merge nor a rerun of the newer one has anything to write.
+      await late.job('newer');
+      expect(late.writes.calls).toHaveLength(2);
+
+      const newerFirst = await merges({ older, newer });
+      await newerFirst.job('older', () => newerFirst.job('newer'));
+      expect(newerFirst.places()).toEqual([place]);
+
+      const olderFirst = await merges({ older, newer });
+      await olderFirst.job('newer', () => olderFirst.job('older'));
+      // An entry the older merge removed before the newer one wrote is gone, as without an overlap.
+      expect(olderFirst.places()).toEqual(name.endsWith('remove it') ? [] : [place]);
+    });
+
+    it('checks the order again after a write conflict', async () => {
+      const entry = { ...newEntry(), id: 1, status: 'active', retired_at: null };
+      const checked = { ...entry, file: 'newer.ts', checked_merge_at: '2026-12-01T11:00:00Z' };
+      for (const change of ['moveEntry', 'removeEntry'] as const) {
+        const memory = mockMemoryOctokit({ [file]: JSON.stringify({ next_id: 2, entries: [entry] }) }, files => files.set(file, JSON.stringify({ next_id: 2, entries: [checked] })));
+        const store = await repoStore(memory);
+        const older = '2026-12-01T10:00:00Z';
+        const kept = change === 'moveEntry'
+          ? await store.moveEntry(1, { file: 'older.ts', scope: 'file', hash: null, start_line: null, end_line: null }, older)
+          : await store.removeEntry(1, older);
+        expect(kept).toEqual(checked);
+        expect(stored(memory).entries).toEqual([checked]);
+      }
+    });
+
+    it('moves the entry on a rerun after the first job failed to read the file', async () => {
+      const { job, places, warning } = await merges({ older: edited(5), newer: edited(8) });
+      await job('older', () => Promise.reject(new Error('unavailable')));
+      expect(places()).toEqual([['a.ts', 3]]);
+      expect(warning).toHaveBeenCalledTimes(1);
+      await job('older');
+      expect(places()).toEqual([['a.ts', 5]]);
+    });
   });
 
   it('retires the entries of a kind past its cap, unused the longest first, and removes entries retired for 30 days', async () => {
@@ -367,7 +458,7 @@ describe('central memory entries through the token service', () => {
   it('reads the active entries on the paths, and writes, merges and retires through their endpoints for the run\'s PR', async () => {
     const requests = mockEntryService((endpoint, body) => Response.json(endpoint === '/memory/read'
       ? { entries: [stored(1), stored(2, { scope: 'repo', file: null }), stored(4, { status: 'retired', retired_at: '2026-11-30T00:00:00.000Z' })] }
-      : { entry: stored(Number(body.id ?? 3)) }));
+      : endpoint === '/memory/remove' && body.id === 2 ? { id: 2 } : { entry: stored(Number(body.id ?? 3)) }));
     const store = await centralStore();
     const bob = { url: 'https://github.com/owner/test-repo/pull/2#discussion_r2', by: 'bob' };
 
@@ -377,8 +468,11 @@ describe('central memory entries through the token service', () => {
     await store.mergeEntry(1, bob, null);
     await store.retireEntry(2);
     const move = { file: 'new.ts', scope: 'lines' as const, start_line: 5, end_line: 5, hash: 'cd'.repeat(32) };
-    await store.moveEntry(1, move);
-    await store.removeEntry(1);
+    const mergedAt = '2026-12-01T00:00:00Z';
+    await store.moveEntry(1, move, mergedAt);
+    // The service answers with the entry when a newer merge has checked it, and with the id alone once it is removed.
+    expect(await store.removeEntry(1, mergedAt)).toEqual(stored(1));
+    expect(await store.removeEntry(2, mergedAt)).toBeUndefined();
     await store.readEntries();
 
     const run = { owner: 'owner', repo: 'test-repo', pr: 7 };
@@ -388,8 +482,9 @@ describe('central memory entries through the token service', () => {
       { endpoint: '/memory/merge', body: { ...run, id: 1, source: bob, text: 'A more precise sentence.' } },
       { endpoint: '/memory/merge', body: { ...run, id: 1, source: bob } },
       { endpoint: '/memory/retire', body: { ...run, id: 2 } },
-      { endpoint: '/memory/move', body: { ...run, id: 1, ...move } },
-      { endpoint: '/memory/remove', body: { ...run, id: 1 } },
+      { endpoint: '/memory/move', body: { ...run, id: 1, ...move, merged_at: mergedAt } },
+      { endpoint: '/memory/remove', body: { ...run, id: 1, merged_at: mergedAt } },
+      { endpoint: '/memory/remove', body: { ...run, id: 2, merged_at: mergedAt } },
       { endpoint: '/memory/read', body: run },
     ]);
   });

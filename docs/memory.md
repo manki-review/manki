@@ -82,7 +82,7 @@ Manki stores entries at merge, as **Saved at merge** below describes, and on `/m
 
 An entry is a **decision** or a **fact**. A decision says that a person with write access dismissed one warning or note on specific lines as intended. It will be able to hide the same finding on the same unchanged lines. A fact is something reviewers should know, such as "the input is already checked in `parse.ts:40`". It only informs and never hides anything.
 
-Each entry holds one short sentence (`text`), the maintainer's own words (`words`), its scope, the cited file and lines with a hash, the finding's `category`, the finding's severity for a decision, its sources (the thread or comment URL and who decided), a `score` that starts at 2, `hits`, `last_hit`, `created_at` and a status, `active` or `retired`. The hash covers the cited lines and two lines on each side with all whitespace removed, so a reformat keeps it and an edit changes it.
+Each entry holds one short sentence (`text`), the maintainer's own words (`words`), its scope, the cited file and lines with a hash, the finding's `category`, the finding's severity for a decision, its sources (the thread or comment URL and who decided), a `score` that starts at 2, `hits`, `last_hit`, `created_at`, the time of the newest merge it was checked against (`checked_merge_at`) and a status, `active` or `retired`. The hash covers the cited lines and two lines on each side with all whitespace removed, so a reformat keeps it and an edit changes it.
 
 **Scope.** Where a memory starts decides what it covers:
 
@@ -125,6 +125,8 @@ Manki answers with the saved sentence, its scope and `/manki forget <id>` to rem
 ## Keeping entries current
 
 On a merge into the default branch, Manki checks entries tied to files the PR changed, even if the PR had no review rounds. It reads each file at most once per commit. A matching hash follows moved lines and renames, keeping the entry's ID, score and sources. A file-wide entry follows a rename too. Manki removes the entry if the file is gone or the cited lines no longer match anywhere in the file, and the default branch still had them in the commit before the merge commit. Otherwise it keeps the entry, such as a fact remembered on lines that only an open PR has. After a merge that rebased several commits, that can also keep an entry whose code is gone. A failed read leaves the entry alone. Manki skips closed paths, both sides of a rename across one, and entries created or renewed after the merge. A merge into any other branch runs none of this, since an entry it would move or remove can still match the default branch.
+
+Merges count in the order they were merged, not in the order their jobs run. Each check stores the pull request's merge time in the entry's `checked_merge_at`, also when the code is still in place, so a merge writes once for each entry tied to a file it changed. The store leaves an entry alone when a newer merge has checked it, so a rerun or a late job of an older merge cannot move or remove it. A rerun of the newest merge still checks entries its first job missed. An entry without `checked_merge_at` counts as never checked.
 
 **Use and score.** Memory runs in shadow mode. A candidate, a match or a hash mismatch at the PR head earns no hit and changes no score. No round hides a finding or sends a fact, so there are no use outcomes to count yet.
 

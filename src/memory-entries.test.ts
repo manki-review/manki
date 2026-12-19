@@ -469,12 +469,17 @@ describe('maintainMemory', () => {
     expect(getCommit).toHaveBeenCalledTimes(2);
     expect(getCommit).toHaveBeenCalledWith(expect.objectContaining({ commit_sha: 'merged' }));
     expect(store.moveEntry.mock.calls).toEqual([
-      [1, { file: 'new.ts', scope: 'lines', start_line: 4, end_line: 4, hash: HASH_3 }],
-      [8, { file: 'new.ts', scope: 'file', start_line: null, end_line: null, hash: null }],
+      [1, { file: 'new.ts', scope: 'lines', start_line: 4, end_line: 4, hash: HASH_3 }, pr.mergedAt],
+      [8, { file: 'new.ts', scope: 'file', start_line: null, end_line: null, hash: null }, pr.mergedAt],
     ]);
-    expect(store.removeEntry.mock.calls).toEqual([[2], [3]]);
+    expect(store.removeEntry.mock.calls).toEqual([[2, pr.mergedAt], [3, pr.mergedAt]]);
     expect(store.useEntries).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
+
+    // The store keeps an entry that a newer merge has checked, so its outcome still counts.
+    store.removeEntry.mockResolvedValueOnce(store.entries[1]);
+    await run([2, 3].map(id => ({ kind: 'decision', id, hidden: true, confirmedLater: false })));
+    expect(store.useEntries.mock.calls).toEqual([[[{ id: 2, hit: true, score: 1 }]]]);
   });
 
   it('follows a file whose old path another renamed file takes, in either order of the listing', async () => {

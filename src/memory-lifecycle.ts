@@ -85,6 +85,7 @@ async function firstMerge({ octokit, owner, repo }: Maintenance, pr: Merge, mond
 
 /**
  * Returns `entry` as it stands after the merge, moved along with its code, or nothing when its place is gone or unknown.
+ * An unchanged place is stored too, so the late job of an older merge cannot move or remove the entry.
  * Only a place the default branch had just before the merge can be gone. `/manki remember` can cite code that only an
  * open PR has, and such an entry stays as it is. A failed read throws, since it gives no evidence either way.
  */
@@ -97,11 +98,9 @@ async function atMerge(
   const find = (lines: string[] | undefined) => lines && (anchor ? locate(anchor, lines) : { start: null, end: null });
   const found = find(await readLines(pr.mergedSha, file));
   if (found) {
-    if (entry.file === file && found.start === start) return entry;
-    return store.moveEntry(entry.id, { scope, file, hash, start_line: found.start, end_line: found.end });
+    return store.moveEntry(entry.id, { scope, file, hash, start_line: found.start, end_line: found.end }, pr.mergedAt);
   }
-  if (find(await linesBefore())) await store.removeEntry(entry.id);
-  return undefined;
+  return find(await linesBefore()) ? store.removeEntry(entry.id, pr.mergedAt) : undefined;
 }
 
 /**
