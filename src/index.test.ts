@@ -4904,27 +4904,29 @@ describe('runFullReview orchestration', () => {
       expect(metadata?.config.memoryRepo).toBe(`skipped: ${reason}`);
     });
 
-    it.each(['loaded', 'failed'])('records fix rates and posts the finding unchanged when the fact read %s', async status => {
+    it.each(['loaded', 'failed'])('hands the fix-rate history memory holds to the review, and records the class of each posted finding and the warnings it lowered when the fact read %s', async status => {
       jest.mocked(configModule.loadConfig).mockReturnValue({
         auto_review: true, auto_approve: false, exclude_paths: [], max_diff_lines: 10000,
         instructions: '',
         memory: { enabled: true, repo: '' },
       });
       jest.mocked(memoryModule.openMemoryStore).mockResolvedValue({ store: MEMORY_STORE });
-      jest.mocked(fixRateModule.readFixRateHistory).mockResolvedValueOnce(fixRateModule.aggregateFixRates([
+      const history = fixRateModule.aggregateFixRates([
         JSON.stringify({ format: 2, pr: 1, counts: [{ severity: 'warning', specialist: 'GPT 6.2 Sol · high', posted: 40, fixed: 10 }] }),
-      ]));
+      ]);
+      jest.mocked(fixRateModule.readFixRateHistory).mockResolvedValueOnce(history);
       if (status === 'failed') readEntries.mockRejectedValueOnce(new Error('offline'));
       else readEntries.mockResolvedValueOnce([
         { kind: 'fact', status: 'active', id: 7, scope: 'symbol', pattern: 'parse', text: 'A private observation.', file: null, start_line: null, end_line: null, hash: null },
       ]);
       const warning = { severity: 'warning' as const, title: 'Race', file: 'src/app.ts', line: 5, description: 'd', reviewers: ['GPT 6.2 Sol · high'] };
+      const lowered = fixRateModule.lowerByFixRate(history, warning);
       jest.mocked(reviewModule.runReview).mockImplementationOnce(async () => {
         jest.advanceTimersByTime(10_000);
         return {
           verdict: 'COMMENT', outcome: 'READY' as const, summary: 'done',
           usesOutsideDiff: { symbols: [{ name: 'parse', declared: 'src/parser.ts:2', uses: ['src/app.ts:5', 'src/caller.ts:3'] }] },
-          findings: [warning], highlights: [], reviewComplete: true,
+          findings: [lowered], highlights: [], reviewComplete: true,
           agentNames: ['GPT 6.2 Sol · high'],
         };
       });
@@ -4936,20 +4938,23 @@ describe('runFullReview orchestration', () => {
         jest.useRealTimers();
       }
 
-      const call = jest.mocked(ghUtils.postReview).mock.calls[0];
       expect(fixRateModule.readFixRateHistory).toHaveBeenCalledWith(MEMORY_STORE);
+      expect(jest.mocked(reviewModule.runReview).mock.calls[0][1].fixRates).toBe(history);
       expect(readEntries).toHaveBeenCalledWith(['src/app.ts', 'src/parser.ts', 'src/caller.ts']);
       expect(readEntries.mock.invocationCallOrder[0]).toBeGreaterThan(jest.mocked(reviewModule.runReview).mock.invocationCallOrder[0]);
-      expect(call[5].findings).toEqual([warning]);
+      const call = jest.mocked(ghUtils.postReview).mock.calls[0];
+      expect(call[5].findings).toEqual([lowered]);
       expect(call[5].verdict).toBe('COMMENT');
       expect(call[7]!.memory.facts).toEqual(status === 'failed' ? undefined : {
         considered: [7], voided: [], finder: [7], judge: [7], finderTokens: 6, judgeTokens: 6, overCap: 0, calls: 0,
         sent: [], citedByFinder: [], citedByJudge: [],
       });
       expect(JSON.stringify(call[7])).not.toContain('A private observation.');
-      expect(call[7]!.findings.entries[0].calibration).toEqual({ class: 'warning · GPT 6.2 Sol', posted: 40, fixed: 10, rate: 0.25, wouldLower: true });
+      expect(call[7]!.findings.entries[0]).toMatchObject({
+        severity: 'note', calibration: { class: 'warning · GPT 6.2 Sol', posted: 40, fixed: 10, rate: 0.25, wouldLower: true },
+      });
       expect(call[7]!.meta.calibrationLowered).toBe(1);
-      expect(core.info).toHaveBeenCalledWith('Fix-rate calibration: 1 of 1 calibrated findings would be lowered, nothing changed');
+      expect(core.info).toHaveBeenCalledWith('Fix-rate calibration: lowered 1 of 1 calibrated findings to notes');
     });
 
     it('records why the round paused, the prompt versions, the related repos and work, the sibling comparisons, the claims of the PR text, the scope answer and the token service calls', async () => {
