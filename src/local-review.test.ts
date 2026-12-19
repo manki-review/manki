@@ -125,7 +125,12 @@ describe('reviewLocal', () => {
 
     // A round that would approve holds the approval for the excluded file no model read, as a pull request round does.
     jest.mocked(runReview).mockResolvedValueOnce({ verdict: 'APPROVE', outcome: 'READY', summary: 'Fine', findings: [], highlights: [], reviewComplete: true, agentNames: ['reviewer'] });
-    const unread = await reviewLocal({ repoRoot: repo, base: 'main', head: 'feature~1', providerInputs: inputs });
+    const prepareBench = jest.fn(async (_clients: unknown, files: string[], readLines: (file: string) => Promise<string[] | undefined>) => {
+      expect(files).toEqual(['src/a.ts']);
+      expect(await readLines('src/a.ts')).toEqual(['const a = 1;', 'const b = 3;']);
+    });
+    const unread = await reviewLocal({ repoRoot: repo, base: 'main', head: 'feature~1', providerInputs: inputs, prepareBench });
+    expect(prepareBench).toHaveBeenCalledTimes(1);
     expect([unread.approvalHeld, unread.context.approval]).toEqual(['unread', { held: 'unread' }]);
     // A warning holds it too, and the record says so behind the first reason, as a pull request round's does.
     const warning = { ...finding, severity: 'warning' as const };
