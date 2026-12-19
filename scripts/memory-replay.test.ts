@@ -203,10 +203,13 @@ describe('memory replay', () => {
 });
 
 describe('memory replay reads of GitHub', () => {
-  // Every request gets `status` and `body`, except the lookup of a commit, which gets `commitStatus`.
-  const octokit = (status: number, body: unknown = {}, commitStatus = 200) => github.getOctokit('token', {
+  interface Answer { status: number; body?: unknown; commitStatus?: number }
+  // Every request gets `status` and `body`, except the lookup of a commit, which gets `commitStatus`. A test can change
+  // `answer` between two requests.
+  const octokit = (answer: Answer) => github.getOctokit('token', {
     request: {
       fetch: async (url: string) => {
+        const { status, body = {}, commitStatus = 200 } = answer;
         const commit = url.includes('/git/commits/');
         return new Response(JSON.stringify(commit ? { sha: 'c1' } : body), { status: commit ? commitStatus : status, headers: { 'content-type': 'application/json' } });
       },
@@ -225,13 +228,24 @@ describe('memory replay reads of GitHub', () => {
     ['a rate limit', 403, { message: 'API rate limit exceeded' }, 200, 'Could not read src/a.ts', true],
     ['a failed lookup of the commit', 404, { message: 'Not Found' }, 500, 'Unknown error', true],
   ])('reads %s', async (_, status, body, commitStatus, lines, fails) => {
-    const client = octokit(status, body, commitStatus);
+    const client = octokit({ status, body, commitStatus });
     const failures = watchFailures(client);
     const read = githubLines(client, 'owner', 'repo')('c1', 'src/a.ts');
     if (typeof lines === 'string') await expect(read).rejects.toThrow(lines);
     else await expect(read).resolves.toEqual(lines);
     if (fails) expect(failures).toThrow('1 GitHub requests failed');
     else expect(failures).not.toThrow();
+  });
+
+  it.each<[string, Answer, Answer, string[] | undefined]>([
+    ['read', { status: 500 }, { status: 200, body: file }, ['a', 'b']],
+    ['lookup of the commit', { status: 404, commitStatus: 500 }, { status: 404, commitStatus: 200 }, undefined],
+  ])('asks GitHub again after a failed %s', async (_, failing, recovered, lines) => {
+    const answer = { ...failing };
+    const read = githubLines(octokit(answer), 'owner', 'repo');
+    await expect(read('c1', 'src/a.ts')).rejects.toThrow();
+    Object.assign(answer, recovered);
+    await expect(read('c1', 'src/a.ts')).resolves.toEqual(lines);
   });
 
   it.each<[string, (client: ReturnType<typeof octokit>) => Promise<unknown>, boolean]>([
@@ -241,7 +255,7 @@ describe('memory replay reads of GitHub', () => {
     ['the filed issues', client => client.rest.issues.listForRepo({ owner: 'o', repo: 'r' }), false],
     ['a write access lookup', client => client.rest.repos.getCollaboratorPermissionLevel({ owner: 'o', repo: 'r', username: 'u' }), true],
   ])('stops the run on a failure of %s only when no caller reports it', async (_, request, stops) => {
-    const client = octokit(500, { message: 'Server Error' });
+    const client = octokit({ status: 500, body: { message: 'Server Error' } });
     const failures = watchFailures(client);
     await expect(request(client)).rejects.toThrow('Server Error');
     if (stops) expect(failures).toThrow('1 GitHub requests failed');

@@ -80,8 +80,8 @@ jest.mock('./providers', () => ({
   hasAnyProviderCredentials: jest.requireActual('./providers').hasAnyProviderCredentials,
   sanitizeLogOutput: jest.requireActual('./providers').sanitizeLogOutput,
   summarizeCalls: jest.requireActual('./providers').summarizeCalls,
-  latestLimits: jest.requireActual('./providers').latestLimits,
   recordCalls: jest.requireActual('./providers').recordCalls,
+  latestLimits: jest.requireActual('./providers').latestLimits,
   withSignal: jest.requireActual('./providers').withSignal,
   createLLMClient: jest.fn().mockImplementation(() => ({ sendMessage: jest.fn() })),
   parseModelSpec: jest.fn().mockImplementation((m: string) => ({ provider: 'anthropic', model: m })),
@@ -154,6 +154,8 @@ jest.mock('./issue-tick', () => ({
   settleTickedBox: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('./memory-lifecycle', () => ({ maintainMemory: jest.fn() }));
+
 jest.mock('./memory', () => ({
   openMemoryStore: jest.fn().mockResolvedValue({}),
   byLastUse: jest.requireActual('./memory').byLastUse,
@@ -164,7 +166,7 @@ jest.mock('./memory', () => ({
 const readEntries = jest.fn().mockResolvedValue([]);
 const MEMORY_STORE = {
   name: 'test-owner/review-memory', read: jest.fn(), append: jest.fn(), readFixRate: jest.fn(), appendFixRate: jest.fn(),
-  readEntries, writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn(),
+  readEntries, writeEntry: jest.fn(), mergeEntry: jest.fn(), moveEntry: jest.fn(), removeEntry: jest.fn(), useEntries: jest.fn(), retireEntry: jest.fn(),
 };
 /** What a memory command gets to open the review memory with. */
 const MEMORY_ACCESS = { open: expect.any(Function) };
@@ -343,6 +345,7 @@ import { routingDigest } from './routing';
 import * as recapModule from './recap';
 import type { PreviousFinding, RecapState } from './recap';
 import * as memoryModule from './memory';
+import { maintainMemory } from './memory-lifecycle';
 import * as stateModule from './state';
 import * as authModule from './auth';
 import * as dispatchModule from './dispatch';
@@ -500,15 +503,16 @@ describe('run', () => {
     });
 
     it.each([
-      { name: 'memory on', memory: true, toMemory: true },
+      { name: 'memory on, but no default branch in the payload', memory: true, toMemory: true },
       { name: 'memory on, but its store does not open', memory: true, toMemory: false },
       { name: 'memory off', memory: false, toMemory: false },
-      { name: 'no base commit in the payload', memory: true, toMemory: true, noBase: true },
+      { name: 'no base commit in the payload', memory: true, toMemory: true, noBase: true, defaultBranch: 'main' },
       // The default branch stands in for a base without a config file, but never for the base commit of the default branch itself.
       { name: 'merged into the default branch', memory: true, toMemory: true, defaultBranch: 'main' },
       { name: 'merged into a branch without a config file', memory: true, toMemory: true, defaultBranch: 'dev' },
     ])('records the fix rate of a merged pull request: $name', async ({ memory, toMemory, noBase, defaultBranch }) => {
       const records = memory;
+      const maintained = toMemory && defaultBranch === 'main';
       const baseSha = noBase ? undefined : 'base-sha';
       // The merged branch holds the PR's own config, which lowered the role. The base commit from before the merge still says `maintain`.
       jest.mocked(configModule.loadConfig).mockReturnValueOnce({
@@ -516,19 +520,38 @@ describe('run', () => {
         author_clear_role: 'write',
       } as ReviewConfig);
       if (records && baseSha) jest.mocked(configModule.loadConfig).mockReturnValueOnce({ author_clear_role: 'maintain' } as ReviewConfig);
-      if (toMemory) jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
+      if (toMemory) {
+        jest.mocked(memoryModule.openMemoryStore).mockResolvedValueOnce({ store: MEMORY_STORE });
+      }
+      if (maintained) {
+        if (noBase) {
+          jest.mocked(createLLMClient).mockReturnValueOnce({ sendMessage: jest.fn().mockResolvedValue({ content: '"related"' }) });
+          jest.mocked(maintainMemory).mockImplementationOnce(async (_pr, ctx) => {
+            await ctx.client().sendMessage('compare', 'pair');
+          });
+        } else jest.mocked(maintainMemory).mockRejectedValueOnce(new Error('read failed'));
+      }
       setContext({
         eventName: 'pull_request',
         payload: {
           action: 'closed',
           sender: { login: 'user' },
-          pull_request: { number: 7, merged: true, merge_commit_sha: 'merged', head: { sha: 'head' }, base: { ref: 'main', sha: baseSha }, user: { login: 'author' } },
+          pull_request: { number: 7, merged: true, merge_commit_sha: 'merged', merged_at: '2026-12-01T00:00:00Z', head: { sha: 'head' }, base: { ref: 'main', sha: baseSha }, user: { login: 'author' } },
           ...(defaultBranch && { repository: { default_branch: defaultBranch } }),
         },
       });
 
       await run();
 
+      expect(maintainMemory).toHaveBeenCalledTimes(maintained ? 1 : 0);
+      if (maintained) {
+        expect(maintainMemory).toHaveBeenCalledWith(expect.objectContaining({ number: 7, mergedSha: 'merged', base: 'main' }), expect.objectContaining({ store: MEMORY_STORE, outcomes: [] }));
+        if (noBase) {
+          const remember = jest.mocked(fixRateModule.recordFixRate).mock.calls[0][6]!;
+          const result = await remember({ recap: { priorRounds: [makeRoundContext(1)], previousFindings: [] }, partial: false, posted: [] });
+          expect(result?.usage).toEqual({ calls: 1, failedCalls: 0, estimatedCostUsd: 0, unpricedCalls: 1 });
+        } else expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Could not finish memory maintenance'));
+      }
       const readAt = jest.mocked(ghUtils.readConfigFile).mock.calls.map(call => call[3]);
       if (!records) {
         expect(readAt).toEqual(['main']);
@@ -568,6 +591,7 @@ describe('run', () => {
       await run();
 
       expect(jest.mocked(ghUtils.postProgressComment)).toHaveBeenCalled();
+      expect(maintainMemory).not.toHaveBeenCalled();
     });
   });
 

@@ -60,10 +60,19 @@ const ENTRY_CAPS: Readonly<Record<EntryKind, number>> = { decision: 200, fact: 3
 const START_SCORE = 2;
 /** The most sources an entry keeps. A merge past it drops the oldest. */
 const MAX_SOURCES = 20;
+/** A fact expires this long after its last use or creation. Decisions have no expiry. */
+const FACT_EXPIRY_MS = 90 * 24 * 60 * 60_000;
 /** A retired entry is removed this long after it was retired. */
 const RETIRED_PURGE_MS = 30 * 24 * 60 * 60_000;
+/** The most counter changes the token service accepts in a single write. */
+const MAX_CHANGES = 100;
 /** The most paths one read of the token service may name. */
 const MAX_READ_PATHS = 5000;
+
+/** A confirmed use or an outcome that contradicts an entry. */
+export type MemoryUse = { id: number } & ({ hit: true; score: 1 } | { hit: false; score: -1 });
+type UseResult = { updated: number[]; removed: number[]; missing: number[] };
+type Move = Pick<MemoryEntry, 'scope' | 'hash' | 'start_line' | 'end_line'> & { file: string };
 
 /** Where a repo's review memory lives. Every method leaves redaction to the caller. */
 export interface MemoryStore {
@@ -73,8 +82,8 @@ export interface MemoryStore {
   readFixRate(limit: number): Promise<string[]>;
   /** Records `row` as the fix-rate row of the merged PR the store was opened for. */
   appendFixRate(row: object, message: string): Promise<void>;
-  /** Returns the active entries whose `file` is one of `paths`, and every entry of a `glob`, `symbol` or `repo` scope. */
-  readEntries(paths: string[]): Promise<MemoryEntry[]>;
+  /** Returns the active entries whose `file` is one of `paths`, and every entry of a `glob`, `symbol` or `repo` scope. Omit paths for all active entries. */
+  readEntries(paths?: string[]): Promise<MemoryEntry[]>;
   /** Stores a new active entry and returns it with its id. Past its kind's cap, the entries unused the longest are retired. */
   writeEntry(entry: NewMemoryEntry): Promise<MemoryEntry>;
   /**
@@ -82,6 +91,9 @@ export interface MemoryStore {
    * replaces the sentence. Scope and cited lines never change.
    */
   mergeEntry(id: number, source: EntrySource, text: string | null): Promise<MemoryEntry>;
+  moveEntry(id: number, move: Move): Promise<MemoryEntry>;
+  removeEntry(id: number): Promise<void>;
+  useEntries(changes: MemoryUse[]): Promise<UseResult>;
   retireEntry(id: number): Promise<MemoryEntry>;
 }
 
@@ -184,9 +196,9 @@ export function byLastUse(a: MemoryEntry, b: MemoryEntry): number {
 }
 
 /** Returns the active entries whose `file` is one of `paths`, and every active entry of a `glob`, `symbol` or `repo` scope. */
-function onPaths(entries: MemoryEntry[], paths: string[]): MemoryEntry[] {
+function onPaths(entries: MemoryEntry[], paths?: string[]): MemoryEntry[] {
   const wanted = new Set(paths);
-  return entries.filter(e => e.status === 'active' && (e.scope === 'glob' || e.scope === 'symbol' || e.scope === 'repo' || (e.file !== null && wanted.has(e.file))));
+  return entries.filter(e => e.status === 'active' && (!paths || e.scope === 'glob' || e.scope === 'symbol' || e.scope === 'repo' || (e.file !== null && wanted.has(e.file))));
 }
 
 /** Retires `entry` at `now`. An entry retired already keeps its time. */
@@ -194,6 +206,15 @@ function retire(entry: MemoryEntry, now: number): void {
   if (entry.status === 'retired') return;
   entry.status = 'retired';
   entry.retired_at = new Date(now).toISOString();
+}
+
+/** Git has no alarm. Apply expiry in memory on read and persist it on the next entry write. */
+function gitEntries(text: string | null, now: number): StoredEntries {
+  const stored: StoredEntries = text ? JSON.parse(text) as StoredEntries : { next_id: 1, entries: [] };
+  for (const entry of stored.entries) {
+    if (entry.kind === 'fact' && Date.parse(entry.last_hit ?? entry.created_at) < now - FACT_EXPIRY_MS) retire(entry, now);
+  }
+  return stored;
 }
 
 /** The memory in the folder `folder` of `memoryRepo`, read and written with `octokit`. */
@@ -235,8 +256,8 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
   const updateEntries = async <T>(change: (stored: StoredEntries, now: number) => T, message: string): Promise<T> => {
     let result: T;
     await update(ENTRIES_FILE, (text) => {
-      const stored: StoredEntries = text ? JSON.parse(text) as StoredEntries : { next_id: 1, entries: [] };
       const now = Date.now();
+      const stored = gitEntries(text, now);
       result = change(stored, now);
       stored.entries = stored.entries.filter(e => e.retired_at === null || Date.parse(e.retired_at) > now - RETIRED_PURGE_MS);
       return `${JSON.stringify(stored, null, 2)}\n`;
@@ -260,7 +281,7 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
     // Only a missing file has no entries. A file it cannot read throws, so no check runs on a partial store.
     async readEntries(paths) {
       const { text } = await read(ENTRIES_FILE);
-      return onPaths(text ? (JSON.parse(text) as StoredEntries).entries : [], paths);
+      return onPaths(gitEntries(text, Date.now()).entries, paths);
     },
     writeEntry: (entry) => updateEntries((stored, now) => {
       const written: MemoryEntry = {
@@ -279,6 +300,41 @@ function repoMemoryStore(octokit: Octokit, memoryRepo: string, folder: string): 
       entry.last_hit = new Date(now).toISOString();
       return { ...entry };
     }, `Merge into memory entry ${id}`),
+    moveEntry: (id, move) => updateEntries(stored => {
+      const entry = activeEntry(stored, id);
+      if (!entry.file || entry.scope !== move.scope || entry.hash !== move.hash) throw new Error(`Cannot move memory entry ${id}`);
+      entry.file = move.file;
+      entry.start_line = move.start_line;
+      entry.end_line = move.end_line;
+      return { ...entry };
+    }, `Move memory entry ${id}`),
+    removeEntry: (id) => updateEntries(stored => {
+      activeEntry(stored, id);
+      stored.entries = stored.entries.filter(e => e.id !== id);
+    }, `Remove memory entry ${id}`),
+    async useEntries(changes) {
+      if (!changes.length) return { updated: [], removed: [], missing: [] };
+      return updateEntries((stored, now) => {
+        const result: UseResult = { updated: [], removed: [], missing: [] };
+        for (const { id, hit, score } of changes) {
+          const entry = stored.entries.find(e => e.id === id && e.status === 'active');
+          if (!entry) {
+            result.missing.push(id);
+            continue;
+          }
+          entry.score += score;
+          if (hit) {
+            entry.hits++;
+            entry.last_hit = new Date(now).toISOString();
+          }
+          if (entry.score <= 0) {
+            stored.entries = stored.entries.filter(e => e.id !== id);
+            result.removed.push(id);
+          } else result.updated.push(id);
+        }
+        return result;
+      }, 'Update memory use and scores');
+    },
     retireEntry: (id) => updateEntries((stored, now) => {
       const entry = stored.entries.find(e => e.id === id);
       if (!entry) throw new Error(`there is no memory entry ${id} in ${memoryRepo}`);
@@ -321,7 +377,7 @@ function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStor
     },
     async readEntries(paths) {
       // A read without paths returns every entry, which the caller filters the same way.
-      const response = await call('read', paths.length <= MAX_READ_PATHS ? { paths } : {});
+      const response = await call('read', paths && paths.length <= MAX_READ_PATHS ? { paths } : {});
       if (!response.ok) throw failed('read', response.status);
       const entries = (response.data as { entries?: unknown } | undefined)?.entries;
       if (!Array.isArray(entries)) throw new Error('The token service reply to `/memory/read` has no `entries`. The central memory needs manki-review/token-service#153.');
@@ -329,6 +385,23 @@ function serviceMemoryStore(owner: string, repo: string, pr: number): MemoryStor
     },
     writeEntry: (entry) => change('write', { entry }),
     mergeEntry: (id, source, text) => change('merge', { id, source, ...(text !== null && { text }) }),
+    moveEntry: (id, move) => change('move', { id, ...move }),
+    async removeEntry(id) {
+      const response = await call('remove', { id });
+      if (!response.ok) throw failed('remove', response.status);
+    },
+    async useEntries(changes) {
+      const result: UseResult = { updated: [], removed: [], missing: [] };
+      for (let i = 0; i < changes.length; i += MAX_CHANGES) {
+        const response = await call('use', { changes: changes.slice(i, i + MAX_CHANGES) });
+        if (!response.ok) throw failed('use', response.status);
+        const batch = response.data as UseResult;
+        result.updated.push(...batch.updated);
+        result.removed.push(...batch.removed);
+        result.missing.push(...batch.missing);
+      }
+      return result;
+    },
     retireEntry: (id) => change('retire', { id }),
   };
 }

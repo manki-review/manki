@@ -3,6 +3,7 @@ import * as core from '@actions/core';
 import { MemoryEntry, MemoryStore, NewMemoryEntry } from './memory';
 import { hashCitedLines, MemoryWriteContext, NewMemory, saveMemory } from './memory-entries';
 import { selectFacts, shadowFacts } from './memory-facts';
+import { maintainMemory } from './memory-lifecycle';
 import { LLMClient } from './providers';
 import { registerSecret } from './utils';
 
@@ -50,7 +51,7 @@ function fakeStore(entries: MemoryEntry[] = []) {
     name: 'fake',
     readFixRate: jest.fn(),
     appendFixRate: jest.fn(),
-    readEntries: jest.fn(async (paths: string[]) => entries.filter(e => e.status === 'active' && (e.file === null || e.scope !== 'lines' && e.scope !== 'file' || paths.includes(e.file)))),
+    readEntries: jest.fn(async (paths?: string[]) => entries.filter(e => e.status === 'active' && (e.file === null || e.scope !== 'lines' && e.scope !== 'file' || !paths || paths.includes(e.file)))),
     writeEntry: jest.fn(async (entry: NewMemoryEntry) => {
       const written: MemoryEntry = { ...entry, id: nextId++, score: 2, hits: 0, last_hit: null, created_at: '2026-11-30T00:00:00.000Z', status: 'active', retired_at: null };
       entries.push(written);
@@ -61,6 +62,7 @@ function fakeStore(entries: MemoryEntry[] = []) {
       Object.assign(entry, { score: entry.score + 1, sources: [...entry.sources, source], text: text ?? entry.text });
       return entry;
     }),
+    moveEntry: jest.fn(), removeEntry: jest.fn(), useEntries: jest.fn(),
     retireEntry: jest.fn(async (id: number) => Object.assign(find(id), { status: 'retired', retired_at: '2026-11-30T00:00:00.000Z' })),
   } satisfies MemoryStore & { entries: MemoryEntry[] };
 }
@@ -402,5 +404,166 @@ describe('selectFacts', () => {
     }
     const capped = await selectFacts({ ...input, entries: entries.map(e => ({ ...e, text: 'x'.repeat(1800) })) });
     expect(capped.record).toMatchObject({ finderTokens: 900, judgeTokens: 450, overCap: 7, calls: 0 });
+  });
+});
+
+describe('maintainMemory', () => {
+  const pr = { number: 42, mergedSha: 'merged', mergedAt: '2026-12-01T00:00:00Z', base: 'main' };
+  const decision = { kind: 'decision', scope: 'lines', start_line: 3, end_line: 3, hash: HASH_3, severity: 'warning' } as const;
+  const attempt = process.env.GITHUB_RUN_ATTEMPT;
+  beforeEach(() => {
+    process.env.GITHUB_RUN_ATTEMPT = '1';
+    jest.spyOn(core, 'warning').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    if (attempt === undefined) delete process.env.GITHUB_RUN_ATTEMPT;
+    else process.env.GITHUB_RUN_ATTEMPT = attempt;
+    jest.restoreAllMocks();
+  });
+
+  function merge(entries: MemoryEntry[], reply: string | Error = '"same-new"') {
+    const store = fakeStore(entries);
+    const { ctx, sendMessage } = context(store, reply);
+    const list = jest.fn().mockResolvedValue({ data: [] });
+    const paginate = jest.fn().mockResolvedValue([]);
+    const readLines = jest.fn(async (_ref: string, _file: string): Promise<string[] | undefined> => FILE.split('\n'));
+    const getCommit = jest.fn().mockResolvedValue({ data: { parents: [{ sha: 'before' }] } });
+    const run = (outcomes: Parameters<typeof maintainMemory>[1]['outcomes'] = []) => maintainMemory(pr, {
+      ...ctx, store, client: () => ctx.client, outcomes, closedPaths: ['private/**'], readLines,
+      octokit: { rest: { pulls: { list, listFiles: jest.fn() }, git: { getCommit } }, paginate } as unknown as typeof ctx.octokit,
+    });
+    return { store, run, list, paginate, readLines, getCommit, sendMessage };
+  }
+
+  it('moves unchanged lines across a rename and removes only proven losses in changed files', async () => {
+    const old = FILE.replace('return null', 'return undefined');
+    const { run, store, paginate, readLines, getCommit, sendMessage } = merge([
+      entry(1, decision), entry(2, { ...decision, hash: hashCitedLines(old, 3, 3) }), entry(3, { file: 'gone.ts' }),
+      entry(4, { file: 'failed.ts' }), entry(5, { file: 'untouched.ts' }), entry(6, { file: 'hidden.ts' }),
+      entry(7, { file: 'gone.ts', created_at: '2026-12-02T00:00:00Z' }), entry(8, { file: 'src/parse.ts' }),
+      // Only an open PR has these lines and this file.
+      entry(9, { ...decision, hash: 'a'.repeat(64) }), entry(10, { file: 'unmerged.ts' }),
+    ]);
+    paginate.mockResolvedValue([
+      { status: 'renamed', previous_filename: 'src/parse.ts', filename: 'new.ts' },
+      { status: 'renamed', previous_filename: 'hidden.ts', filename: 'private/a.ts' },
+      { filename: 'gone.ts' }, { filename: 'failed.ts' }, { filename: 'unmerged.ts' },
+    ]);
+    readLines.mockImplementation(async (ref, file) => {
+      if (file === 'failed.ts') throw new Error('unavailable');
+      if (ref === 'before') return file === 'unmerged.ts' ? undefined : old.split('\n');
+      if (file === 'new.ts') return ['// header', ...FILE.split('\n')];
+      return undefined;
+    });
+    store.moveEntry.mockImplementation(async (id, move) => entry(id, move));
+    getCommit.mockRejectedValueOnce(new Error('unavailable'));
+    await run();
+    expect(store.removeEntry).not.toHaveBeenCalled();
+    store.moveEntry.mockClear();
+    readLines.mockClear();
+    await run();
+    expect(readLines.mock.calls).toEqual([
+      ['merged', 'new.ts'], ['merged', 'new.ts'], ['before', 'src/parse.ts'], ['merged', 'gone.ts'], ['before', 'gone.ts'], ['merged', 'failed.ts'],
+      ['merged', 'new.ts'], ['merged', 'new.ts'], ['before', 'src/parse.ts'], ['merged', 'unmerged.ts'], ['before', 'unmerged.ts'],
+    ]);
+    expect(getCommit).toHaveBeenCalledTimes(2);
+    expect(getCommit).toHaveBeenCalledWith(expect.objectContaining({ commit_sha: 'merged' }));
+    expect(store.moveEntry.mock.calls).toEqual([
+      [1, { file: 'new.ts', scope: 'lines', start_line: 4, end_line: 4, hash: HASH_3 }],
+      [8, { file: 'new.ts', scope: 'file', start_line: null, end_line: null, hash: null }],
+    ]);
+    expect(store.removeEntry.mock.calls).toEqual([[2], [3]]);
+    expect(store.useEntries).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('follows a file whose old path another renamed file takes, in either order of the listing', async () => {
+    const renames = [
+      { status: 'renamed', previous_filename: 'b.ts', filename: 'a.ts' },
+      { status: 'renamed', previous_filename: 'c.ts', filename: 'b.ts' },
+    ];
+    for (const files of [renames, [...renames].reverse()]) {
+      const { run, store, paginate } = merge([entry(1, { file: 'b.ts' }), entry(2, { file: 'c.ts' })]);
+      paginate.mockResolvedValue(files);
+      store.moveEntry.mockImplementation(async (id, move) => entry(id, move));
+      await run();
+      expect(store.moveEntry.mock.calls.map(([id, { file }]) => [id, file])).toEqual([[1, 'a.ts'], [2, 'b.ts']]);
+      expect(store.removeEntry).not.toHaveBeenCalled();
+    }
+  });
+
+  it('counts a real hide or confirmed citation once, gives contradictions precedence, ignores all shadow selections and still pairs a counted entry', async () => {
+    const { store, run } = merge([entry(1, decision), entry(2), entry(3, { file: 'b' }), entry(4, { ...decision, file: 'c' })]);
+    const shadow = { finder: [2], judge: [2], sent: [], citedByFinder: [], citedByJudge: [] };
+    const facts = { ...shadow, sent: [2, 3], citedByFinder: [2], citedByJudge: [3] };
+    const fact = { kind: 'fact', id: 2, facts, outcome: 'confirmed' } as const;
+    const hide = { kind: 'decision', id: 1, hidden: true, confirmedLater: false } as const;
+    await run([
+      { ...hide, hidden: false }, { ...fact, facts: undefined }, { ...fact, facts: shadow },
+      { ...fact, facts: { ...facts, sent: [] } }, { ...fact, facts: { ...facts, citedByFinder: [] } },
+      { ...fact, outcome: 'unknown' }, { ...fact, id: 1 },
+    ]);
+    expect(store.useEntries).not.toHaveBeenCalled();
+    await run([hide, hide, fact, { ...fact, id: 3, outcome: 'contradicted' }, { ...fact, id: 3 }, { ...hide, id: 4, confirmedLater: true }]);
+    expect(store.useEntries.mock.calls).toEqual([[[
+      { id: 1, hit: true, score: 1 }, { id: 2, hit: true, score: 1 },
+      { id: 3, hit: false, score: -1 }, { id: 4, hit: false, score: -1 },
+    ]]]);
+
+    const pair = merge([entry(1), entry(2)]);
+    // A new object, so a snapshot taken before the count differs from the stored entry.
+    pair.store.useEntries.mockImplementation(async () => {
+      pair.store.entries[1] = { ...pair.store.entries[1], score: 3, hits: 1, last_hit: pr.mergedAt };
+    });
+    await pair.run([fact]);
+    expect(pair.store.mergeEntry.mock.calls).toEqual([[1, entry(2).sources[0], entry(2).text]]);
+    expect(pair.store.retireEntry.mock.calls).toEqual([[2]]);
+  });
+
+  it('skips incompatible anchors, multi-source donors, later merges of the week and reruns', async () => {
+    const none = merge([entry(1, decision), entry(2, { ...decision, start_line: 2 }), entry(3), entry(4, { sources: [SOURCE, SOURCE] })]);
+    await none.run();
+    expect(none.list).not.toHaveBeenCalled();
+    expect(none.sendMessage).not.toHaveBeenCalled();
+
+    const later = merge([entry(1), entry(2)]);
+    later.list.mockResolvedValueOnce({ data: [{ number: 41, merged_at: '2026-11-30T12:00:00Z', updated_at: pr.mergedAt }] });
+    await later.run();
+    process.env.GITHUB_RUN_ATTEMPT = '2';
+    await later.run();
+    expect(later.list).toHaveBeenCalledTimes(1);
+    expect(later.list).toHaveBeenCalledWith(expect.objectContaining({ base: 'main', state: 'closed' }));
+    expect(later.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('compares at most five disjoint pairs, each in one call that can select only existing text', async () => {
+    const { store, run, sendMessage } = merge(Array.from({ length: 16 }, (_, i) => entry(i + 1, { words: 'private words' })));
+    await run();
+    expect(sendMessage).toHaveBeenCalledTimes(5);
+    expect(JSON.stringify(sendMessage.mock.calls)).not.toContain('private words');
+    expect(store.mergeEntry).toHaveBeenCalledTimes(5);
+    expect(store.retireEntry).toHaveBeenCalledTimes(5);
+    const touched = new Set<number>();
+    store.mergeEntry.mock.calls.forEach(([id, source, text], i) => {
+      const [other] = store.retireEntry.mock.calls[i];
+      expect([source, text]).toEqual([entry(other).sources[0], entry(other).text]);
+      touched.add(id);
+      touched.add(other);
+    });
+    expect(touched.size).toBe(10);
+    expect(store.writeEntry).not.toHaveBeenCalled();
+    expect(store.useEntries).not.toHaveBeenCalled();
+  });
+
+  it('retires only the older contradiction, keeping both entries after unclear answers, a stale read or a failed merge', async () => {
+    for (const answer of ['"related"', '{"id":1,"text":"replacement"}', 'invalid', new Error('timeout'), '"same-old"', '"same-new"', '"contradicts"']) {
+      const { run, store, sendMessage } = merge([entry(1, decision), entry(2, decision)], answer);
+      if (answer === '"same-old"') store.mergeEntry.mockRejectedValueOnce(new Error('offline'));
+      if (answer === '"same-new"') store.readEntries.mockResolvedValueOnce(store.entries).mockResolvedValueOnce([entry(1, decision)]);
+      await run();
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(store.mergeEntry).toHaveBeenCalledTimes(answer === '"same-old"' ? 1 : 0);
+      expect(store.retireEntry.mock.calls).toEqual(answer === '"contradicts"' ? [[1]] : []);
+    }
   });
 });

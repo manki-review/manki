@@ -317,7 +317,7 @@ async function inferredAnchor(reply: CheckReply, memory: NewMemory & { origin: {
  * the same pattern citing the same lines or none. So a merge never widens a scope, and decisions merge only on the same
  * lines.
  */
-function mayMerge(existing: MemoryEntry, entry: NewMemoryEntry): boolean {
+export function mayMerge(existing: MemoryEntry, entry: NewMemoryEntry): boolean {
   if (existing.kind !== entry.kind || existing.scope !== entry.scope) return false;
   const sameLines = existing.file === entry.file && existing.start_line === entry.start_line && existing.end_line === entry.end_line && existing.hash === entry.hash;
   switch (entry.scope) {

@@ -208,6 +208,30 @@ describe('memory entries in a memory repo', () => {
     await expect(store.retireEntry(9)).rejects.toThrow('there is no memory entry 9 in owner/memory');
   });
 
+  it('counts confirmed uses together, removes at zero and keeps the time of the last hit through a penalty', async () => {
+    const octokit = mockMemoryOctokit({});
+    const store = await repoStore(octokit);
+    await store.writeEntry(newEntry());
+    await store.writeEntry(newEntry());
+    const moved = await store.moveEntry(1, { file: 'b.ts', scope: 'file', hash: null, start_line: null, end_line: null });
+    expect(moved).toMatchObject({ file: 'b.ts', score: 2, hits: 0, last_hit: null });
+    await expect(store.moveEntry(1, { file: 'b.ts', scope: 'lines', hash: 'abcd', start_line: 1, end_line: 1 })).rejects.toThrow('Cannot move');
+
+    const write = jest.mocked(octokit.rest.repos.createOrUpdateFileContents);
+    write.mockClear();
+    await store.useEntries([]);
+    expect(write).not.toHaveBeenCalled();
+    expect(await store.useEntries([{ id: 1, hit: true, score: 1 }, { id: 2, hit: false, score: -1 }])).toEqual({ updated: [1, 2], removed: [], missing: [] });
+    expect(write).toHaveBeenCalledTimes(1);
+    const [used, contradicted] = await store.readEntries();
+    expect(used).toMatchObject({ score: 3, hits: 1, last_hit: expect.any(String) });
+    expect(contradicted).toMatchObject({ score: 1, hits: 0, last_hit: null });
+    expect(await store.useEntries([1, 2, 9].map(id => ({ id, hit: false, score: -1 })))).toEqual({ updated: [1], removed: [2], missing: [9] });
+    expect(stored(octokit).entries).toEqual([{ ...used, score: 2 }]);
+    await store.removeEntry(1);
+    expect(stored(octokit)).toEqual({ next_id: 3, entries: [] });
+  });
+
   it('retires the entries of a kind past its cap, unused the longest first, and removes entries retired for 30 days', async () => {
     jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
     const old = Array.from({ length: 200 }, (_, i) => ({
@@ -215,17 +239,21 @@ describe('memory entries in a memory repo', () => {
       id: i + 1, score: 2, hits: 0, last_hit: i === 0 ? '2025-12-31T00:00:00.000Z' : null, created_at: '2025-06-01T00:00:00.000Z', status: 'active' as const, retired_at: null,
     }));
     const retired = { ...old[1], id: 201, kind: 'fact' as const, severity: null, status: 'retired' as const, retired_at: '2025-12-01T00:00:00.000Z' };
-    const octokit = mockMemoryOctokit({ [file]: JSON.stringify({ next_id: 202, entries: [...old, retired] }) });
+    const expired = { ...old[1], id: 202, kind: 'fact' as const, severity: null };
+    const renewed = { ...expired, id: 203, last_hit: old[0].last_hit };
+    const octokit = mockMemoryOctokit({ [file]: JSON.stringify({ next_id: 204, entries: [...old, retired, expired, renewed] }) });
     const store = await repoStore(octokit);
 
+    expect((await store.readEntries()).filter(e => e.kind === 'fact')).toEqual([renewed]);
+    expect(octokit.rest.repos.createOrUpdateFileContents).not.toHaveBeenCalled();
     await store.writeEntry(newEntry({ kind: 'decision', scope: 'lines', start_line: 2, end_line: 2, hash: 'cd'.repeat(32), severity: 'warning' }));
 
     const entries = stored(octokit).entries;
     // Entry 1 was used yesterday, so entry 2 is the decision unused the longest. Entry 201 was retired 31 days ago.
-    expect(entries.filter(e => e.status === 'retired').map(e => e.id)).toEqual([2]);
+    expect(entries.filter(e => e.status === 'retired').map(e => e.id)).toEqual([2, 202]);
     expect(entries.filter(e => e.kind === 'decision' && e.status === 'active')).toHaveLength(200);
     expect(entries.map(e => e.id)).not.toContain(201);
-    expect(stored(octokit).next_id).toBe(203);
+    expect(stored(octokit).next_id).toBe(205);
   });
 });
 
@@ -348,6 +376,10 @@ describe('central memory entries through the token service', () => {
     await store.mergeEntry(1, bob, 'A more precise sentence.');
     await store.mergeEntry(1, bob, null);
     await store.retireEntry(2);
+    const move = { file: 'new.ts', scope: 'lines' as const, start_line: 5, end_line: 5, hash: 'cd'.repeat(32) };
+    await store.moveEntry(1, move);
+    await store.removeEntry(1);
+    await store.readEntries();
 
     const run = { owner: 'owner', repo: 'test-repo', pr: 7 };
     expect(requests).toEqual([
@@ -356,6 +388,9 @@ describe('central memory entries through the token service', () => {
       { endpoint: '/memory/merge', body: { ...run, id: 1, source: bob, text: 'A more precise sentence.' } },
       { endpoint: '/memory/merge', body: { ...run, id: 1, source: bob } },
       { endpoint: '/memory/retire', body: { ...run, id: 2 } },
+      { endpoint: '/memory/move', body: { ...run, id: 1, ...move } },
+      { endpoint: '/memory/remove', body: { ...run, id: 1 } },
+      { endpoint: '/memory/read', body: run },
     ]);
   });
 
@@ -365,6 +400,19 @@ describe('central memory entries through the token service', () => {
 
     expect((await (await centralStore()).readEntries(paths)).map(e => e.id)).toEqual([1, 3]);
     expect(requests[0].body).toEqual({ owner: 'owner', repo: 'test-repo', pr: 7 });
+  });
+
+  it('sends counter changes in batches of at most 100 and combines the results', async () => {
+    const requests = mockEntryService((_endpoint, body) => Response.json((body.changes as unknown[]).length === 100
+      ? { updated: [1], removed: [2], missing: [] }
+      : { updated: [], removed: [], missing: [101] }));
+    const store = await centralStore();
+    const changes = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, hit: false as const, score: -1 as const }));
+    await store.useEntries([]);
+    expect(await store.useEntries(changes)).toEqual({ updated: [1], removed: [2], missing: [101] });
+    expect(requests).toEqual([changes.slice(0, 100), changes.slice(100)].map(batch => ({
+      endpoint: '/memory/use', body: { owner: 'owner', repo: 'test-repo', pr: 7, changes: batch },
+    })));
   });
 
   it('fails a read without `entries`, sends a failed write only once, and fails a merge the service refuses', async () => {
@@ -378,7 +426,8 @@ describe('central memory entries through the token service', () => {
     await expect(store.readEntries(['src/a.ts'])).rejects.toThrow('reply to `/memory/read` has no `entries`');
     await expect(pastRetryWait(() => store.writeEntry(newEntry()))).rejects.toThrow('answered 502 to `/memory/write`');
     await expect(store.mergeEntry(1, newEntry().sources[0], null)).rejects.toThrow('answered 409 to `/memory/merge`');
-    expect(requests.map(r => r.endpoint)).toEqual(['/memory/read', '/memory/write', '/memory/merge']);
+    await expect(store.useEntries([{ id: 1, hit: true, score: 1 }])).rejects.toThrow('answered 409 to `/memory/use`');
+    expect(requests.map(r => r.endpoint)).toEqual(['/memory/read', '/memory/write', '/memory/merge', '/memory/use']);
   });
 });
 

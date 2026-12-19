@@ -64,7 +64,7 @@ function mockOctokit(comments: string[] = [], issueBodies: string[] = []) {
 }
 
 function mockMemoryStore() {
-  return { name: 'owner/review-memory', readFixRate: jest.fn(), appendFixRate: jest.fn().mockResolvedValue(undefined), readEntries: jest.fn(), writeEntry: jest.fn(), mergeEntry: jest.fn(), retireEntry: jest.fn() } satisfies MemoryStore;
+  return { name: 'owner/review-memory', readFixRate: jest.fn(), appendFixRate: jest.fn().mockResolvedValue(undefined), readEntries: jest.fn(), writeEntry: jest.fn(), mergeEntry: jest.fn(), moveEntry: jest.fn(), removeEntry: jest.fn(), useEntries: jest.fn(), retireEntry: jest.fn() } satisfies MemoryStore;
 }
 
 const PR = { number: 42, headSha: 'head', mergedSha: 'merged', authorLogin: 'author', clearRole: 'maintain' as const };
