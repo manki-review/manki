@@ -196,6 +196,44 @@ nice_to_have: []                         # design, test, reuse and convention po
 
 A case with no `must_catch` items is clean: a review of it should approve, and every finding counts as noise.
 
+### Memory fixtures and findings to keep out
+
+`must_not_post` takes the same fields as `must_catch`, with its own item ids. A run passes a negative item when no posted finding gets a MATCH against it, at any grade. A PARTIAL may describe a different problem on the same lines. A negative match earns no recall and still counts as noise unless a positive item also matches it. The list of unmatched findings leaves it out, since the key already calls it wrong. The comparison table shows how often each negative item passed. The run keeps these matches in `forbidden`.
+
+`memory` is a list of line-scoped entries for this case alone. Each has a unique positive integer id, a kind (`fact` or `decision`), one line of text up to 300 characters, a file, inclusive line numbers and a hash. For a decision, describe the finding the maintainer accepted as intended. Cite the public review in a case comment. For example, this fact in `manki-1757` should prevent a false warning.
+
+```yaml
+memory:
+  - id: 2
+    kind: fact
+    text: The default run shell uses bash -e. A failed assignment stops the step.
+    file: .github/workflows/ci.yml
+    start_line: 20
+    end_line: 24
+    hash: 302e721821c553cae5b2b88eb86a1540329bb133317148f079f4588899f95654
+must_not_post:
+  - id: X1
+    severity: warning
+    mechanism: A failed base version read silently permits a changelog edit.
+    locations: [.github/workflows/ci.yml]
+```
+
+Use `hashCitedLines(content, start, end)` from `src/memory-entries.ts` on the file as it stood when the entry was written. It includes two context lines on each side and ignores whitespace. The bench checks the hash at the case head, allowing the lines to move. In `manki-1757` the changed guard voids the decision and the earlier shell fact survives. In `manki-1970-memory` the decision covers a failed rewrite after a successful resolve. A failed resolve that leaves a premature success record on the same lines must still be caught.
+
+Compare the same cases with facts and filler using the two variant files.
+
+```sh
+npm run bench -- $CHECKOUTS --case manki-1757 --case manki-1970-memory \
+  --variant facts=bench/variants/memory-facts.yml \
+  --variant filler=bench/variants/memory-filler.yml
+```
+
+The variant key `bench_facts` accepts `facts` (the default) or `filler`. Both use the same deterministic selector, finder cap and decisions. Filler replaces each observation and its citation with neutral text of equal length under the shared `factTokens` estimate. Provider token counts can differ. Only the benchmark's finder prompts receive this block. This experiment supports line entries in changed files only. Judge prompts, other scopes and replaying finder output with `--findings-from` are unsupported for these cases. A changed fixture needs a new review. Bump `key_version` when changing fixtures or expectations.
+
+Decision hiding is a **benchmark simulation** pending [#1441](https://github.com/manki-review/manki/issues/1441). After a complete review, the dedup model compares eligible warnings and notes touching live decisions. Only an explicit same-defect answer removes a finding from the posted score. A failed check keeps the findings. This does not exercise production hiding, the review body or a second verdict check. The verdict stays as the review gave it. The extra comparison runs outside the review's usage totals.
+
+Each run's `memory` lists candidate ids in `finder`, fact ids actually supplied in `sent` (empty for filler), estimated `finderTokens` per prompt, voided ids, decision checks and each simulated hidden finding with its decision id. The matcher scores hidden findings separately against `must_catch` in `hiddenMatches`. A MATCH fails the release gate on a candidate hold-out case even if another copy was posted. Tuning cases never decide a release. The summary gives only counts for hold-out memory.
+
 ### Follow-up cases
 
 A follow-up case reviews a push that follows an earlier review. `prior_round` holds what that review posted, and `head` is the commit after the push. The bench hands the earlier round to the review in place of what a pull request round reads from GitHub: the earlier threads, with the code now at each open one, the earlier round record and the diff since that round. So a follow-up case runs offline like a first round. It tests the round given this earlier review, not two rounds in a row.

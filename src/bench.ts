@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, dirname, join } from 'path';
 import { parse as parseYaml } from 'yaml';
 
+import { benchMemory, parseMemory } from './bench-memory';
+import type { BenchMemoryReport, FactMode } from './bench-memory';
 import { runCliCommand } from './cli';
 import { isComparison, isPatternCheck, isRelatedCheck } from './compare';
 import { MANKI_VERSION } from './github';
@@ -81,6 +83,8 @@ export interface BenchCase {
   mustCatch: KeyItem[];
   /** Design, test, reuse and convention points a good review reports. They count in no recall. */
   niceToHave: KeyItem[];
+  mustNotPost?: KeyItem[];
+  memory?: ReturnType<typeof parseMemory>;
   /** Makes the case a follow-up round: the earlier round, whose findings the items below name by id. */
   priorRound?: EarlierRound;
   /** Earlier open threads the push fixes, which the round should resolve. */
@@ -264,7 +268,8 @@ export function parseCase(text: string, file: string, set: CaseSet = 'tuning'): 
   if (config !== undefined && (!config || typeof config !== 'object' || Array.isArray(config))) throw caseError(file, '`config` must be a mapping of config keys');
   const mustCatch = parseItems(doc.must_catch, 'must_catch', file);
   const niceToHave = parseItems(doc.nice_to_have, 'nice_to_have', file);
-  const ids = [...mustCatch, ...niceToHave].map(item => item.id);
+  const mustNotPost = parseItems(doc.must_not_post, 'must_not_post', file);
+  const ids = [...mustCatch, ...niceToHave, ...mustNotPost].map(item => item.id);
   const repeated = ids.find((id, i) => ids.indexOf(id) !== i);
   if (repeated) throw caseError(file, `item id ${repeated} is used twice`);
   const priorRound = doc.prior_round === undefined ? undefined : parsePriorRound(doc.prior_round, file);
@@ -275,6 +280,8 @@ export function parseCase(text: string, file: string, set: CaseSet = 'tuning'): 
     id: requireString(doc, 'id', file), set, repo, source: requireString(doc, 'source', file), base, head,
     title: requireString(doc, 'title', file), body: typeof doc.body === 'string' ? doc.body : '', ...(config !== undefined && { config: config as ConfigOverrides }),
     keyVersion: doc.key_version, mustCatch, niceToHave,
+    ...(mustNotPost.length && { mustNotPost }),
+    ...(doc.memory !== undefined && { memory: parseMemory(doc.memory, file) }),
     ...(priorRound && { priorRound }), mustResolve, mustKeepOpen, mustNotRepeat,
   };
 }
@@ -529,9 +536,10 @@ function raisedBy(reviewer: string, f: Finding): RaisedBy {
 }
 
 /** Where a finding a finder reported left the review, by the round record. */
-type RawExit = 'posted' | 'open_lead' | 'dedup' | 'merged' | 'judge' | 'refuter' | 'earlier_round' | 'unproven' | Exclude<UnpostedReason, UnprovenReason> | 'unknown';
+type RawExit = 'memory' | 'posted' | 'open_lead' | 'dedup' | 'merged' | 'judge' | 'refuter' | 'earlier_round' | 'unproven' | Exclude<UnpostedReason, UnprovenReason> | 'unknown';
 
 const RAW_EXITS: Record<RawExit, string> = {
+  memory: 'hidden by a benchmark decision',
   posted: "posted, but matched only among the finders' findings",
   open_lead: 'left an open lead',
   dedup: 'dropped as a finding an earlier round resolved',
@@ -623,6 +631,11 @@ interface FollowUpScore {
 }
 
 interface RunScore {
+  /** Negative matches never give credit or absorb an extra finding. */
+  forbidden?: ItemMatch[];
+  memory?: BenchMemoryReport;
+  /** Matches against hidden findings alone, indexed into memory.hidden. */
+  hiddenMatches?: ItemMatch[];
   outcome: string;
   /** Why the review reached its outcome. A report from a ref that does not store it has none. */
   verdictReason?: VerdictReason;
@@ -768,7 +781,7 @@ interface ScoredReview {
   foldsStored?: true;
 }
 
-type KeyScore = Pick<RunScore, 'matches' | 'mustCatchRecall' | 'weightedRecall' | 'verdictCorrect' | 'falseBlockers' | 'unexpectedWarnings' | 'extraFindings' | 'duplicates' | 'followUp'>;
+type KeyScore = Pick<RunScore, 'forbidden' | 'hiddenMatches' | 'matches' | 'mustCatchRecall' | 'weightedRecall' | 'verdictCorrect' | 'falseBlockers' | 'unexpectedWarnings' | 'extraFindings' | 'duplicates' | 'followUp'>;
 
 /**
  * Matches `item` to `findings`, and adds each matcher call to `spend`. The matcher reads only the findings
@@ -784,10 +797,22 @@ async function matchItem(benchCase: BenchCase, item: KeyItem, findings: MatchedF
 }
 
 /** Matches the findings of one review to the case's key and returns the part of its score that the key decides. */
-async function scoreKey(benchCase: BenchCase, { findings, outcome, complete: reviewComplete, resolved, threads, foldsStored }: ScoredReview, matcher: Matcher): Promise<KeyScore> {
+async function scoreKey(benchCase: BenchCase, { findings, outcome, complete: reviewComplete, resolved, threads, foldsStored }: ScoredReview, matcher: Matcher, memory?: BenchMemoryReport): Promise<KeyScore> {
   const matches: ItemMatch[] = [];
   const repeats = repeatItems(benchCase);
   for (const item of [...benchCase.mustCatch, ...benchCase.niceToHave, ...repeats]) matches.push(await matchItem(benchCase, item, findings, matcher));
+  const forbidden: ItemMatch[] = [];
+  if (benchCase.mustNotPost) {
+    const posted = findings.flatMap((f, i) => f.foldedInto ? [] : [i]);
+    for (const item of benchCase.mustNotPost) {
+      const match = await matchItem(benchCase, item, posted.map(i => findings[i]), matcher);
+      forbidden.push({ ...match, findings: match.findings.map(i => posted[i]) });
+    }
+  }
+  const hiddenMatches: ItemMatch[] = [];
+  if (memory?.hidden.length) {
+    for (const item of benchCase.mustCatch) hiddenMatches.push(await matchItem(benchCase, item, memory.hidden, matcher));
+  }
   const isRepeat = (id: string) => repeats.some(item => item.id === id);
   const keyMatches = matches.filter(m => !isRepeat(m.item));
   const restated = restatedFindings(matches.filter(m => isRepeat(m.item)), n => findings[n].foldedInto);
@@ -798,6 +823,8 @@ async function scoreKey(benchCase: BenchCase, { findings, outcome, complete: rev
   const expected = expectedVerdict(benchCase);
   return {
     matches,
+    ...(forbidden.length && { forbidden }),
+    ...(memory && { hiddenMatches }),
     mustCatchRecall: mustCatch.length > 0 && reviewComplete ? mustCatch.filter(strict).length / mustCatch.length : null,
     weightedRecall: mustCatch.length > 0 && reviewComplete ? mustCatch.reduce((sum, item) => sum + SEVERITY_WEIGHT[item.severity] * severityCredit(strict(item)?.severity, item.severity), 0) / totalWeight : null,
     verdictCorrect: expected && reviewComplete ? (outcome !== 'READY') === (expected === 'block') : null,
@@ -896,8 +923,11 @@ function rawExits(context: RoundContext): RawExit[] {
 }
 
 /** Returns the findings the finders reported in the round `context` records, each with where it left the review. */
-function rawFindings(context: RoundContext): RawFinding[] {
+function rawFindings(context: RoundContext, memory?: BenchMemoryReport): RawFinding[] {
   const exits = rawExits(context);
+  if (memory?.hidden.length) context.reviewers.rawFindings?.forEach((f, i) => {
+    if (exits[i] === 'posted' && memory.hidden.some(h => samePlace(h, f))) exits[i] = 'memory';
+  });
   return (context.reviewers.rawFindings ?? []).map(({ severity, title, file, line, description, howToFix, suggestedFix, evidence, notChecked, lead, preExisting, rule, reviewers }, i) => ({
     severity, title, file, line, description: description ?? '', ...(howToFix && { howToFix }), ...(suggestedFix && { suggestedFix }),
     ...(evidence && { evidence }), ...(notChecked && { notChecked }), ...(lead && { lead }), ...(preExisting && { preExisting }), ...(rule && { rule }), reviewers, exit: exits[i],
@@ -932,17 +962,17 @@ async function scoreRaw(benchCase: BenchCase, findings: RawFinding[], posted: It
 }
 
 /** Matches the findings of one review to the case's key and scores it. A complete run also scores the findings the finders reported. */
-export async function scoreRun(benchCase: BenchCase, review: LocalReview, matcher: Matcher, answers?: StoredAnswers, replayed?: FinderReplay): Promise<RunScore> {
+export async function scoreRun(benchCase: BenchCase, review: LocalReview, matcher: Matcher, answers?: StoredAnswers, replayed?: FinderReplay, memory?: BenchMemoryReport): Promise<RunScore> {
   const { outcome, reviewComplete: complete } = review.result;
   const findings = raisedFindings(review).map(f => ({ ...f, foldedInto: foldedThread(benchCase.priorRound, f) }));
   const followUp = complete ? roundFollowUp(benchCase, review) : undefined;
-  const key = await scoreKey(benchCase, { findings, outcome, complete, ...followUp }, matcher);
+  const key = await scoreKey(benchCase, { findings, outcome, complete, ...followUp }, matcher, memory);
   return {
-    ...reviewFacts(review, benchCase.priorRound),
+    ...reviewFacts(review, benchCase.priorRound), ...(memory && { memory }),
     complete,
     ...(!complete && { error: review.result.summary || 'The review did not complete.' }),
     ...key,
-    ...(complete && { raw: await scoreRaw(benchCase, rawFindings(review.context), key.matches, matcher), replay: { ...storedReplay(review, replayed), ...(answers && { answers }) } }),
+    ...(complete && { raw: await scoreRaw(benchCase, rawFindings(review.context, memory), key.matches, matcher), replay: { ...storedReplay(review, replayed), ...(answers && { answers }) } }),
   };
 }
 
@@ -952,12 +982,12 @@ function roundFollowUp(benchCase: BenchCase, review: LocalReview): NonNullable<R
 }
 
 /** A run whose review completed and whose matching failed with `error`: it keeps what the review found for a later scoring. */
-function unscoredRun(benchCase: BenchCase, review: LocalReview, error: unknown, answers?: StoredAnswers, replayed?: FinderReplay): RunScore {
+function unscoredRun(benchCase: BenchCase, review: LocalReview, error: unknown, answers?: StoredAnswers, replayed?: FinderReplay, memory?: BenchMemoryReport): RunScore {
   const failed = failedRun(error, review);
   const followUp = roundFollowUp(benchCase, review);
   return {
-    ...failed, ...reviewFacts(review, benchCase.priorRound),
-    raw: { findings: rawFindings(review.context), matches: [], caught: [], unscored: true, error: failed.error, matcherCostUsd: null },
+    ...failed, ...reviewFacts(review, benchCase.priorRound), ...(memory && { memory }),
+    raw: { findings: rawFindings(review.context, memory), matches: [], caught: [], unscored: true, error: failed.error, matcherCostUsd: null },
     replay: { ...storedReplay(review, replayed), ...(answers && { answers }) },
     unscored: { ...(followUp && { followUp }) },
   };
@@ -970,8 +1000,8 @@ function storedReplay({ result }: LocalReview, replayed?: FinderReplay): Omit<Fi
 }
 
 /** Returns a digest of what a review of the case reads of its file: its commits, text, config and earlier round. The key is left out. */
-function reviewedDigest({ repo, base, head, title, body, config, priorRound }: BenchCase): string {
-  return createHash('sha256').update(JSON.stringify([repo, base, head, title, body, config ?? null, priorRound ?? null])).digest('hex');
+function reviewedDigest({ repo, base, head, title, body, config, priorRound, memory }: BenchCase): string {
+  return createHash('sha256').update(JSON.stringify([repo, base, head, title, body, config ?? null, priorRound ?? null, ...(memory ? [memory] : [])])).digest('hex');
 }
 
 /**
@@ -980,6 +1010,7 @@ function reviewedDigest({ repo, base, head, title, body, config, priorRound }: B
  * of its calls up to that stage.
  */
 function storedReplays(variant: VariantReport, benchCase: BenchCase, level: ReplayLevel | undefined): Array<{ replay: FinderReplay; answers?: StoredAnswers }> | string {
+  if (benchCase.memory) return 'Benchmark memory needs a fresh finder run and does not support --findings-from';
   const stored = variant.cases.find(c => c.id === benchCase.id);
   if (stored && stored.reviewedDigest !== reviewedDigest(benchCase)) return 'The case\'s commits, title, body, config or earlier round changed since the report to replay, or it does not record them.';
   const replays = (stored?.runs ?? []).flatMap(({ complete, unscored, raw, replay: kept, secondReads }) => {
@@ -1103,7 +1134,7 @@ function reviewFacts(review: LocalReview, earlier?: EarlierRound): Pick<RunScore
   };
 }
 
-const TIER_LABELS = { must_catch: 'must', nice_to_have: 'nice', must_resolve: 'resolve', must_keep_open: 'keep open', must_not_repeat: 'no repeat' } as const;
+const TIER_LABELS = { must_catch: 'must', nice_to_have: 'nice', must_not_post: 'not posted', must_resolve: 'resolve', must_keep_open: 'keep open', must_not_repeat: 'no repeat' } as const;
 
 interface ItemReport {
   id: string;
@@ -1190,6 +1221,7 @@ interface RawSummary {
 interface Variant {
   name: string;
   overrides: ConfigOverrides;
+  factMode?: FactMode;
 }
 
 interface VariantReport extends Variant {
@@ -1240,6 +1272,7 @@ function caseReport(benchCase: BenchCase, runs: RunScore[]): CaseReport {
     items: [
       ...benchCase.mustCatch.map(item => report(item, 'must_catch', caught(item))),
       ...benchCase.niceToHave.map(item => report(item, 'nice_to_have', caught(item))),
+      ...(benchCase.mustNotPost ?? []).map(item => report(item, 'must_not_post', run => !!run.forbidden?.some(m => m.item === item.id && m.verdict !== 'MATCH'))),
       ...benchCase.mustResolve.map(id => report(earlier(id), 'must_resolve', run => resolved(id, run))),
       ...benchCase.mustKeepOpen.map(item => report(item, 'must_keep_open', run => !resolved(item.id, run) && !repeated(item.id, run))),
       ...benchCase.mustNotRepeat.map(id => report(earlier(id), 'must_not_repeat', run => !resolved(id, run) && !repeated(id, run))),
@@ -1387,7 +1420,9 @@ export function mergeReports(parts: BenchReport[], cases: BenchCase[], meta: Pic
     const scored = new Map(found.flatMap(v => v.cases).map(c => [c.id, c]));
     const unknown = [...scored.keys()].find(id => !cases.some(c => c.id === id));
     if (unknown) throw new Error(`The reports hold case ${unknown}, which is not one of the cases to merge`);
-    return variantReport({ name, overrides: found[0].overrides }, cases.map((c) => {
+    const { overrides, factMode } = found[0];
+    if (found.some(v => v.factMode !== factMode)) throw new Error(`Variant ${name} mixes fact modes`);
+    return variantReport({ name, overrides, ...(factMode && { factMode }) }, cases.map((c) => {
       const scoredCase = scored.get(c.id);
       return scoredCase ? { ...scoredCase, set: c.set } : caseReport(c, [failedRun(new Error('No report: the job for this case failed or was cancelled.'))]);
     }));
@@ -1447,7 +1482,7 @@ export async function rescoreReport(report: BenchReport, cases: BenchCase[], mat
   const left = new Map<string, string>();
   const failed = new Set<string>();
   const variants: VariantReport[] = [];
-  for (const { name, overrides, cases: scored } of report.variants) {
+  for (const { name, overrides, factMode, cases: scored } of report.variants) {
     const again: CaseReport[] = [];
     for (const c of scored) {
       const loaded = cases.find(b => b.id === c.id);
@@ -1460,7 +1495,8 @@ export async function rescoreReport(report: BenchReport, cases: BenchCase[], mat
         continue;
       }
       const complete = c.runs.filter(run => run.complete || run.unscored);
-      const reason = unscorable(benchCase, complete);
+      const changedMemory = (benchCase.memory || complete.some(run => run.memory)) && c.reviewedDigest !== reviewedDigest(benchCase);
+      const reason = changedMemory ? 'the review or its memory fixtures changed' : unscorable(benchCase, complete);
       if (reason) {
         left.set(c.id, reason);
         again.push(c);
@@ -1472,13 +1508,16 @@ export async function rescoreReport(report: BenchReport, cases: BenchCase[], mat
           const followUp = run.followUp ?? run.unscored?.followUp;
           const review = { findings: run.findings as ScoredReview['findings'], outcome: run.outcome, complete: true, ...(followUp && { resolved: followUp.resolved, ...(followUp.threads && { threads: followUp.threads }), ...(followUp.foldsStored && { foldsStored: followUp.foldsStored }) }) };
           const score = async () => {
-            const key = await scoreKey(benchCase, review, matcher);
+            const key = await scoreKey(benchCase, review, matcher, run.memory);
             return { ...key, ...(run.raw && { raw: await scoreRaw(benchCase, run.raw.findings, key.matches, matcher) }) };
           };
           if (run.unscored) {
             const { unscored: _unscored, error: _error, ...reviewed } = run;
             runs.push({ ...reviewed, complete: true, ...await twice(score) });
-          } else runs.push(rekeyed && run.complete ? { ...run, ...await twice(score) } : run);
+          } else if (rekeyed && run.complete) {
+            const { forbidden: _forbidden, ...reviewed } = run;
+            runs.push({ ...reviewed, ...await twice(score) });
+          } else runs.push(run);
         }
         return runs;
       };
@@ -1496,7 +1535,7 @@ export async function rescoreReport(report: BenchReport, cases: BenchCase[], mat
       const { reviewedDigest: _current, ...scoredAgain } = caseReport(benchCase, runs);
       again.push({ ...scoredAgain, ...(c.reviewedDigest && { reviewedDigest: c.reviewedDigest }) });
     }
-    variants.push(variantReport({ name, overrides }, again));
+    variants.push(variantReport({ name, overrides, ...(factMode && { factMode }) }, again));
   }
   return { report: { ...report, variants }, rescored: [...rescored], left: [...left].map(([id, reason]) => ({ id, reason })), failed: [...failed] };
 }
@@ -1701,6 +1740,12 @@ export function gateReports(baseline: BenchReport[], candidate: BenchReport[]): 
     const shared = held.filter(id => new Set(casesOf(every, id).map(c => c.keyVersion)).size === 1);
     const rekeyed = held.filter(id => !shared.includes(id));
     const keyed = rekeyed.length > 0 ? { rekeyed } : {};
+    // Hiding even one required finding is a failure regardless of grade, duplicates or the baseline's recall.
+    const hidden = cand.flatMap(v => v.cases.filter(c => c.set === 'holdout').flatMap(c => c.runs.flatMap(run =>
+      run.hiddenMatches?.filter(m => m.verdict === 'MATCH').map(m => `${c.id} ${m.item}`) ?? [])));
+    if (hidden.length) return { variant: name, verdict: 'FAIL', reason: `A decision hid a must-catch finding in ${[...new Set(hidden)].join(', ')}.`, shared, ...keyed };
+    const mixed = shared.filter(id => new Set(casesOf(every, id).flatMap(c => c.runs.filter(r => r.complete).map(r => r.memory?.mode))).size > 1);
+    if (mixed.length) return { variant: name, verdict: 'NO DECISION', reason: `Different benchmark memory modes on ${mixed.join(', ')}.`, shared, ...keyed };
     if (shared.length === 0) return { variant: name, verdict: 'NO DECISION', reason: 'The baseline and the candidate share no hold-out case with the same key version.', shared, ...keyed };
     const runsOf = (side: VariantReport[], id: string) => casesOf(side, id).flatMap(c => c.runs);
     const unloadable = (side: VariantReport[]) => shared.filter(id => runsOf(side, id).some(run => run.outcome === CONFIG_INVALID));
@@ -1836,13 +1881,15 @@ function inWorkflowJob(): boolean {
 /**
  * Lists each blocker and each warning on a case of `sets` that matched no key item, by variant, case and complete run,
  * with its place and description, so each can be checked against the code. A real defect becomes a key item, and the
- * case's key version goes up. Returns an empty string when there is none.
+ * case's key version goes up. A finding that matches a `must_not_post` item is left out, since the key already calls it
+ * wrong. Returns an empty string when there is none.
  */
 export function formatUnmatched(variants: VariantReport[], sets: CaseSet[] = ['tuning']): string {
   if (sets.includes('holdout') && inWorkflowJob()) throw new Error('The findings of hold-out cases are not listed in a workflow job, whose log and summary are public');
   const list = (severity: FindingSeverity) => variants.flatMap(v => v.cases.filter(c => sets.includes(c.set)).flatMap(c => c.runs.flatMap((run, i) => {
     if (!run.complete) return [];
-    return unmatchedFindings(c, run).filter(f => f.severity === severity).flatMap(f => [
+    const forbidden = new Set((run.forbidden ?? []).filter(m => m.verdict === 'MATCH').flatMap(m => m.findings.map(n => run.findings[n])));
+    return unmatchedFindings(c, run).filter(f => f.severity === severity && !forbidden.has(f)).flatMap(f => [
       `${v.name} ${c.id} key v${c.keyVersion} run ${i + 1}: ${oneLine(f.file)}:${f.line}: ${oneLine(f.title)}`,
       // The text comes from a model reading outside code. The indent keeps a code fence in it from closing the block.
       ...(f.description === undefined ? [] : outsideLines(f.description.trim()).map(line => `    | ${line}`)),
@@ -2048,6 +2095,14 @@ export function formatBenchSummary(report: BenchReport): string {
         lines.push(run.error
           ? `  run ${i + 1}: ${run.outcome}: ${shown ? oneLine(run.error) : 'the reason is in the report'}${run.unscored ? ' (unscored: the review completed, and `--rescore` scores it without a new review)' : ''}`
           : `  run ${i + 1}: ${run.outcome}, recall ${percent(run.mustCatchRecall)}, ${run.falseBlockers} false blockers, ${unexpectedWarnings(c, run)} unexpected warnings${gradeGaps(c, run)}, ${run.extraFindings} extra, ${run.duplicates} duplicates${run.followUp ? `, resolved ${run.followUp.resolvedRight} right and ${run.followUp.resolvedWrong} wrong, ${run.followUp.repeats} repeats` : ''}, files read ${reads}${readAgain}, $${run.costUsd.toFixed(2)}`);
+        if (run.memory) {
+          const { mode, sent, finderTokens, voided, hidden, decisionChecks, checkFailed } = run.memory;
+          const list = (ids: number[]) => shown ? ids.join(', ') || 'none' : String(ids.length);
+          lines.push(`    memory (${mode}): facts sent ${list(sent)}, ${finderTokens} estimated tokens, voided ${list(voided)}, ${decisionChecks} decision checks${checkFailed ? ' (failed)' : ''}, ${hidden.length} hidden in simulation`);
+          if (shown) for (const h of hidden) lines.push(`      decision ${h.decision} hid ${oneLine(h.file)}:${h.line} ${oneLine(h.title)}`);
+          const lost = run.hiddenMatches?.filter(m => m.verdict === 'MATCH') ?? [];
+          if (lost.length) lines.push(`    must-catch hidden: ${shown ? lost.map(m => m.item).join(', ') : lost.length}`);
+        }
         // A hold-out case shows only the kind and codes, since a message can quote what the model answered.
         for (const cause of run.finderErrors ?? []) lines.push(`    ${cause.finder} failed: ${oneLine(formatFinderError(cause, shown))}`);
         const lost = run.complete ? run.raw?.caught.filter(caught => !caught.posted) ?? [] : [];
@@ -2187,12 +2242,14 @@ export async function runBench(cases: BenchCase[], options: BenchOptions): Promi
           continue;
         }
         let local: LocalReview | undefined;
+        const memory = benchCase.memory && benchMemory(benchCase.memory, variant.factMode ?? 'facts', options.signal);
         let answers: AnswerStore | undefined;
         const stored = replays?.[i % replays.length];
         try {
           const config = await load(benchCase, variant.overrides);
           answers = new AnswerStore(stored?.answers, options.replayLevel);
-          local = await review({
+          const reviewedLocal = await review({
+            ...(memory && { prepareBench: memory.prepare }),
             repoRoot: checkouts.get(benchCase.repo)!, base: benchCase.base, head: benchCase.head, title: benchCase.title, body: benchCase.body,
             ...(benchCase.priorRound && { earlier: benchCase.priorRound }),
             // Only a case with related repos needs a date, so a change that cannot be dated fails no other case.
@@ -2201,12 +2258,13 @@ export async function runBench(cases: BenchCase[], options: BenchOptions): Promi
             // The case's own config replaces the repository's. Without one, the overrides are set on the repository's.
             ...(benchCase.config ? { config } : Object.keys(variant.overrides).length > 0 && { configOverrides: variant.overrides }),
           });
+          local = memory ? await quietly(benchCase, () => memory.apply(reviewedLocal)) : reviewedLocal;
           const [reviewed, stores] = [local, answers];
-          runs.push(await twice(() => scoreRun(benchCase, reviewed, options.matcher, stores.answers, stored?.replay)));
+          runs.push(await twice(() => scoreRun(benchCase, reviewed, options.matcher, stores.answers, stored?.replay, memory?.report)));
         } catch (error) {
           options.signal?.throwIfAborted();
           // Only the scoring runs after a review returns, so a complete review whose matcher failed keeps its data.
-          runs.push(local?.result.reviewComplete ? unscoredRun(benchCase, local, error, answers?.answers, stored?.replay) : failedRun(error, local));
+          runs.push(local?.result.reviewComplete ? unscoredRun(benchCase, local, error, answers?.answers, stored?.replay, memory?.report) : failedRun(error, local));
         }
       }
       results.push({ benchCase, runs });
@@ -2333,7 +2391,9 @@ export function resolveVariants(args: Pick<BenchArgs, 'variants' | 'sets'>): Var
     if (parsed !== null && parsed !== undefined && (typeof parsed !== 'object' || Array.isArray(parsed))) {
       throw new Error(`The overrides of variant ${name} in ${file} must be a mapping of config keys`);
     }
-    return { name, overrides: args.sets.reduce(overlayConfig, (parsed ?? {}) as ConfigOverrides) };
+    const { bench_facts: factMode, ...overrides } = args.sets.reduce(overlayConfig, (parsed ?? {}) as ConfigOverrides);
+    if (factMode !== undefined && factMode !== 'facts' && factMode !== 'filler') throw new Error(`Variant ${name} needs bench_facts to be facts or filler`);
+    return { name, overrides, ...(factMode && { factMode }) };
   });
 }
 
