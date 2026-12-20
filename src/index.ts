@@ -501,10 +501,11 @@ function isForkHead(pr: { head: { repo?: { full_name?: string } | null }; base: 
 
 /**
  * Returns `state` without the Review every push setting where it has no effect. Every push to a ready PR on a branch of
- * the repository is reviewed anyway.
+ * the repository is reviewed anyway. A state without the setting is returned as it is, since a caller tells
+ * `NO_SETTINGS` apart by identity.
  */
 function applicableState(state: PrState, pr: { draft?: boolean } & Parameters<typeof isForkHead>[0]): PrState {
-  return pr.draft || isForkHead(pr) ? state : { ...state, settings: { paused: state.settings.paused } };
+  return pr.draft || isForkHead(pr) || state.settings.auto === undefined ? state : { ...state, settings: { paused: state.settings.paused } };
 }
 
 /** Whether the coordinator offers the Review every push box on the PR. */
