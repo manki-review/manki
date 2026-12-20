@@ -13,7 +13,7 @@ import { guessClaimTerms, translateNames } from './name-translation';
 import { dependencyOutcomes } from './dependency-sources';
 import { fetchedRelatedRepos, fetchRelatedRepos, offeredRepos, relatedNames, relatedRepoGuides, relatedRepoOutcomes, relatedRepoTools, repoTools, requireRelatedRepos, withoutDependencies } from './related-repos';
 import { classifyRelatedWork, linkTrackingIssues, namesCitedCode } from './related-work';
-import { FULL_GROUP, GroupChoice, chooseGroup, classifyPr, distinctModels, findersOf, modelIdentity, resolveRouting } from './routing';
+import { FULL_GROUP, GroupChoice, PrClassification, chooseGroup, classifyPr, distinctModels, findersOf, modelIdentity, resolveRouting } from './routing';
 import { extractJSON } from './json';
 import { currentFindingLine, indexThreadEvaluations, isPriorAddressedByJudge, placesReading, stringifyFindingFingerprint } from './finding-fingerprint';
 import { checkOrigins, MAX_ORIGIN_CHECKS } from './origin';
@@ -631,12 +631,12 @@ export function selectTeam(diff: ParsedDiff, config: ReviewConfig, triage: Triag
   const classification = classifyPr(diff, triage, routing.classes);
   let choice: GroupChoice = chooseGroup(routing, classification);
   let escalatedFrom: ReviewGroup | undefined;
-  if (deeper && findersOf(choice.group).length < 2) {
+  if (deeper && choice.name !== FULL_GROUP && findersOf(choice.group).length < 2) {
     escalatedFrom = choice.group;
     choice = { name: FULL_GROUP, group: routing.groups[FULL_GROUP], source: 'deeper_review', escalatedFrom: choice.name };
   }
   const reviewClass = classification.name ? routing.classes[classification.name] : undefined;
-  const finders = buildFinders(choice.group, config, classification.triage, deeper, clients, escalatedFrom, workspace);
+  const finders = buildFinders(choice.group, config, classification, deeper, clients, escalatedFrom, workspace);
   const sameEffort = finders.filter(f => f.deeperSameEffort).map(f => f.name);
   return {
     finders,
@@ -682,13 +682,13 @@ function askedEffort(reviewer: GroupReviewer, triage: Triage, deeper: boolean): 
 }
 
 /**
- * Builds one finder per reader of `group`, all on the same checklist. A group with two or more finders gets the most
- * tool steps. `escalatedFrom` is the group the PR had before a `deeper` review moved it up to `group`.
+ * Builds one finder per reader of `group`, all on the same checklist. Floor classes and groups with two or more
+ * finders get the most tool steps. `escalatedFrom` is the group the PR had before a `deeper` review moved it up to `group`.
  */
-function buildFinders(group: ReviewGroup, config: ReviewConfig, triage: Triage, deeper: boolean, clients?: ReviewClients, escalatedFrom?: ReviewGroup, workspace?: string): Finder[] {
+function buildFinders(group: ReviewGroup, config: ReviewConfig, { triage, floor }: PrClassification, deeper: boolean, clients?: ReviewClients, escalatedFrom?: ReviewGroup, workspace?: string): Finder[] {
   const names = new Set<string>();
   const finders = findersOf(group);
-  const risky = finders.length >= 2;
+  const risky = !!floor || finders.length >= 2;
   // A group a deeper review moves up has at most one finder. The first finder of `group` on its model is that finder.
   const earlier = escalatedFrom && findersOf(escalatedFrom)[0];
   const kept = earlier && finders.find(r => modelIdentity(r.model) === modelIdentity(earlier.model));

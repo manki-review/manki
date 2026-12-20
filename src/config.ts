@@ -3,7 +3,7 @@ import { parse as parseYaml } from 'yaml';
 
 import { LOCKFILES } from './binary-analyzers';
 import { parseModelSpec } from './providers';
-import { BUILT_IN_CLASSES, BUILT_IN_GROUPS, FULL_GROUP, OPUS_MODEL, PATH_ALIASES, TRIVIAL_GROUP, canonicalJson, finderShortfall, floorShortfall, modelIdentity, resolveRouting, routeClass } from './routing';
+import { BUILT_IN_CLASSES, BUILT_IN_GROUPS, FULL_GROUP, OPUS_MODEL, PATH_ALIASES, TRIVIAL_GROUP, canonicalJson, finderShortfall, floorShortfall, minimumFinders, modelIdentity, resolveRouting, routeClass } from './routing';
 import { ANALYZERS, AUTHOR_CLEAR_ROLES, RELATED_REPO_KINDS, ReviewConfig, StaticAnalysisConfig, RULES_MODES, SWEEP_MODES } from './types';
 
 const HAIKU_MODEL = 'claude-haiku-5-5';
@@ -495,22 +495,21 @@ function validateReviewBlock(review: unknown, errors: string[], warnings: string
   }
 }
 
-/**
- * Returns an error when the `full` group has no two finders on two distinct models, and one for each floor class
- * the `review` block routes to another group below the floor.
- */
+/** Checks the full group and the group each floor class routes to against the same minimum as chooseGroup. */
 export function reviewFloorErrors(config: ReviewConfig): string[] {
   if (!config.review) return [];
   const routing = resolveRouting(config.review);
-  const full = finderShortfall(routing.groups[FULL_GROUP]);
+  const minimum = minimumFinders(routing);
+  const full = finderShortfall(routing.groups[FULL_GROUP], minimum);
   const errors = full ? [`\`review.groups.${FULL_GROUP}\` must hold at least two finders on two distinct models, but ${full}`] : [];
   for (const [name, c] of Object.entries(routing.classes)) {
     if (!c.floor) continue;
     const groupName = routeClass(routing, name);
     if (full && groupName === FULL_GROUP) continue;
-    const shortfall = floorShortfall(routing.groups[groupName]);
+    const shortfall = floorShortfall(routing.groups[groupName], minimum);
     if (shortfall) {
-      errors.push(`\`review\` routes the \`${name}\` floor class to the \`${groupName}\` group, but ${shortfall}. A floor class needs two finders on two distinct models, none at \`low\` effort. Route it to a stronger group`);
+      const requirement = minimum === 1 ? 'one finder above `low` effort' : 'two finders on two distinct models, none at `low` effort';
+      errors.push(`\`review\` routes the \`${name}\` floor class to the \`${groupName}\` group, but ${shortfall}. A floor class needs ${requirement}. Route it to a stronger group`);
     }
   }
   return errors;
