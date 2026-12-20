@@ -14,7 +14,7 @@ import { cancelOpenReviewCheck, CheckReport, completeReviewCheck, failedReport, 
 import { extractCurrentCodeWindow, locatePostedFile, locatePostedLine } from './code-window';
 import { FixRateHistory, readFixRateHistory, recordFixRate } from './fix-rate';
 import type { MergedRead } from './fix-rate';
-import { APPROVAL_CHECK_ACTION, dispatchedInputs, dispatchedNumber, eventPrClosed, isDispatchedRun, restoreDispatchedEvent, startedByCatchUp } from './dispatch';
+import { APPROVAL_CHECK_ACTION, dispatchedInputs, dispatchedNumber, eventPrClosed, isDispatchedRun, isForkHead, restoreDispatchedEvent, startedByCatchUp } from './dispatch';
 import { addCodeContext, changeDigest, hideSeenNotes, onlyCommitChanging, parsePRDiff, filterDiff, filterRawDiff, ownChangeSince, rebuildRawDiff, reviewableDiff, shortenLongLines, tagFindingOrigins, findClosedPattern } from './diff';
 import { handleBoxCommand, handleReviewCommentReply, handleReviewCommentCommand, handlePRComment, isReviewRequest, isBotMentionNonReview, hasBotMention, mentionsMankiUser, parseCommand, isLLMAccessAllowed } from './interaction';
 import { isEmptyInterRoundDiff } from './judge';
@@ -492,11 +492,6 @@ async function loadSettings(owner: string, repo: string, prNumber: number): Prom
  */
 function settingsBoxes(draft: boolean, offersAuto: boolean, extra: SettingsBox[] = []): Set<SettingsBox> {
   return new Set<SettingsBox>(['pause', 'again', 'deeper', ...(draft ? ['draft' as const] : []), ...(offersAuto ? ['auto' as const] : []), ...extra]);
-}
-
-/** Whether the head of `pr` is on a fork, or was before the fork was deleted. */
-function isForkHead(pr: { head: { repo?: { full_name?: string } | null }; base: { repo?: { full_name?: string } | null } }): boolean {
-  return pr.head.repo?.full_name !== pr.base.repo?.full_name;
 }
 
 /**

@@ -39,6 +39,7 @@ interface FetchedEvent {
   objects: Record<string, unknown>;
   sender: Sender;
   headSha?: string;
+  fromFork?: boolean;
 }
 
 /** Whether the restored event is a review the token service's catch-up asked for. */
@@ -50,7 +51,7 @@ let catchUp = false;
  */
 export const APPROVAL_CHECK_ACTION = 'approval_check';
 
-/** What a dispatched run does next: run the handlers, or stop because the head of an approval check moved on or the comment or review is gone. */
+/** What a dispatched run does next: run the handlers, or stop because the head of an approval check or of a PR from a fork moved on or the comment or review is gone. */
 export type DispatchOutcome = 'run' | 'superseded' | 'gone';
 
 /** Whether the run was started by `workflow_dispatch`. The original event name stays in the environment after the payload is rebuilt. */
@@ -75,6 +76,11 @@ export function dispatchedNumber(): number {
 export function eventPrClosed(): boolean {
   const { pull_request: pr, issue } = github.context.payload;
   return (pr ?? (issue?.pull_request ? issue : undefined))?.state === 'closed';
+}
+
+/** Whether the head of `pr` is on a fork, or was before the fork was deleted. */
+export function isForkHead(pr: { head: { repo?: { full_name?: string } | null }; base: { repo?: { full_name?: string } | null } }): boolean {
+  return pr.head.repo?.full_name !== pr.base.repo?.full_name;
 }
 
 /**
@@ -115,6 +121,11 @@ export async function restoreDispatchedEvent(octokit: Octokit): Promise<Dispatch
     // The approval check decides only on the head it was queued for. A review reviews the head it finds.
     if (inputs.action === APPROVAL_CHECK_ACTION) {
       core.info(`${moved} A newer run checks it.`);
+      return 'superseded';
+    }
+    // Anyone may have pushed the newer commit to a fork. The service decides on that push whether it is reviewed.
+    if (event.fromFork) {
+      core.info(`${moved} The PR is from a fork, so only the newer push can start its review.`);
       return 'superseded';
     }
     core.info(`${moved} Reviewing the PR head instead.`);
@@ -182,7 +193,7 @@ async function fetchEvent(octokit: Octokit, inputs: DispatchInputs): Promise<Fet
       const pull_request = await fetchPullRequest(octokit, owner, repo, number);
       // The API does not say who pushed, and a commit author is forgeable. The service drops bot pushes, so a push counts as the PR author's.
       const sender = userOf(inputs.action === 'closed' ? pull_request.merged_by ?? pull_request.user : pull_request.user);
-      return { objects: { pull_request }, sender, headSha: pull_request.head.sha };
+      return { objects: { pull_request }, sender, headSha: pull_request.head.sha, fromFork: isForkHead(pull_request) };
     }
     case 'issue_comment': {
       const { data: comment } = await octokit.rest.issues.getComment({ owner, repo, comment_id: objectId });
