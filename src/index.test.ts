@@ -1188,6 +1188,29 @@ describe('handlePullRequest', () => {
       );
     });
 
+    it.each([
+      ['a PR from a fork', { head: { sha: 'abc123', repo: { full_name: 'fork/test-repo' } } }, ['auto']],
+      ['a PR whose fork was deleted', { head: { sha: 'abc123', repo: null } }, ['auto']],
+      ['a draft', { draft: true }, ['draft', 'auto']],
+      ['a ready PR on a branch of the repository', {}, []],
+    ] as const)('shows Review every push with its tick on %s only where it has an effect', async (_case, pr, extra) => {
+      const own = { full_name: 'test-owner/test-repo' };
+      const data = { number: 1, title: 'T', body: '', draft: false, head: { sha: 'abc123', repo: own }, base: { ref: 'main', repo: own }, ...pr };
+      jest.mocked(authModule.fetchPrState).mockResolvedValue({ ...settingsState(), settings: { paused: false, auto: true } });
+      jest.mocked(ghUtils.hasBotReviewOnCommit).mockResolvedValue(true);
+      mockPullsGet.mockResolvedValue({ data });
+      const shown = {
+        boxes: new Set(['pause', 'again', 'deeper', ...extra]), ticked: new Set(extra.filter(box => box === 'auto')),
+      };
+
+      setContext({ eventName: 'pull_request', payload: { action: 'synchronize', sender: { login: 'user' }, pull_request: data } });
+      await handlePullRequest();
+      setContext({ eventName: 'issue_comment', payload: { action: 'created', sender: { login: 'user' }, issue: { number: 1, pull_request: { url: 'https://api.github.com/repos/owner/repo/pulls/1' } }, comment: { id: 9, body: '/manki review' } } });
+      await handleCommentTrigger();
+
+      expect(jest.mocked(ghUtils.showSettings).mock.calls.map(call => call[5])).toEqual([expect.objectContaining(shown), expect.objectContaining(shown)]);
+    });
+
     it('reviews a draft, or a paused or reviewed head, when the run carries the mode for it', async () => {
       jest.mocked(core.getInput).mockImplementation((name: string) => (name === 'anthropic_api_key' ? 'test-api-key' : ''));
       jest.mocked(ghUtils.hasBotReviewOnCommit).mockResolvedValue(true);
@@ -3032,7 +3055,7 @@ describe('runFullReview orchestration', () => {
       expect(authModule.reportPrState).not.toHaveBeenCalled();
     });
 
-    it('shows Review every push with its tick on a draft whose state offers it, through the whole run, and on no ready PR', async () => {
+    it('shows Review every push with its tick where the state offers it, through the whole run', async () => {
       const settings: PrState = { ...settingsState(), settings: { paused: false, auto: true }, lastReviewed: 'ddd2222' };
       const ticked = new Set(['auto'] as const);
 
@@ -3045,13 +3068,13 @@ describe('runFullReview orchestration', () => {
         view('up to date', { lastReviewed: 'abc123', boxes: new Set(['pause', 'again', 'deeper', 'draft', 'auto']), ticked }),
       );
 
-      // A box the coordinator offers but nobody ticked is shown unticked, and a ready PR shows none.
+      // A box the coordinator offers but nobody ticked is shown unticked, and one it does not offer is left out.
       jest.mocked(ghUtils.updateProgressComment).mockClear();
       await runWith({ draft: true, settings: { ...settings, settings: { paused: false, auto: false } } });
       expect(jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)?.[6]).toMatchObject({ boxes: new Set(['pause', 'again', 'deeper', 'draft', 'auto']), ticked: new Set() });
       jest.mocked(ghUtils.updateProgressComment).mockClear();
-      await runWith({ settings });
-      expect(jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)?.[6]).toMatchObject({ boxes: new Set(['pause', 'again', 'deeper']) });
+      await runWith({ draft: true });
+      expect(jest.mocked(ghUtils.updateProgressComment).mock.calls.at(-1)?.[6]).toMatchObject({ boxes: new Set(['pause', 'again', 'deeper', 'draft']) });
     });
 
     it('marks the progress comment failed with the reason when the base config cannot say which paths it closes', async () => {
