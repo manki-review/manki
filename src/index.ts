@@ -488,10 +488,24 @@ async function loadSettings(owner: string, repo: string, prNumber: number): Prom
 
 /**
  * The boxes that apply to a PR: Pause, Review again and Deeper review always, Review this draft on a draft, Review every
- * push on a draft whose state offers it (`offersAuto`), and `extra`.
+ * push where the state offers it (`offersAuto`), and `extra`.
  */
 function settingsBoxes(draft: boolean, offersAuto: boolean, extra: SettingsBox[] = []): Set<SettingsBox> {
-  return new Set<SettingsBox>(['pause', 'again', 'deeper', ...(draft ? ['draft' as const] : []), ...(draft && offersAuto ? ['auto' as const] : []), ...extra]);
+  return new Set<SettingsBox>(['pause', 'again', 'deeper', ...(draft ? ['draft' as const] : []), ...(offersAuto ? ['auto' as const] : []), ...extra]);
+}
+
+/** Whether the head of `pr` is on a fork, or was before the fork was deleted. */
+function isForkHead(pr: { head: { repo?: { full_name?: string } | null }; base: { repo?: { full_name?: string } | null } }): boolean {
+  return pr.head.repo?.full_name !== pr.base.repo?.full_name;
+}
+
+/**
+ * Returns `state` without the Review every push setting where it has no effect. Every push to a ready PR on a branch of
+ * the repository is reviewed anyway. A state without the setting is returned as it is, since a caller tells
+ * `NO_SETTINGS` apart by identity.
+ */
+function applicableState(state: PrState, pr: { draft?: boolean } & Parameters<typeof isForkHead>[0]): PrState {
+  return pr.draft || isForkHead(pr) || state.settings.auto === undefined ? state : { ...state, settings: { paused: state.settings.paused } };
 }
 
 /** Whether the coordinator offers the Review every push box on the PR. */
@@ -663,7 +677,7 @@ async function loadEventConfig(octokit: Octokit, owner: string, repo: string, re
  * review that counts as handled, so only a PR opened or pushed to gets the promise.
  */
 function retriedByCatchUp(pr: NonNullable<typeof github.context.payload.pull_request>, action: string | undefined): boolean {
-  return (action === 'opened' || action === 'synchronize') && pr.user?.type !== 'Bot' && pr.head.repo?.full_name === pr.base.repo?.full_name;
+  return (action === 'opened' || action === 'synchronize') && pr.user?.type !== 'Bot' && !isForkHead({ head: pr.head, base: pr.base });
 }
 
 async function handlePullRequest(): Promise<void> {
@@ -679,7 +693,7 @@ async function handlePullRequest(): Promise<void> {
   const repo = github.context.repo.repo;
 
   const draft = !!pr.draft;
-  const settings = await loadSettings(owner, repo, prNumber);
+  const settings = applicableState(await loadSettings(owner, repo, prNumber), { draft, head: pr.head, base: pr.base });
   const { forced, fullReview, deeper } = reviewModes(settings);
   const { octokit, bot } = await getAuth();
   const target: RunTarget = { octokit, bot, owner, repo, prNumber, commitSha, baseRef: pr.base.ref };
@@ -827,8 +841,8 @@ async function handleCommentTrigger(settingsTick = false, message?: TickedMessag
     }
     return;
   }
-  const settings = await loadSettings(owner, repo, prNumber);
-  const { forced, fullReview, deeper } = reviewModes(settings);
+  const state = await loadSettings(owner, repo, prNumber);
+  const { forced, fullReview, deeper } = reviewModes(state);
   if (message) await settleTickedBox(octokit, owner, repo, prNumber, message, 'again', forced ? payload.sender?.login : undefined);
   if (settingsTick && !forced) {
     core.info('The settings box tick queued no review for this run, nothing to do');
@@ -846,6 +860,7 @@ async function handleCommentTrigger(settingsTick = false, message?: TickedMessag
     pull_number: prNumber,
   });
   const draft = !!pr.draft;
+  const settings = applicableState(state, pr);
 
   // An approved head counts as reviewed here, so a review command on it shows up to date, and Review again reviews it again.
   if (!forced && await hasBotReviewOnCommit(octokit, bot, owner, repo, prNumber, pr.head.sha)) {
