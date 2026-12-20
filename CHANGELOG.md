@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.10.0] - 2026-12-20
+
+Manki starts smaller helper processes for reviews and records which processes use the most RAM. With review memory enabled, it saves facts and decisions tied to code. Reviewers still see no saved facts, and saved decisions hide no findings.
+
+### Breaking changes and migration
+
+- Manki stops reading the old learnings, title suppressions, patterns and global memory files. To keep a fact, use `/manki remember <fact>` with memory enabled. Dismiss a threaded finding in its thread, or use `/manki dismiss <title>` in the PR conversation for a warning listed only in the review body ([#2146](https://github.com/manki-review/manki/pull/2146), [#2154](https://github.com/manki-review/manki/pull/2154)).
+- Fix-rate calibration starts fresh in a separate central store for each repository. Repositories using their own `memory.repo` keep their history, and only rows in the new format count toward calibration ([#2151](https://github.com/manki-review/manki/pull/2151), [#2144](https://github.com/manki-review/manki/pull/2144)).
+
+### Review memory
+
+- On merge, Manki saves decisions and facts from verified review outcomes. It checks cited code before saving an entry and records which facts still fit each review after grading ([#2150](https://github.com/manki-review/manki/pull/2150), [#2153](https://github.com/manki-review/manki/pull/2153), [#2164](https://github.com/manki-review/manki/pull/2164)).
+- People with write access can save a fact on a line, a file or a wider scope with `/manki remember`. The reply gives its scope and the ID to use with `/manki forget` ([#2154](https://github.com/manki-review/manki/pull/2154)).
+- On merges into the default branch, Manki follows moved lines and renamed files, removes stale entries and checks for duplicates weekly. An older merge job cannot undo a newer check of the same entry ([#2165](https://github.com/manki-review/manki/pull/2165), [#2172](https://github.com/manki-review/manki/pull/2172)).
+- Fix-rate reports separate fixes, deferrals and dismissals. A change to a cited line alone no longer counts as a fix ([#2144](https://github.com/manki-review/manki/pull/2144)).
+
+### Review loop and verdicts
+
+- Dismiss a threaded finding by replying in its thread. In the PR conversation, `/manki dismiss <title>` applies only to a warning listed in the latest review body ([#2146](https://github.com/manki-review/manki/pull/2146)).
+- When the author declares a breaking change, the next review of new commits resolves an earlier consumer-break thread if the declaration covers the whole break ([#2145](https://github.com/manki-review/manki/pull/2145)).
+- Reviewers get linked issues from more forms of closing keywords, full GitHub issue URLs and `owner/repo#N` references to the same repository. The related work list leaves those issues out ([#2155](https://github.com/manki-review/manki/pull/2155)).
+
+### Reviewer groups and models
+
+- Cost estimates include short and long requests to `gpt-6.3-astra` ([#2160](https://github.com/manki-review/manki/pull/2160)).
+
+### Reliability
+
+- Tool servers and Claude step hooks load smaller bundles. This reduces memory use without changing the number of parallel reviewers or their tool budgets ([#2168](https://github.com/manki-review/manki/pull/2168)).
+- Round records show which processes held memory at the sampled peak and which model calls overlapped. On Linux they also include available cgroup memory limits, peaks and out-of-memory counters ([#2169](https://github.com/manki-review/manki/pull/2169)).
+- An incomplete review identifies a refused Claude login or a Codex login that cannot renew and tells you which login to replace ([#2156](https://github.com/manki-review/manki/pull/2156), [#2158](https://github.com/manki-review/manki/pull/2158)).
+
+### Docs
+
+- The action setup explains how to give Codex its own login so a local session and the workflow do not compete to renew it ([#2170](https://github.com/manki-review/manki/pull/2170)).
+
+### Internal
+
+- The weekly report combines historical and stored fix rates, counts each PR once and shows memory usage and cost ([#2162](https://github.com/manki-review/manki/pull/2162)).
+- `ram-report` compares review memory and duration across builds. `ast-memory` measures repeated structural searches ([#2163](https://github.com/manki-review/manki/pull/2163), [#2167](https://github.com/manki-review/manki/pull/2167)).
+- `memory-replay` checks what memory would have matched on earlier rounds. The benchmark can compare facts against filler of the same size and detect a simulated decision that hides a required finding ([#2148](https://github.com/manki-review/manki/pull/2148), [#2166](https://github.com/manki-review/manki/pull/2166)).
+- The contributor guide explains when to split a large source file ([#2113](https://github.com/manki-review/manki/pull/2113)).
+
 ## [7.9.0] - 2026-11-30
 
 Manki 7.9 is mostly about review threads, replies and later rounds: a restated finding stays with its earlier thread, a thread shows on GitHub the state Manki counts for it, a warning listed only in the review body can be dismissed, and each answer in a thread starts with what happens to the thread. A single review also grades some findings differently, mainly through the other finder's vote, and nothing breaks on the upgrade.
