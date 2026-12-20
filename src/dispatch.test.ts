@@ -104,7 +104,7 @@ describe('restoreDispatchedEvent', () => {
     expect(octokit.graphql).toHaveBeenCalledWith(expect.any(String), { id: 'IC_11' });
   });
 
-  it('reviews the head a push run finds when it moved on, and stops only an approval check', async () => {
+  it('reviews the head a push run finds when it moved on, and stops only an approval check or a PR from a fork', async () => {
     const pushed = { event: 'pull_request', pr: '7', head_sha: 'b2'.repeat(20) };
 
     expect(await dispatch({ ...pushed, action: 'synchronize' })).toBe('run');
@@ -114,6 +114,14 @@ describe('restoreDispatchedEvent', () => {
     // The approval check of a PR marked ready runs only on the head it was queued for.
     expect(await dispatch({ ...pushed, action: 'approval_check' })).toBe('superseded');
     expect(await dispatch({ ...pushed, action: 'closed' })).toBe('run');
+
+    // Anyone may have pushed the newer commit to a fork, also to one deleted since.
+    for (const repo of [{ full_name: 'mallory/widgets' }, null]) {
+      octokit.rest.pulls.get.mockResolvedValue({ data: { ...PR, head: { ...PR.head, repo } } });
+      for (const action of ['opened', 'synchronize', 'ready_for_review']) expect(await dispatch({ ...pushed, action })).toBe('superseded');
+      expect(await dispatch({ ...pushed, action: 'closed' })).toBe('run');
+      expect(await dispatch({ ...pushed, action: 'synchronize', head_sha: HEAD })).toBe('run');
+    }
   });
 
   it('tells a review of the token service\'s catch-up by its delivery id, which names the head', async () => {
