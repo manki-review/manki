@@ -70,7 +70,7 @@ export const OPUS_MODEL = 'claude-opus-5-5';
 
 /** The group whose readers run the quick check. */
 export const TRIVIAL_GROUP = 'trivial';
-/** The group of a class with no route, and the one a floor or a deeper review moves a PR up to. It always holds two finders on two distinct models. */
+/** The group of a class with no route, and the one a floor or a deeper review moves a PR up to. */
 export const FULL_GROUP = 'full';
 
 /** The groups of a config without `review.groups`. */
@@ -207,20 +207,24 @@ export function findersOf(group: ReviewGroup): GroupReviewer[] {
   return group.quickCheck ? [] : group.reviewers;
 }
 
-/** Returns why a group has no two finders on two distinct models, or undefined when it has them. */
-export function finderShortfall(group: ReviewGroup): string | undefined {
+/** Only a repository that names the same single reviewer in every group opts out of the two-model floor. */
+export function minimumFinders({ groups }: ResolvedRouting): 1 | 2 {
+  const reviewers = Object.values(groups).map(group => group.reviewers);
+  if (reviewers.some(group => group.length !== 1)) return 2;
+  return distinctModels(reviewers.map(([reviewer]) => reviewer.model)).length === 1 ? 1 : 2;
+}
+
+export function finderShortfall(group: ReviewGroup, minimum: 1 | 2): string | undefined {
   const finders = findersOf(group);
+  if (minimum === 1) return finders.length ? undefined : 'it only runs the quick check';
   if (finders.length < 2) return 'it has fewer than two finders';
   if (distinctModels(finders.map(r => r.model)).length < 2) return 'its finders run on fewer than two distinct models';
   return undefined;
 }
 
-/**
- * Returns why a group misses the floor a floor class needs, or undefined when it meets it.
- * The floor is two finders on two distinct models, and no reader at `low` effort.
- */
-export function floorShortfall(group: ReviewGroup): string | undefined {
-  return finderShortfall(group) ?? (group.reviewers.some(r => r.effort === 'low') ? 'a reader runs at `low` effort' : undefined);
+/** A floor class always needs finders, none at low effort. */
+export function floorShortfall(group: ReviewGroup, minimum: 1 | 2): string | undefined {
+  return finderShortfall(group, minimum) ?? (group.reviewers.some(r => r.effort === 'low') ? 'a reader runs at `low` effort' : undefined);
 }
 
 export interface GroupChoice {
@@ -240,7 +244,9 @@ export function chooseGroup(routing: ResolvedRouting, classification: PrClassifi
   const name = routed ?? FULL_GROUP;
   const source = routed ? 'routing' : 'no_route';
   const floors = classification.matched.filter(c => routing.classes[c].floor);
-  const accepted = (groupName: string) => floors.length === 0 || !floorShortfall(routing.groups[groupName]);
+  if (!floors.length) return { name, group: routing.groups[name], source };
+  const minimum = minimumFinders(routing);
+  const accepted = (groupName: string) => !floorShortfall(routing.groups[groupName], minimum);
   if (accepted(name)) return { name, group: routing.groups[name], source };
   const target = floors.map(f => routeClass(routing, f)).find(accepted) ?? FULL_GROUP;
   return { name: target, group: routing.groups[target], source: 'floor_escalation', escalatedFrom: name };

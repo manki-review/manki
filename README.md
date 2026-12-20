@@ -60,7 +60,7 @@ review:
     data_contract: deep
 ```
 
-Changes to security-sensitive paths, CI or dependency files and data contracts always get at least two finders on two distinct models. See [Review groups](docs/how-reviews-work.md#review-groups) for groups, classes and routing.
+Changes to security-sensitive paths, CI or dependency files and data contracts get at least two finders on distinct models by default. You can [use one reviewer for every PR](docs/how-reviews-work.md#one-reviewer-for-every-pr) when only one model is available. See [Review groups](docs/how-reviews-work.md#review-groups) for groups, classes and routing.
 
 ## Talk to Manki
 

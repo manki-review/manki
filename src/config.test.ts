@@ -224,12 +224,17 @@ describe('config', () => {
       expect(() => loadConfigFromContent(low)).toThrow('a reader runs at `low` effort');
     });
 
-    it('needs two finders on two distinct models in the `full` group, whatever routes to it', () => {
+    it('allows a single reviewer across groups and otherwise requires two distinct models in `full`', () => {
       const own = (full: string) => `review:\n  groups:\n    trivial: [gpt-5.5]\n    solo: [gpt-5.5]\n    full: ${full}\n`;
       expect(loadConfigFromContent(own('[gpt-5.5, gemini-3-pro]')).review?.groups?.full).toEqual(['gpt-5.5', 'gemini-3-pro']);
       const elsewhere = '    deep: [gpt-5.5, gemini-3-pro]\n  routing: { security: deep, supply_chain: deep, data_contract: deep }\n';
+      const single = own('[openai/gpt-5.5]');
+      expect(loadConfigFromContent(single).review?.groups?.full).toEqual(['openai/gpt-5.5']);
+      expect(() => loadConfigFromContent(single + elsewhere)).toThrow('it has fewer than two finders');
+      expect(() => loadConfigFromContent(single + '  routing: { security: trivial }')).toThrow('the `security` floor class');
+      expect(() => loadConfigFromContent(own('[{ model: gpt-5.5, effort: low }]'))).toThrow('a reader runs at `low` effort');
       const shortfalls = [
-        ['[gpt-5.5]', 'it has fewer than two finders'],
+        ['[gemini-3-pro]', 'it has fewer than two finders'],
         ['[gpt-5.5, gpt-5.5]', 'its finders run on fewer than two distinct models'],
         ['[openai/gpt-5.5, gpt-5.5]', 'its finders run on fewer than two distinct models'],
       ];

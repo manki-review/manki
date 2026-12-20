@@ -1861,7 +1861,7 @@ export interface ReviewClassMatch {
 export interface ReviewClass {
   /** The matching class with the highest rank decides the group. */
   rank: number;
-  /** A floor class always gets at least two readers on two models. */
+  /** A floor class requires full finders above low effort, on two models unless the repository uses one reviewer. */
   floor?: boolean;
   match: ReviewClassMatch;
 }

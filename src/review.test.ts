@@ -37,7 +37,8 @@ import {
   postedWhenPreExisting,
 } from './review';
 import { TRIVIAL_VERIFIER_AGENT, buildFinderAgent } from './agents';
-import { DEFAULT_CONFIG, resolveFallbackModel, resolveModel } from './config';
+import { buildReviewClients } from './review-clients';
+import { DEFAULT_CONFIG, loadConfigFromContent, resolveFallbackModel, resolveModel } from './config';
 import { filterRawDiff, MAX_SLICE_CHARS, parsePRDiff, rebuildRawDiff, UNTRUSTED_CODE_NOTE, UNTRUSTED_DIFF_NOTE } from './diff';
 import * as relatedRepos from './related-repos';
 import { relatedReposCacheDir } from './related-repos';
@@ -60,6 +61,18 @@ import { latestLimits, LLMCall, LLMClient, LLMResponse, LoginError, QuotaError, 
 import { isClaimCheck } from './pr-claims';
 import { runScopeReader } from './scope';
 import { repoToolsPrompt, withExitCode } from './providers/cli-utils';
+
+const SOL_ONLY = `
+models:
+  planner: gpt-6.2-sol
+  judge: gpt-6.2-sol
+  dedup: gpt-6.2-sol
+review:
+  groups:
+    trivial: [gpt-6.2-sol]
+    solo: [gpt-6.2-sol]
+    full: [gpt-6.2-sol]
+`;
 
 /** A planner whose call fails, so the round takes the fail-safe triage. */
 const failedPlanner = (): LLMClient => ({ sendMessage: jest.fn().mockRejectedValue(new Error('planner unavailable')) });
@@ -1838,6 +1851,27 @@ describe('selectTeam', () => {
       expect(selectTeam(diffOf('README.md'), auto, subtle).finders.map(f => f.effort)).toEqual(['high']);
     });
 
+    it('uses one Sol reviewer across all classes and raises effort on deeper reviews', () => {
+      const config = loadConfigFromContent(SOL_ONLY);
+      expect(teamModels(config)).toEqual(['gpt-6.2-sol']);
+      for (const [path, name, group, steps] of [
+        ['README.md', 'docs', 'trivial', 8],
+        ['src/x.ts', 'internal', 'solo', 30],
+        ['src/x.ts', 'behavior', 'full', 30],
+        ['src/auth.ts', 'security', 'full', 40],
+        ['package.json', 'supply_chain', 'full', 40],
+        ['schema.sql', 'data_contract', 'full', 40],
+      ] as const) {
+        const triage = { trivial: true, subtle: false, paired: name === 'behavior' };
+        const team = selectTeam(diffOf(path), config, triage);
+        expect(team.routing).toMatchObject({ class: name, group, groupSource: 'routing' });
+        expect(team.finders).toMatchObject([{ model: 'gpt-6.2-sol', steps }]);
+        const deeper = selectTeam(diffOf(path), config, triage, true);
+        expect(deeper.routing).toMatchObject({ group: 'full', deeper: true, groupSource: group === 'full' ? 'routing' : 'deeper_review' });
+        expect(deeper.finders).toMatchObject([{ model: 'gpt-6.2-sol', effort: 'xhigh', prompt: buildFinderAgent() }]);
+      }
+    });
+
     it('moves a security, supply chain or data contract PR routed lower up to a group of two models', () => {
       const config = makeConfig({ review: { routing: { security: 'solo', supply_chain: 'solo', data_contract: 'trivial' } } });
       for (const [path, floor, from] of [['src/auth/login.ts', 'security', 'solo'], ['package.json', 'supply_chain', 'solo'], ['db/migrations/0002.sql', 'data_contract', 'trivial']]) {
@@ -2124,6 +2158,29 @@ describe('runReview', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedRunJudgeAgent.mockResolvedValue({ findings: [], summary: 'All clear.' });
+  });
+
+  it('completes a deeper review with only Sol available and sends the finding to the judge', async () => {
+    const config = loadConfigFromContent(SOL_ONLY);
+    const { clients, models } = buildReviewClients(config, {
+      openaiApiKey: 'test', openaiOauthToken: '', openaiOauthFile: '', openaiBaseUrl: '',
+      anthropicApiKey: '', anthropicOauthToken: '', geminiApiKey: '', geminiOauthToken: '',
+    });
+    expect(models).toEqual({ planner: 'gpt-6.2-sol', judge: 'gpt-6.2-sol', dedup: 'gpt-6.2-sol' });
+    expect([...clients.reviewerByModel!.keys()]).toEqual(['openai/gpt-6.2-sol']);
+    expect(clients.fallbacks).toStrictEqual({ planner: undefined, reviewerByModel: new Map(), judge: undefined, dedup: undefined });
+    expect(clients.refuterPair).toBeUndefined();
+    const replies = makeClients(RAISED);
+    clients.planner.sendMessage = jest.fn().mockResolvedValue({ content: JSON.stringify({ trivial: true, subtle: false, paired: false, judgeEffort: 'medium', prType: 'feat' }) });
+    clients.reviewer.sendMessage = replies.reviewer.sendMessage;
+    clients.judge.sendMessage = replies.judge.sendMessage;
+    clients.dedup!.sendMessage = jest.fn().mockResolvedValue({ content: '[]' });
+    const result = await runReview(clients, { config, diff: diffChanging('src/x.ts', 'src/auth.ts'), rawDiff: 'raw diff', repoContext: 'repo', deeper: true });
+    expect(result.reviewComplete).toBe(true);
+    expect(result.routing).toMatchObject({ floor: 'security', group: 'full', deeper: true });
+    expect([...result.agentModels!.values()]).toEqual(['gpt-6.2-sol']);
+    expect(mockedRunJudgeAgent.mock.calls[0][2].findings.map(f => f.title)).toEqual(['Raised']);
+    expect(runScopeReader).toHaveBeenCalled();
   });
 
   it('offers the related repos only to a round with a model that has tools, checks their citations, and warns about each one it could not fetch', async () => {

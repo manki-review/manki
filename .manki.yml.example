@@ -108,7 +108,7 @@
 # `review` block below changes who reads what. An unclear answer takes the side
 # that adds review. A diff that touches a security-sensitive path, CI, a
 # dependency manifest or a data contract (migrations, SQL, protobuf, schemas,
-# OpenAPI) always gets two finders.
+# OpenAPI) gets two finders by default.
 
 # Judge stage. `effort` is low, medium, high, xhigh, max or auto (default),
 # which takes the level the planner picks. `tool_steps` is the number of
@@ -126,12 +126,25 @@
 # weaken its own review. Each PR falls in the highest ranked matching class:
 # security (100), supply_chain (90), data_contract (80), behavior (50, planner
 # said paired), internal (30) or docs (20, planner said trivial). The first
-# three are floors: at least two finders on two distinct models, none at `low`
-# effort. Built-in groups: trivial (the quick check), solo (one finder) and
-# full (two finders). A config that sets `groups` defines all three, and may
-# add groups of its own. `full` always holds at least two finders on two
-# distinct models. A class with no route goes to `full`. See
-# docs/how-reviews-work.md, "Review groups".
+# three are floors that require finders above `low` effort. The built-in
+# groups are trivial (the quick check), solo (one finder) and full (two
+# finders). A config that sets `groups` defines all three, and may
+# add groups of its own. A class with no route goes to `full`. Both `full` and
+# floor classes require two distinct models unless every group lists the same
+# single reviewer. See docs/how-reviews-work.md, "Review groups".
+#
+# One reviewer for every PR, including Deeper review. This keeps the judge
+# and checks but gives up a second opinion and automatic model fallback.
+# models:
+#   planner: gpt-6.2-sol
+#   judge: gpt-6.2-sol
+#   dedup: gpt-6.2-sol
+#
+# review:
+#   groups:
+#     trivial: [gpt-6.2-sol]
+#     solo: [gpt-6.2-sol]
+#     full: [gpt-6.2-sol]
 #
 # Minimal: two strong readers on security and data contract PRs only.
 # review:

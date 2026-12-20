@@ -115,8 +115,12 @@ describe('documented `review` examples', () => {
     const setupBlocks = markdownYamlBlocks(readRepoFile('docs/how-reviews-work.md')).filter(block => /^review:/m.test(block));
     const example = readRepoFile('.manki.yml.example');
     const exampleBlocks = [...example.matchAll(/^# review:\n(?:#[ ]{2,}.*\n)+/gm)].map(m => m[0].replace(/^# ?/gm, ''));
-    expect([setupBlocks.length, exampleBlocks.length]).toEqual([3, 4]);
+    expect([setupBlocks.length, exampleBlocks.length]).toEqual([4, 5]);
     const reviews = [...setupBlocks, ...exampleBlocks].map(block => loadConfigFromContent(block).review);
+    const sol = ['gpt-6.2-sol'];
+    const single = reviews.filter(review => review?.groups?.full.length === 1);
+    expect(single).toHaveLength(2);
+    for (const review of single) expect(review?.groups).toEqual({ trivial: sol, solo: sol, full: sol });
     expect(reviews.filter(review => review?.groups?.deep)).toHaveLength(4);
     expect(reviews.filter(review => review?.outside_input && review.examples && review.critical_paths)).toHaveLength(2);
   });
