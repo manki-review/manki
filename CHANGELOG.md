@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.10.1] - 2026-12-20
+
+On pull requests from forks, Manki follows who acts. People with write access get the same reviews and answers there as on any other pull request, and a box turns on reviews of every push for everyone else. The token service applies these rules for every Manki version, and this release adds the box to Manki's own comments.
+
+### Review loop and verdicts
+
+- On a pull request from a fork, Manki reviews the pushes of people with write access and of accounts on the repository's allow list, and acts on their replies, resolved threads, reviews and box ticks ([#2175](https://github.com/manki-review/manki/pull/2175)).
+- For a push by anyone else, someone with write access can tick **Review every push** for that pull request. The box also appears under Manki's settings on a ready pull request from a fork ([#2175](https://github.com/manki-review/manki/pull/2175)).
+- Someone with the `maintain` or `admin` role can tick **Allow @author to use Manki in this repository** in Manki's first comment on a fork pull request, which puts its author on the allow list ([#2175](https://github.com/manki-review/manki/pull/2175)).
+- A review that a push to a fork pull request started stops when someone pushed a newer commit before the run began. That push gets its own decision, so no commit is reviewed on another person's account ([#2176](https://github.com/manki-review/manki/pull/2176)).
+
 ## [7.10.0] - 2026-12-20
 
 Manki starts smaller helper processes for reviews and records which processes use the most RAM. With review memory enabled, it saves facts and decisions tied to code. Reviewers still see no saved facts, and saved decisions hide no findings.
