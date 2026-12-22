@@ -100,6 +100,7 @@ describe('estimateCostUsd', () => {
     expect(estimateCostUsd('claude-opus-5-5', usage(1_000_000, 0, 500_000, 250_000))).toBeCloseTo(0.25 * 4 + 0.5 * 0.2 + 0.25 * 5);
     expect(estimateCostUsd('claude-opus-5-6', usage(1_000_000, 0, 500_000, 250_000))).toBeCloseTo(0.25 * 4 + 0.5 * 0.2 + 0.25 * 5);
     expect(estimateCostUsd('claude-sonnet-5-6', usage(1_000_000, 0, 500_000, 250_000))).toBeCloseTo(0.25 * 2 + 0.5 * 0.1 + 0.25 * 2.5);
+    expect(estimateCostUsd('claude-fable-5-2', usage(1_000_000, 0, 500_000, 250_000))).toBeCloseTo(0.25 * 8 + 0.5 * 0.2 + 0.25 * 10);
     // A 1-hour cache write costs twice the input price, the rest of the writes the five-minute price.
     expect(estimateCostUsd('claude-opus-5-5', { ...usage(1_000_000, 0, 500_000, 250_000), cacheWrite1hTokens: 100_000 })).toBeCloseTo(0.25 * 4 + 0.5 * 0.2 + 0.15 * 5 + 0.1 * 8);
   });

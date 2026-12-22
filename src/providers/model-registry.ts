@@ -86,6 +86,7 @@ interface ModelPrice {
  * changes its prices: Gemini 3.8 Flash doubles its prices on 2027-01-01. A missing model's cost is unknown.
  */
 const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
+  'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
   'claude-fable-5-1': { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
   'claude-fable-5': { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
   'claude-opus-5-6': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },

@@ -488,6 +488,7 @@ describe('sendViaOAuth — error paths', () => {
     const spawnOpts = mockSpawn.mock.calls[0][2] as { env: Record<string, string> };
     expect(spawnOpts.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('my-oauth-token');
     expect(spawnOpts.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('32768');
+    expect(spawnOpts.env.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT).toBe('1');
     // A call without tools is one request, so it caches nothing.
     expect([spawnOpts.env.CLAUDE_CODE_PROMPT_CACHE_TTL, spawnOpts.env.DISABLE_PROMPT_CACHING]).toEqual(['5m', '1']);
     expect(spawnOpts.env.PATH).toBe(process.env.PATH);
