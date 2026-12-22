@@ -14,9 +14,9 @@ memory:
 
 review:
   groups:
-    trivial: [claude-sonnet-5-5]
-    solo: [claude-sonnet-5-5]
-    full: [claude-sonnet-5-5, claude-opus-5-6]
+    trivial: [claude-sonnet-5-6]
+    solo: [claude-sonnet-5-6]
+    full: [claude-sonnet-5-6, claude-opus-5-6]
   # A trial that runs until the v7.7.0 release decides whether the sweep stays.
   sweep: warnings
 
