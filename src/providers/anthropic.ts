@@ -435,6 +435,9 @@ export class AnthropicClient implements LLMClient {
         ...(oauthToken ? { CLAUDE_CODE_OAUTH_TOKEN: oauthToken } : {}),
         // The CLI defaults to the model's own limit, which lets a runaway reply run for many minutes.
         CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(THINKING_MAX_TOKENS),
+        // For a model newer than the pinned CLI, the CLI assumes a small context window and refuses a longer prompt itself.
+        // Without that check, the API applies the model's real window.
+        CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: '1',
         // On a subscription the CLI defaults to a 1-hour cache, whose writes cost more. The requests of one call are
         // minutes apart at most, and a later call shares no more than its system prompt with an earlier one.
         CLAUDE_CODE_PROMPT_CACHE_TTL: '5m',
