@@ -6,11 +6,18 @@ instructions: |
   Focus on: correct GitHub API usage, proper error handling, TypeScript type safety.
   The action processes untrusted PR content — flag any potential prompt injection vectors.
 
+models:
+  judge: claude-opus-5-6
+
 memory:
   enabled: true
 
-# A trial that runs until the v7.7.0 release decides whether the sweep stays.
 review:
+  groups:
+    trivial: [claude-sonnet-5-5]
+    solo: [claude-sonnet-5-5]
+    full: [claude-sonnet-5-5, claude-opus-5-6]
+  # A trial that runs until the v7.7.0 release decides whether the sweep stays.
   sweep: warnings
 
 # The token service depends on Manki's dispatch inputs, progress comment and settings boxes.
