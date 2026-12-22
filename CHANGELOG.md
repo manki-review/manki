@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.10.3] - 2026-12-22
+
+### Reviewer groups and models
+
+- Large pull requests can be reviewed with Claude Opus 5.6, Claude Sonnet 5.6 and later Claude models through a Claude subscription. Reviews could fail with "Prompt is too long", because the Claude CLI that Manki installs assumed a small context window for a model it does not know. Reviewers with repository tools also no longer go on from a summary of what they read once they pass that assumed window ([#2182](https://github.com/manki-review/manki/pull/2182)).
+- Cost estimates cover Claude Opus 5.6, Claude Sonnet 5.6 and Claude Fable 5.2 ([#2180](https://github.com/manki-review/manki/pull/2180), [#2181](https://github.com/manki-review/manki/pull/2181), [#2182](https://github.com/manki-review/manki/pull/2182)).
+
 ## [7.10.2] - 2026-12-21
 
 ### Reviewer groups and models
