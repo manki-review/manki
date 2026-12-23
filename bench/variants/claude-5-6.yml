@@ -1,0 +1,7 @@
+models:
+  judge: claude-opus-5-6
+review:
+  groups:
+    trivial: [claude-sonnet-5-6]
+    solo: [claude-sonnet-5-6]
+    full: [claude-sonnet-5-6, claude-opus-5-6]
