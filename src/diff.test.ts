@@ -14,6 +14,7 @@ import {
   isLineInDiff,
   firstCommentableLine,
   changesNextTo,
+  movedFrom,
   oldLineOf,
   replacementOf,
   sliceDiff,
@@ -1030,7 +1031,7 @@ describe('isLineInDiff', () => {
   });
 });
 
-describe('oldLineOf, replacementOf and changesNextTo', () => {
+describe('oldLineOf, movedFrom, replacementOf and changesNextTo', () => {
   // Line 2 is replaced by two lines, and line 10 is removed.
   const file = parsePRDiff([
     'diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts',
@@ -1042,6 +1043,32 @@ describe('oldLineOf, replacementOf and changesNextTo', () => {
     expect([1, 2, 3, 4, 5, 10, 11, 12, 20].map(line => oldLineOf(file, line))).toEqual([1, undefined, undefined, 3, 4, 9, 11, 12, 20]);
     // The other way, a line of the old file maps to the line it became, and a removed line to none.
     expect([1, 2, 3, 4, 9, 10, 11, 20].map(line => oldLineOf(file, line, 'old'))).toEqual([1, undefined, 4, 5, 10, undefined, 11, 20]);
+  });
+
+  it('finds where an added line was moved from, and nothing for a copy, a new line or a lone brace', () => {
+    const diff = parsePRDiff([
+      'diff --git a/src/old.ts b/src/old.ts', 'deleted file mode 100644', '--- a/src/old.ts', '+++ /dev/null',
+      '@@ -1,6 +0,0 @@', '-function total(items) {', '-  return items.reduce(add);', '-}', '-', '-  log();', '-}',
+      'diff --git a/src/other.ts b/src/other.ts', '--- a/src/other.ts', '+++ b/src/other.ts',
+      '@@ -4,3 +4,2 @@', ' // The original of the copy stays.', '-  return items.reduce(add);', ' function copied(first, second) {}',
+      'diff --git a/src/new.ts b/src/new.ts', 'new file mode 100644', '--- /dev/null', '+++ b/src/new.ts',
+      '@@ -0,0 +1,7 @@', '+  function total(items) {', '+    return items.reduce(add);', '+  }', '+  log();', '+function copied(first, second) {}', '+const brandNew = items.reduceRight(add);', '+}',
+    ].join('\n'));
+    const places = (line: number, path = 'src/new.ts') => movedFrom(diff, diff.files.find(f => f.path === path)!, line).map(p => `${p.file}:${p.line}`);
+    // The indentation differs, and two files held the second line, so either can be its old place.
+    expect([places(1), places(2)]).toEqual([['src/old.ts:1'], ['src/old.ts:2', 'src/other.ts:5']]);
+    // A closing brace counts through the lines next to it, which the other removed brace does not have. A short line without such neighbors never does.
+    expect([places(3), places(4), places(7)]).toEqual([['src/old.ts:3'], [], []]);
+    expect([places(5), places(6), places(4, 'src/other.ts')]).toEqual([[], [], []]);
+    // Many equal lines on both sides stay cheap to search.
+    const many = 20_000;
+    const equal = parsePRDiff([
+      'diff --git a/a.txt b/a.txt', 'deleted file mode 100644', '--- a/a.txt', '+++ /dev/null', `@@ -1,${many} +0,0 @@`, ...Array.from({ length: many }, () => '-}'),
+      'diff --git a/b.txt b/b.txt', 'new file mode 100644', '--- /dev/null', '+++ b/b.txt', `@@ -0,0 +1,${many} @@`, ...Array.from({ length: many }, () => '+}'),
+    ].join('\n'));
+    const started = Date.now();
+    expect(movedFrom(equal, equal.files[1], many / 2)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it('maps a line past a hunk that only adds or only removes lines', () => {

@@ -1250,7 +1250,7 @@ export function scoresOf({ trigger, introduced, matters, overall }: Importance):
 }
 
 export interface OriginCheck {
-  /** Whether the PR added or changed the flagged line, so the line has no place at the base. */
+  /** Whether the diff adds or changes the flagged line, a line it only moves included. */
   lineChanged: boolean;
   answers: OriginAnswer[];
 }

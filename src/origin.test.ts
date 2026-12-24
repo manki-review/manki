@@ -200,6 +200,38 @@ describe('checkOrigins', () => {
     rmSync(moved.root, { recursive: true, force: true });
   }, GIT_TEST_TIMEOUT_MS);
 
+  it('lets two pre-existing answers stand on a line the PR moved to a new file, and none on a copied or a new line there', async () => {
+    const filler = '// filler\n'.repeat(12);
+    const total = 'export function total(items: number[]) {\n  return items.reduce((sum, item) => sum + item);\n}\n';
+    const mean = 'export function mean(items: number[]) {\n  return items.reduce((sum, item) => sum + item / items.length);\n}\n';
+    const { root, diff } = gitWorkspace(
+      { 'src/stats.ts': `${filler}${total}${filler}${mean}` },
+      { 'src/stats.ts': `${filler}${filler}${mean}`, 'src/total.ts': `${total}${mean}export const first = (items: number[]) => items[0].toFixed();\n` },
+      [],
+    );
+    // Line 2 of the new file was line 14 of `src/stats.ts`. Line 5 is a copy of a line that is still there, and line 7 is new.
+    const at = (line: number, base: string[]) => ({ ...same, reason: 'An empty list fails the same way before this PR.', head: [`src/total.ts:${line}`], base });
+    const replies = {
+      'Moved line': at(2, ['src/stats.ts:14']),
+      'Moved line, cited near its old place': at(2, ['src/stats.ts:13']),
+      'Moved line, cited far from its old place': at(2, ['src/stats.ts:1-3']),
+      'Copied line': at(5, ['src/stats.ts:29']),
+      'New line': at(7, ['src/stats.ts:14']),
+    };
+    const flagged = Object.entries(replies).map(([title, { head }]) => finding(title, { severity: 'warning', file: 'src/total.ts', line: Number(head[0].split(':')[1]), evidence: { checks: [], proof: head } }));
+    const verdicts = (findings: Finding[]) => findings.map(f => [f.title, f.originCheck?.lineChanged, f.originCheck?.answers.map(a => a.verdict), !!foundOnBase(f)]);
+    expect(verdicts(await checkOrigins(originClient(replies, 'first-model'), flagged, { workspace: root, diff, pair: originClient(replies, 'pair-model') }))).toEqual([
+      ['Moved line', true, ['pre_existing', 'pre_existing'], true],
+      ['Moved line, cited near its old place', true, ['pre_existing', 'pre_existing'], true],
+      ['Moved line, cited far from its old place', true, ['unsure', 'unsure'], false],
+      ['Copied line', true, ['unsure', 'unsure'], false],
+      ['New line', true, ['unsure', 'unsure'], false],
+    ]);
+    // The move can change what the line does, so one model alone never settles it.
+    expect(verdicts(await checkOrigins(originClient(replies, 'first-model'), flagged.slice(0, 1), { workspace: root, diff }))).toEqual([['Moved line', true, ['pre_existing'], false]]);
+    rmSync(root, { recursive: true, force: true });
+  }, GIT_TEST_TIMEOUT_MS);
+
   it('checks at most the round\'s limit, shared by its calls, the largest grades first, and none a later step decides or a call that fails', async () => {
     const { root, diff } = gitWorkspace({ 'src/math.ts': math }, {}, []);
     const warnings = Array.from({ length: MAX_ORIGIN_CHECKS }, (_, i) => finding(`Warning ${i + 1}`, { severity: 'warning' }));
