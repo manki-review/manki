@@ -824,12 +824,13 @@ describe('formatFindingComment', () => {
     expect(formatFindingComment(votedDown, links, 'detached')).toContain(declined);
     for (const silent of [withVote(backedBlocker, { ...vote, answer: 'backs' }), { ...votedDown, tags: ['pre-existing'] }, loweredFinding]) expect(render(silent)).not.toContain('other finder');
     // So does one the rating lowered, with the reason for the score that did, and one that rests on what no code shows, with that premise.
-    const rated = (introduced: number, matters: number, overall: number) => withBlockerRating(
-      { ...backedBlocker, originCheck: { lineChanged: true, answers: [{ verdict: 'unsure', reason: 'r' }] } },
+    const rated = (introduced: number, matters: number, overall: number, tags?: string[]) => withBlockerRating(
+      { ...backedBlocker, ...(tags && { tags }), originCheck: { lineChanged: true, answers: [{ verdict: 'unsure', reason: 'r' }] } },
       { scores: { trigger: 5, introduced, matters, overall }, reasons: { introduced: 'The base fails too', matters: 'It costs a\nretry.', overall: 'Few get there.' } },
     );
     for (const [finding, why] of [
       [rated(5, 9, 9), 'The check of the base branch leaves open whether this PR caused it, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
+      [rated(5, 9, 9, ['security', 'pre-existing']), 'It sits on code this PR did not change, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
       [rated(9, 4, 4), 'A separate rating found too little harm in it, so it does not block. It costs a retry.'],
       [rated(9, 6, 3), 'A separate rating found it too rare and too small, so it does not block. Few get there.'],
     ] as const) {

@@ -6,11 +6,11 @@ import * as core from '@actions/core';
 
 import { parsePRDiff } from './diff';
 import { LLMClient, SendMessageOptions } from './providers';
-import { capUnconfirmedRaise, checkStatus, confirmPushedFixes, disprovedTrigger, lacksTrigger, needsProof, PushedFix, RefuteOptions, refuteBlockers, unpostedForTrigger, unprovenReason } from './refute';
+import { capOutsideCode, capUnconfirmedRaise, checkStatus, confirmPushedFixes, disprovedTrigger, lacksTrigger, needsProof, PushedFix, RefuteOptions, refuteBlockers, unpostedForTrigger, unprovenReason } from './refute';
 import { repoToolsPrompt } from './providers/cli-utils';
 import { withConsequence } from './test-utils';
 import { parseFindings } from './review';
-import { agreedOutcome, asAnswered, disproof, DISPROVED_TAG, Finding, OpenThread, outcomeOf, ParsedDiff, REACH_DOUBT, Refutation, RefutationOutcome, RoundContext, RulesMode, staysWarningIfConfirmed, triggerDoubt, wouldBlockIfTrue } from './types';
+import { agreedOutcome, asAnswered, disproof, DISPROVED_TAG, Doubt, Finding, OpenThread, outcomeOf, ParsedDiff, REACH_DOUBT, Refutation, RefutationOutcome, RoundContext, RulesMode, staysWarningIfConfirmed, triggerDoubt, wouldBlockIfTrue } from './types';
 import { RELATED_REPO_TRUST_RULE, VERIFY_CLAIMS_RULE } from './writing-rules';
 
 jest.mock('@actions/core');
@@ -907,39 +907,40 @@ describe('refuteBlockers', () => {
     expect(asOutside[0].refutation?.premises?.[0]).toEqual({ premise: exists.premise, decides: 'defect', outcome: 'unsettled', outsideCode: true, reason });
     expect(asUnsettled[0].refutation?.premises?.[0]).toEqual({ premise: exists.premise, decides: 'defect', outcome: 'unsettled', reason });
     // Without a confirmation of the defect, such a premise makes a blocker a guarded warning, also a security finding, which no
-    // doubt holds down. A second check that confirms only the premise neither keeps nor restores the blocker.
-    const runner = { premise: 'The runner keeps its disk after a job', decides: 'defect' as const };
-    const open = { outcome: 'unsettled', reason: 'The code part holds.', premises: [{ outcome: 'outside_code', reason: 'The runner is set up elsewhere.' }] };
-    const premiseOnly = { outcome: 'unsettled', reason: 'The code part holds.', premises: [confirmed('src/math.ts:2')] };
+    // doubt holds down, and also once a second check confirmed the premise from the code it read.
+    const runner: Doubt = { premise: 'The runner keeps its disk after a job', decides: 'defect' };
+    const bounded: Doubt = { premise: 'Every caller bounds both inputs of `add`', decides: 'drop' };
+    const elsewhere = { outcome: 'outside_code', reason: 'The runner is set up elsewhere.' };
+    const unbounded = { outcome: 'disproved', reason: 'A handler passes `a` unbounded.', proof: ['src/api.ts:4'] };
+    const defectOpen = (...premises: object[]) => ({ outcome: 'unsettled', reason: 'The code part holds.', premises });
     const cell = { row: 'severe' as const, column: 'normal' as const };
     const rests = { gradeIfConfirmed: 'blocker' as const, cell, doubts: [runner] };
-    const outsideCases: Array<[string, Partial<Finding>, unknown, unknown?]> = [
-      ['Security', { ...rests, tags: ['security'] }, open, premiseOnly],
-      ['Alone', rests, open],
-      ['Held for the doubt', { ...rests, severity: 'warning', reviewerSeverity: 'blocker' }, open, premiseOnly],
-      ['Defect confirmed by the other check', { ...rests, tags: ['security'] }, open, { ...confirmed('src/math.ts:2'), premises: [confirmed('src/math.ts:2')] }],
-      ['Premise about the grade', { ...rests, tags: ['security'], doubts: [{ ...runner, decides: 'grade' }] }, open],
-      ['Unsettled about code', { ...rests, tags: ['security'] }, { ...open, premises: [{ outcome: 'unsettled', reason: 'No caller found.' }] }, premiseOnly],
-      ['Tool alert', { ...rests, toolSource: 'CodeQL' }, open],
-      ['Breaks a rule', { ...rests, rule: { file: 'AGENTS.md', quote: 'Pin the runner.', verdict: 'confirmed' } }, open],
-      ['In a blocking thread', { ...rests, threadId: 'T1' }, open],
+    const dropped = { ...rests, severity: 'ignore' as const, reviewerSeverity: 'blocker' as const };
+    const outsideCases: Array<[string, Partial<Finding>, first: object, second?: object]> = [
+      ['Security', { ...rests, tags: ['security'] }, defectOpen(elsewhere), defectOpen(confirmed('src/math.ts:2'))],
+      ['Alone', rests, defectOpen(elsewhere)],
+      ['Held for the doubt', { ...rests, severity: 'warning', reviewerSeverity: 'blocker' }, defectOpen(elsewhere), defectOpen(confirmed('src/math.ts:2'))],
+      ['Defect confirmed by the other check', { ...rests, tags: ['security'] }, defectOpen(elsewhere), { ...confirmed('src/math.ts:2'), premises: [confirmed('src/math.ts:2')] }],
+      ['Premise about the grade', { ...rests, tags: ['security'], doubts: [{ ...runner, decides: 'grade' }] }, defectOpen(elsewhere)],
+      ['Unsettled about code', { ...rests, tags: ['security'] }, defectOpen({ outcome: 'unsettled', reason: 'No caller found.' }), defectOpen(confirmed('src/math.ts:2'))],
+      // The judge's reason to drop a finding is no premise of its defect, so a disproof from code brings the blocker back whole.
+      ['Reason to drop disproved by the other check', { ...dropped, doubts: [bounded] }, defectOpen(elsewhere), defectOpen(unbounded)],
+      ['Reason to drop disproved, defect outside code', { ...dropped, doubts: [runner, bounded] }, defectOpen(elsewhere, unbounded), defectOpen(confirmed('src/math.ts:2'), unbounded)],
     ];
-    const replies = (at: 2 | 3) => Object.fromEntries(outsideCases.flatMap(c => (c[at] ? [[c[0], c[at]]] : [])));
-    const ofCheck = await refuteBlockers(fakeClient(replies(2), 'first'), outsideCases.map(([title, overrides]) => finding(title, overrides)), {
-      workspace, diff, rules: 'block', pair: fakeClient({ ...Object.fromEntries(outsideCases.map(([title]) => [title, new Error('no answer')])), ...replies(3) }, 'second'),
-      blockingThreads: [{ threadId: 'T1', title: 'Earlier', file: 'src/other.ts', line: 1, severity: 'blocker' }],
-    });
+    const replies = (at: 2 | 3) => Object.fromEntries(outsideCases.map(c => [c[0], c[at] ?? new Error('no answer')]));
+    const ofCheck = await refuteBlockers(fakeClient(replies(2), 'first'), outsideCases.map(([title, overrides]) => finding(title, overrides)), { workspace, diff, pair: fakeClient(replies(3), 'second') });
+    expect(ofCheck.map(f => f.severity)).toEqual(outsideCases.map(() => 'blocker'));
+    const step = { to: 'blocker', by: 'refutation', reason: 'The code part holds.' };
     const lowered = { from: 'blocker', to: 'warning', by: 'outside_code', reason: 'no check confirmed it, and no code in reach can show this: The runner keeps its disk after a job' };
-    expect(ofCheck.map(f => [f.title, f.severity, f.gradePath, f.tags, f.cell, f.judgeCell])).toEqual([
+    expect(ofCheck.map(capOutsideCode).map(f => [f.title, f.severity, f.gradePath, f.tags, f.cell, f.judgeCell])).toEqual([
       ['Security', 'warning', [lowered], ['security'], undefined, cell],
       ['Alone', 'warning', [lowered], [DISPROVED_TAG], undefined, cell],
-      ['Held for the doubt', 'warning', undefined, undefined, cell, undefined],
+      ['Held for the doubt', 'warning', [{ from: 'warning', ...step }, lowered], [DISPROVED_TAG], undefined, cell],
       ['Defect confirmed by the other check', 'blocker', undefined, ['security'], cell, undefined],
       ['Premise about the grade', 'blocker', undefined, ['security'], cell, undefined],
       ['Unsettled about code', 'blocker', undefined, ['security'], cell, undefined],
-      ['Tool alert', 'blocker', undefined, undefined, cell, undefined],
-      ['Breaks a rule', 'blocker', undefined, undefined, cell, undefined],
-      ['In a blocking thread', 'blocker', undefined, undefined, cell, undefined],
+      ['Reason to drop disproved by the other check', 'blocker', [{ from: 'ignore', ...step }], undefined, cell, undefined],
+      ['Reason to drop disproved, defect outside code', 'warning', [{ from: 'ignore', ...step }, lowered], [DISPROVED_TAG], undefined, cell],
     ]);
     // A premise about code the check left open still leaves the finding unconfirmed beside one no code can show.
     const [mixed] = await refuteBlockers(fakeClient({ [opened[0].title]: { ...confirmed('src/math.ts:2'), premises: [{ outcome: 'unsettled', reason }, { outcome: 'outside_code', reason }] } }), [finding(opened[0].title, { ...withHarm, doubts: [exists, { premise: 'A peer sends it', decides: 'defect' }] })], { workspace, diff });

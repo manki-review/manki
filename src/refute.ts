@@ -552,14 +552,12 @@ function disprovedGrade(
  * Such a finding loses its `cell`, so a later round does not restate the blocker from it. An unsettled outcome keeps the
  * grade, and a security finding changes only when confirmed. A confirmation raises a finding only to the grade
  * `confirmedGrade` gives, so a finding that `isRareClaim` keeps its grade and its cell. One that `needsConsequence`
- * rises only when every check `confirmsAll`. A confirmation of premises alone settles nothing while the defect still
- * rests on an `outsideCodePremise`.
+ * rises only when every check `confirmsAll`.
  */
 function applyRefutation(given: Finding, refutation: Refutation | undefined, pairRefutation: Refutation | undefined, restates: boolean, rules?: RulesMode): Finding {
   const checks = [refutation, pairRefutation].filter((r): r is Refutation => !!r);
   const finding = confirmRuleFact(given, checks, rules);
-  const agreed = agreedOutcome(checks);
-  const outcome = agreed === 'confirmed' && outsideCodePremise({ ...finding, refutation, pairRefutation }) ? 'unsettled' : agreed;
+  const outcome = agreedOutcome(checks);
   const notes = [refutation && refutationNote('Refutation', refutation), pairRefutation && refutationNote('Pair refutation', pairRefutation)].filter(Boolean).join('\n');
   const graded: Finding = {
     ...finding, ...(refutation && { refutation }), ...(pairRefutation && { pairRefutation }),
@@ -611,12 +609,11 @@ function applyRefutation(given: Finding, refutation: Refutation | undefined, pai
 
 /**
  * Returns the blocker `finding` as a guarded warning when its defect rests on an `outsideCodePremise`. No check and no push
- * can settle such a premise, so the warning leaves it to someone who knows the answer. A tool alert, an open lead, a
- * finding `gradedByRule` under `rules` and one that `restates` an earlier blocker keep blocking.
+ * can settle such a premise, so the warning leaves it to someone who knows the answer.
  */
-function capOutsideCode(finding: Finding, restates: boolean, rules?: RulesMode): Finding {
+export function capOutsideCode(finding: Finding): Finding {
   const premise = outsideCodePremise(finding);
-  if (finding.severity !== 'blocker' || !premise || restates || finding.toolSource || finding.lead || gradedByRule(finding, rules)) return finding;
+  if (!premise) return finding;
   core.info(`Posting blocker "${finding.title}" as a warning: no code in reach can show that ${premise}`);
   return asGuardedWarning(finding, 'outside_code', `no check confirmed it, and no code in reach can show this: ${premise}`);
 }
@@ -925,9 +922,7 @@ export async function refuteBlockers(client: LLMClient, findings: Finding[], { w
     if (!checked.has(finding)) return finding;
     const [refutation, pairRefutation] = await Promise.all([check(client, 'refutation', finding), pair && check(pair, 'pairRefutation', finding)]);
     progress?.ended(agreedOutcome([refutation, pairRefutation].filter((r): r is Refutation => !!r)));
-    if (!refutation && !pairRefutation) return finding;
-    const restates = restatesBlocker(finding, priorRounds, blockingThreads);
-    return capOutsideCode(applyRefutation(finding, refutation, pairRefutation, restates, rules), restates, rules);
+    return refutation || pairRefutation ? applyRefutation(finding, refutation, pairRefutation, restatesBlocker(finding, priorRounds, blockingThreads), rules) : finding;
   });
 }
 

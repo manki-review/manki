@@ -501,7 +501,7 @@ type CitedLine = 'held' | 'missed' | 'none' | 'not_shown';
 const citedLine = ({ line, held, notShown }: VoteCitation): CitedLine => (notShown ? 'not_shown' : !line ? 'none' : held ? 'held' : 'missed');
 
 // The steps that only come after the vote, so the first of them starts from the grade the vote saw.
-const AFTER_VOTE: readonly GradeChange[] = ['other_finder', 'pre_existing', 'rating', 'own_fix'];
+const AFTER_VOTE: readonly GradeChange[] = ['other_finder', 'pre_existing', 'outside_code', 'rating', 'own_fix'];
 
 /** The kinds of step that report findings, in pipeline order, by the label a report prints. */
 const RAISED_BY = {
@@ -2025,11 +2025,6 @@ export function formatWarningSources(variants: VariantReport[]): string {
   return ['| Raised an unexpected warning | Warnings |', '| --- | --- |', ...rows].join('\n');
 }
 
-/** Whether the rating lowered the blocker with `route`. A blocker that `foundOnBase` made pre-existing before has no scores. */
-function ratedDown(route: GradeRoute | undefined): boolean {
-  return !!route?.importance && !!route.gradePath?.some(step => step.from === 'blocker' && (step.by === 'rating' || step.by === 'pre_existing'));
-}
-
 /**
  * Returns one line per variant and set with the ratings in the complete runs: how many warnings were rated, how many of
  * them the review left out and how many must-catch items were lost with those, then how many blockers were rated, how
@@ -2041,7 +2036,7 @@ export function formatImportance(variants: VariantReport[]): string {
     const cases = v.cases.filter(c => c.set === set);
     const runs = cases.flatMap(c => c.runs.filter(run => run.complete));
     const rated = cases.flatMap(c => c.runs.filter(run => run.complete).flatMap(run => run.findings.flatMap((f, n) => (
-      f.route?.importance ? [{ blocks: f.severity === 'blocker', lowered: ratedDown(f.route), keyBlocker: matchedKeyGrade(c, run, n) === 'blocker' }] : []
+      f.route?.importance ? [{ blocks: f.severity === 'blocker', lowered: !!f.route.gradePath?.some(step => step.by === 'rating'), keyBlocker: matchedKeyGrade(c, run, n) === 'blocker' }] : []
     ))));
     const leftOut = runs.reduce((sum, run) => sum + (run.leftOut?.length ?? 0), 0);
     if (rated.length + leftOut === 0) return [];

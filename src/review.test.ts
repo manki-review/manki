@@ -4716,6 +4716,10 @@ describe('runReview', () => {
       severity: 'warning', title, line, description: `${title} goes wrong.`, reviewers: ['Finder Alpha'], evidence: { checks: [], proof: [`src/a.ts:${line}`] }, cell: { row: 'degraded', column: 'normal' }, trigger: 'A user clicks.', ...overrides,
     });
     const blocker = (title: string, line: number, overrides: Partial<Finding> = {}) => warning(title, line, { severity: 'blocker', cell: { row: 'severe', column: 'normal' }, ...overrides });
+    /** The check of a blocker whose defect rests on something no code can show. */
+    const unshown: Partial<Finding> = { refutation: {
+      outcome: 'unsettled', defect: 'unsettled', reason: 'r', files: ['src/a.ts'], codeDigest: 'abc', premises: [{ premise: 'The runner keeps its disk', decides: 'defect', outcome: 'unsettled', outsideCode: true, reason: 'r' }],
+    } };
     /** The rating call's reply that gives each finding it shows the scores `scores` holds for its title, a lone number for its trigger. */
     const reply = (message: string, scores: Record<string, number | Scores | undefined>) => JSON.stringify({ ratings: titlesIn(message).flatMap((title, i) => {
       const score = scores[title] ?? 8;
@@ -4918,7 +4922,7 @@ describe('runReview', () => {
       }
     });
 
-    it('lowers a blocker the rating finds old or small, and keeps every blocker something speaks for', async () => {
+    it('lowers a blocker the rating finds old or small or no code can settle, and keeps every blocker something speaks for', async () => {
       const origin = (...verdicts: OriginVerdict[]): Partial<Finding> => ({ originCheck: { lineChanged: true, answers: verdicts.map(verdict => ({ verdict, reason: 'r' })) } });
       const security = { tags: ['security'] };
       const oldCode = { file: 'src/old.ts', preExisting: 'The base has it too.', evidence: { checks: [], proof: ['src/old.ts:1'] }, ...security };
@@ -4941,20 +4945,23 @@ describe('runReview', () => {
         [blocker('Old code the PR exposes', 60, oldCode), [9, 9, 6, 9]],
       ];
       const scores = Object.fromEntries(rows.map(([f, score]) => [f.title, score]));
-      const { result, asked } = await run(rows.map(([f]) => f), message => reply(message, scores));
+      // A blocker no code can settle is lowered before the rating, so the call does not show it.
+      const unsettled = [blocker('No code shows it', 24, unshown), blocker('No code shows it on old code', 61, { ...oldCode, ...unshown })];
+      const { result, asked } = await run([...rows.map(([f]) => f), ...unsettled], message => reply(message, scores));
       expect(asked.map(a => titlesIn(a.message).sort())).toEqual([rows.map(([f]) => f.title).sort()]);
       for (const hidden of ['blocker', 'Finder Alpha', 'severe']) expect(asked[0].message).not.toContain(hidden);
-      for (const [{ title, tags = [] }, [trigger, matters, introduced, overall], reason] of rows) {
+      for (const [{ title, tags = [] }, given, reason] of [...rows, ...unsettled.map(f => [f, undefined, 'no code'] as const)]) {
         const found = result.findings.find(f => f.title === title)!;
-        expect([title, found.severity, found.importance]).toEqual([title, reason ? 'warning' : 'blocker', { trigger, matters, introduced, overall, reason: reason ?? 'Few callers get there.' }]);
-        const guarded = !!reason && title !== 'Old code';
-        expect([title, found.gradePath?.map(step => step.by), found.judgeCell?.row]).toEqual([title, reason ? [guarded ? 'rating' : 'pre_existing'] : undefined, guarded ? 'severe' : undefined]);
-        expect([title, !!found.tags?.includes(DISPROVED_TAG)]).toEqual([title, guarded && tags.length === 0]);
+        const [trigger, matters, introduced, overall] = given ?? [];
+        expect([title, found.severity, found.importance]).toEqual([title, reason ? 'warning' : 'blocker', given && { trigger, matters, introduced, overall, reason: reason ?? 'Few callers get there.' }]);
+        expect([title, found.gradePath?.map(step => step.by), found.judgeCell?.row]).toEqual([title, reason ? [given ? 'rating' : 'outside_code'] : undefined, reason && 'severe']);
+        // Each lowered one holds the approval, also on old code, where a pre-existing warning would not.
+        expect([title, holdsApproval(found), !!found.tags?.includes(DISPROVED_TAG)]).toEqual([title, !!reason, !!reason && tags.length === 0]);
         // The judge's log shows the grade the round posts.
         expect(result.allJudgedFindings?.find(f => f.title === title)?.severity).toBe(found.severity);
       }
-      // Only the old code holds nothing, so it stays a pre-existing finding.
-      expect(result.findings.find(f => f.title === 'Old code')).toMatchObject({ tags: expect.arrayContaining(['security', PRE_EXISTING_TAG]), originalSeverity: 'blocker' });
+      expect(result.findings.filter(f => f.tags?.includes(PRE_EXISTING_TAG)).map(f => f.title)).toEqual(['Old code the PR exposes']);
+      expect(result.findings.find(f => f.title === 'Old code')?.gradePath).toEqual([{ from: 'blocker', to: 'warning', by: 'rating', reason: 'it sits on code this PR did not change, and a separate rating found it mostly older than this PR' }]);
       expect(postedRecord(result).findings.entries.find(e => e.title === 'Little harm')).toMatchObject({ severity: 'warning', tags: expect.arrayContaining([DISPROVED_TAG]), importance: { matters: 4, reason: 'm' }, gradePath: [{ from: 'blocker', to: 'warning', by: 'rating', reason: 'a separate rating found too little harm in it' }] });
 
       // A failed rating, or one without a usable entry, leaves the blocker.
@@ -4965,9 +4972,10 @@ describe('runReview', () => {
       // A cut-off of 1 turns off only what leaves a warning out.
       expect((await run([small], lowers, { config: config(1) })).grades).toEqual({ Small: 'warning' });
 
-      // None of these is rated: their grade does not rest on the harm, or an earlier round already blocks on them.
+      // None of these is lowered: their grade does not rest on the harm, or an earlier round already blocks on them.
       const lead = { checked: 'the caller', left: 'the callee' };
-      const exempt = [blocker('Tool alert', 30, { toolSource: 'eslint' }), blocker('Rule', 40, { rule: { file: 'AGENTS.md', quote: 'Every export is logged.', verdict: 'confirmed' } }), blocker('Lead', 50, { lead }), blocker('Open', 70)];
+      const rule = { file: 'AGENTS.md', quote: 'Every export is logged.', verdict: 'confirmed' as const };
+      const exempt = [blocker('Tool alert', 30, { ...unshown, toolSource: 'eslint' }), blocker('Rule', 40, { ...unshown, rule }), blocker('Lead', 50, { ...unshown, lead }), blocker('Open', 70, unshown)];
       const thread = { threadId: 'T1', title: 'Open', file: 'src/a.ts', line: 70, severity: 'blocker' as const };
       const kept = await run(exempt, () => 'no', { config: makeConfig({ review: { rules: 'block' } }), openThreads: [thread], priorRounds: [] });
       expect([kept.asked, kept.grades]).toEqual([[], { 'Tool alert': 'blocker', Rule: 'blocker', Lead: 'blocker', Open: 'blocker' }]);
@@ -4991,7 +4999,7 @@ describe('runReview', () => {
       // Once a round posted it as a blocker, no later rating lowers it. Neither does one when the threads could not be read.
       const blocking = { ...next, priorRounds: [record, postedRecord(worse.result)], openThreads: [{ ...thread, recordedGrade: 'blocker' as const }] };
       for (const options of [blocking, { ...next, openThreads: null }]) {
-        const kept = await run([small], message => reply(message, { Small: low }), options);
+        const kept = await run([{ ...small, ...unshown }], message => reply(message, { Small: low }), options);
         expect([kept.asked, kept.grades]).toEqual([[], { Small: 'blocker' }]);
       }
 

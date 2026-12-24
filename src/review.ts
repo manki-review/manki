@@ -17,7 +17,7 @@ import { FULL_GROUP, GroupChoice, PrClassification, chooseGroup, classifyPr, dis
 import { extractJSON } from './json';
 import { currentFindingLine, indexThreadEvaluations, isPriorAddressedByJudge, placesReading, stringifyFindingFingerprint } from './finding-fingerprint';
 import { checkOrigins, MAX_ORIGIN_CHECKS } from './origin';
-import { CheckAnswers, checkStatus, confirmPushedFixes, lacksTrigger, MAX_DOUBT_CHECKS, needsProof, PushedFix, refuteBlockers, restatesBlocker, unpostedForTrigger, unprovenReason } from './refute';
+import { capOutsideCode, CheckAnswers, checkStatus, confirmPushedFixes, lacksTrigger, MAX_DOUBT_CHECKS, needsProof, PushedFix, refuteBlockers, restatesBlocker, unpostedForTrigger, unprovenReason } from './refute';
 import { combineVerdictReports, runVerdictReader } from './verdict';
 import { buildRepositoryRules, CLAIMS_MISSING_RULE, COST_SCALE_RULE, GRADE_DEFINITIONS, OUTSIDE_INPUT_RULE, PRE_EXISTING_RULE, ROOT_CAUSE_FIX_RULE, SEVERITY_TABLE, UNTRUSTED_CONTENT_RULE, VERIFY_CLAIMS_RULE, WRITING_RULES } from './writing-rules';
 import { checkFindingClaims, ClaimSources, formatStaticSignals, isAnalyzerSignal, toolAlertFindings } from './static-signals';
@@ -2213,16 +2213,19 @@ export async function runReview(
   }) : new Map());
   // Only the judge has read how much harm a blocker does, so a call that sees no grade rates it too. When the threads
   // could not be read, a blocker that restates an earlier one cannot be told apart, so all of them stay.
-  const rateBlockers = async (findings: Finding[]): Promise<Finding[]> => {
+  const lowerBlockers = async (findings: Finding[]): Promise<Finding[]> => {
     if (openThreads === null && !!priorRounds?.length) return findings;
     const blocking = (openThreads ?? []).filter(threadBlocks);
-    const rated = await rate('blockers', findings.filter(f => mayBeLowered(f, config.review?.rules) && !restatesBlocker(f, priorRounds ?? [], blocking)));
-    return findings.map(f => {
+    const mayLower = (f: Finding): boolean => mayBeLowered(f, config.review?.rules) && !restatesBlocker(f, priorRounds ?? [], blocking);
+    const capped = findings.map(f => (mayLower(f) ? capOutsideCode(f) : f));
+    const rated = await rate('blockers', capped.filter(mayLower));
+    return capped.map(f => {
       const rating = rated.get(f);
       return rating ? withBlockerRating(f, rating) : f;
     });
   };
-  const graded = await rateBlockers(finalFindings);
+  // After `markPreExisting`, whose tag on a warning would let that warning hold nothing.
+  const graded = await lowerBlockers(finalFindings);
   const regraded = new Map(graded.filter((f, i) => f !== finalFindings[i]).map(f => [findingKey(f), f]));
   allJudgedFindings = allJudgedFindings?.map(f => f.severity === 'blocker' ? regraded.get(findingKey(f)) ?? f : f);
   finalFindings = graded;
@@ -2430,7 +2433,7 @@ export async function runReview(
           originsOf(readerBlockers),
         ]))
         : readerBlockers).filter(f => f.severity !== 'ignore'), () => undefined);
-      const refuted = await rateBlockers(attributed.posted);
+      const refuted = await lowerBlockers(attributed.posted);
       unpostedPreExisting = [...unpostedPreExisting, ...attributed.unposted];
       const restated = (await foldIntoEarlierFindings(refuted, earlier, earlierWrap?.client)).map(guard);
       const foldWrap = clients.dedup && lateUsage({ client: clients.dedup, fallback: clients.fallbacks?.dedup }, 'dedup');

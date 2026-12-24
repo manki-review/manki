@@ -259,7 +259,8 @@ export function votedDown(f: Pick<Finding, 'gradePath'> & { severity?: FindingSe
 
 /**
  * Marks a finding on lines outside every hunk of the PR's diff, which never blocks unless it is a security finding. It
- * also marks a finding whose failure the origin checks found at the PR's base by `foundOnBase`, which never blocks.
+ * also marks a finding whose failure the origin checks found at the PR's base by `foundOnBase`, which never blocks. A
+ * warning with it holds no approval.
  */
 export const PRE_EXISTING_TAG = 'pre-existing' as const;
 /** Marks a blocker posted as a warning because nothing cited the lines that prove it. */
@@ -1061,14 +1062,13 @@ export function gradeStep(finding: Finding, to: FindingSeverity, by: GradeChange
 
 /**
  * Returns the blocker `finding` as a guarded warning (`isGuardedFinding`), which holds the approval until a fix or someone
- * allowed to clear it clears it. Its cell moves to `judgeCell`, so a later round does not restate the blocker from it.
+ * allowed to clear it clears it. So it loses `PRE_EXISTING_TAG`, with which it would hold nothing. Its cell moves to
+ * `judgeCell`, so a later round does not restate the blocker from it.
  */
 export function asGuardedWarning(finding: Finding, by: GradeChange, reason: string): Finding {
-  const { cell, ...rest } = finding;
-  return {
-    ...rest, ...gradeStep(finding, 'warning', by, reason), ...(cell && { judgeCell: cell }),
-    ...(!isGuardedFinding(finding.tags, finding.reviewers) && { tags: [...(finding.tags ?? []), DISPROVED_TAG] }),
-  };
+  const { cell, tags = [], ...rest } = finding;
+  const kept = [...tags.filter(tag => tag !== PRE_EXISTING_TAG), ...(isGuardedFinding(tags, finding.reviewers) ? [] : [DISPROVED_TAG])];
+  return { ...rest, ...gradeStep(finding, 'warning', by, reason), ...(cell && { judgeCell: cell }), ...(kept.length > 0 && { tags: kept }) };
 }
 
 /** Returns the highest grade a finder gave `finding` or a duplicate merged into it, or the lowest one with `lowest`. */
@@ -1398,11 +1398,13 @@ export function confirmsCodePath(check: Refutation, finding: Pick<Finding, 'doub
 /**
  * Returns the first premise the defect of `finding` rests on that no code in reach can show (`outsideCode`), such as how
  * a runner is set up, while no check confirmed the defect. No push can settle such a finding, only a person who knows.
+ * A `drop` premise is the judge's reason to drop the finding, and only a check that disproved it from code brings the
+ * finding back, so it never counts here.
  */
 export function outsideCodePremise(finding: Pick<Finding, 'doubts' | 'refutation' | 'pairRefutation'>): string | undefined {
   const checks = [finding.refutation, finding.pairRefutation].filter((r): r is Refutation => !!r);
   if (checks.some(check => asAnswered(check).defect === 'confirmed')) return undefined;
-  return checks.flatMap(check => openPremises(check, finding)).find(p => p.outsideCode)?.premise;
+  return checks.flatMap(check => openPremises(check, finding)).find(p => p.outsideCode && premiseDecides(p, finding) !== 'drop')?.premise;
 }
 
 /**

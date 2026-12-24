@@ -7,7 +7,7 @@ import { sanitizeForPromptEmbed } from './memory';
 import { citedCode } from './other-finder';
 import { LLMClient, NotStartedError } from './providers';
 import { changeSection, citedChanges } from './refute';
-import { asGuardedWarning, Finding, gradedByRule, gradeStep, Importance, IMPORTANCE_SCORES, isGuardedFinding, isImportance, isSecurityFinding, ParsedDiff, PRE_EXISTING_TAG, RulesMode, SCOPE_READER_NAME, wouldBlockIfTrue } from './types';
+import { asGuardedWarning, Finding, gradedByRule, Importance, IMPORTANCE_SCORES, isGuardedFinding, isImportance, isSecurityFinding, ParsedDiff, PRE_EXISTING_TAG, RulesMode, SCOPE_READER_NAME, wouldBlockIfTrue } from './types';
 import { safeTruncate, sendWithParseRetry } from './utils';
 import { UNTRUSTED_CONTENT_RULE } from './writing-rules';
 
@@ -168,8 +168,8 @@ export function withImportance(finding: Finding, importance: Importance, cutOff:
 }
 
 /**
- * Whether the rating may lower `finding`: a blocker that is no tool alert, no open lead and not `gradedByRule` under
- * `rules`, since the grade of those does not rest on how much harm the finding does.
+ * Whether a step after the pre-existing tag may lower `finding`: a blocker that is no tool alert, no open lead and not
+ * `gradedByRule` under `rules`, since the grade of those does not rest on how much harm the finding does.
  */
 export function mayBeLowered(finding: Finding, rules?: RulesMode): boolean {
   return finding.severity === 'blocker' && !finding.toolSource && !finding.lead && !gradedByRule(finding, rules);
@@ -181,6 +181,8 @@ const LOWERED_FOR = {
   matters: 'a separate rating found too little harm in it',
   overall: 'a separate rating found it too rare and too small',
 } as const;
+/** Why `introduced` lowers a blocker outside the diff, which the origin checks leave out. */
+const LOWERED_FOR_PLACE = 'it sits on code this PR did not change, and a separate rating found it mostly older than this PR';
 
 /**
  * Returns the score that lowers the blocker `finding`, or undefined when it stays a blocker.
@@ -201,15 +203,15 @@ function loweringScore(finding: Finding, { introduced, matters, overall }: Impor
 }
 
 /**
- * Returns the blocker `finding` with the scores of `rating`, as a warning when a score lowers it (`loweringScore`). The
- * warning is guarded, since the rating reads code the PR author wrote, which can try to steer it. Only an old problem on
- * code this PR did not change becomes a pre-existing warning instead, which holds nothing.
+ * Returns the blocker `finding` with the scores of `rating`, as a guarded warning when a score lowers it
+ * (`loweringScore`). The rating reads code the PR author wrote, which can try to steer it, so no answer of the author
+ * clears that warning.
  */
 export function withBlockerRating(finding: Finding, rating: Rating): Finding {
   const score = loweringScore(finding, rating.scores);
   const rated = { ...finding, importance: importanceOf(rating, score) };
   if (!score) return rated;
-  core.info(`Posting blocker "${finding.title}" on ${finding.file}:${finding.line} as a warning: ${LOWERED_FOR[score]} (${IMPORTANCE_SCORES.map(name => `${name} ${rating.scores[name]}`).join(', ')})`);
-  if (score !== 'introduced' || !finding.tags?.includes(PRE_EXISTING_TAG)) return asGuardedWarning(rated, 'rating', LOWERED_FOR[score]);
-  return { ...rated, ...gradeStep(finding, 'warning', 'pre_existing', 'it sits on code this PR did not change, and a separate rating found it older than this PR'), originalSeverity: finding.originalSeverity ?? 'blocker' };
+  const reason = score === 'introduced' && finding.tags?.includes(PRE_EXISTING_TAG) ? LOWERED_FOR_PLACE : LOWERED_FOR[score];
+  core.info(`Posting blocker "${finding.title}" on ${finding.file}:${finding.line} as a warning: ${reason} (${IMPORTANCE_SCORES.map(name => `${name} ${rating.scores[name]}`).join(', ')})`);
+  return asGuardedWarning(rated, 'rating', reason);
 }
