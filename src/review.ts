@@ -3931,8 +3931,9 @@ function judgeToolSteps(config: ReviewConfig, clients: ReviewClients, canReadHea
  * It takes the finding's code fix only when it has none and both sit on one line of one file, since a one-line fix
  * replaces the line its comment sits on. A title the blocker's does not contain is added to its description, with its
  * file and line when it sits in another file, so a second defect folded in by mistake still shows.
- * When the finding rests on an `outsideCodePremise`, a blocker no check confirmed takes that premise with its checks, for
- * `capOutsideCode` to read. The reader sees no doubt of the judge's, so it cannot have settled one.
+ * When the finding rests on an `outsideCodePremise`, the blocker takes that premise with its checks, for `capOutsideCode`
+ * to read, unless a check confirmed the blocker or another finding folded into it. The reader sees no doubt of the
+ * judge's, so it cannot have settled one.
  */
 async function foldIntoReaderBlockers(findings: Finding[], blockers: Finding[], dedup: LLMClient | undefined): Promise<{ findings: Finding[]; blockers: Finding[]; folds: Array<[string, string]> }> {
   const merged = blockers.map(b => ({ ...b }));
@@ -3949,7 +3950,7 @@ async function foldIntoReaderBlockers(findings: Finding[], blockers: Finding[], 
     if (!blocker.suggestedFix && f.suggestedFix && f.file === blocker.file && f.line === blocker.line) blocker.suggestedFix = f.suggestedFix;
     folds.push([findingKey(f), findingKey(blocker)]);
     core.info(`Folded ${f.severity} "${f.title}" into the verdict reader's blocker "${blocker.title}"`);
-    if (blocker.severity === 'blocker' && outsideCodePremise(f) && !confirmedByCheck(blocker)) {
+    if (blocker.severity === 'blocker' && outsideCodePremise(f) && ![blocker, ...findings.filter((_, j) => matched[j] === index)].some(confirmedByCheck)) {
       Object.assign(blocker, { doubts: f.doubts, refutation: f.refutation, pairRefutation: f.pairRefutation });
     }
     return false;

@@ -538,7 +538,7 @@ A declined blocker is posted as a warning, and its `gradePath` step `other_finde
 
 A blocker stops the merge, so it has to be a problem that can happen, that this PR causes and that does real harm. The judge decides all three in one reading. Two later steps read them again, and a blocker that does not hold up is posted as a warning.
 
-**No code can show it.** The refuter answers a premise `outside_code` when it depends on something outside the code, such as how a build machine is set up. When the defect of a blocker rests on such a premise and no check confirmed the defect, the blocker is posted as a warning, also a security finding. No push could settle it, only someone who knows the answer. A check that confirms only a premise, such as that normal use reaches the code, does not keep it a blocker.
+**No code can show it.** The refuter answers a premise `outside_code` when it depends on something outside the code, such as how a build machine is set up. When the defect of a blocker rests on such a premise and no check confirmed the defect, the blocker is posted as a warning. No push could settle it, only someone who knows the answer. A check that confirms only a premise, such as that normal use reaches the code, does not keep it a blocker.
 
 **A separate rating finds it old or small.** After the refuter, the origin checks and the vote, one call on the judge's model rates every blocker with the four scores [a warning gets](#the-importance-of-a-warning): how easily it is triggered, how clearly this PR introduces it, how much it matters when it happens, and the whole finding. The call shows no severity, no reporter and no check, and it has no tools. It lowers a blocker for one of two reasons:
 
@@ -547,7 +547,7 @@ A blocker stops the merge, so it has to be a problem that can happen, that this 
 
 Example: a comment that names the wrong default is a true finding, but with harm 3 and 4 as a whole it is posted as a warning. A blocker that does more harm is never lowered for being rare, since someone outside can cause a rare case on purpose.
 
-The PR author writes the code the rating reads, so no score lowers a security finding, such as an exposed token or a command built from outside input. The exceptions are the two classes a doubt already [holds down like any other finding](#severity-tiers): resource exhaustion and a check gap.
+The PR author writes the code both steps read, so neither lowers a security finding, such as an exposed token or a command built from outside input. The exceptions are the two classes a doubt already [holds down like any other finding](#severity-tiers): resource exhaustion and a check gap.
 
 A blocker lowered in either way is guarded like one a check disproved: it holds the approval until a fix, or someone other than the PR author with write access, clears its thread. Text in the code that steers the refuter or the rating can then at most turn a blocker into a warning the author cannot clear. So a lowered security finding on code outside the PR's change loses its pre-existing mark, since a finding with that mark holds nothing. The fold of a lowered finding says why it does not block.
 

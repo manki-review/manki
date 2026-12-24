@@ -401,7 +401,7 @@ export interface Finding {
   soleHeld?: true;
   /**
    * Set on a security finding when the judge puts it in a class that a doubt holds down like any other finding, a cost or
-   * an input form that gets past a check. Without it, the rating never lowers a security blocker.
+   * an input form that gets past a check. Without it, a security blocker gets no second look (`mayBeLowered`).
    */
   doubtHeldClass?: true;
   /** Each change of the finding's severity after the reviewer graded it, in order, with what changed it. */

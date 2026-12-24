@@ -4948,10 +4948,6 @@ describe('runReview', () => {
         // Any wrong result in a critical area is severe, but one the PR did not cause still does not block.
         [blocker('Little harm in a critical area', 14, { file: 'src/ledger.ts' }), [1, 1, 9, 1]],
         [blocker('Old in a critical area', 15, { file: 'src/ledger.ts', ...origin('pre_existing') }), [9, 9, 5, 9], 'i'],
-        // The PR author writes the code the rating reads, so no score lowers a security finding of any other class.
-        [blocker('Serious security', 23, security), [1, 1, 9, 1]],
-        [blocker('Serious security, old by the check', 25, { ...security, ...origin('pre_existing') }), [1, 1, 1, 1]],
-        [blocker('Serious security in old code', 26, oldCode), [1, 1, 1, 1]],
         [blocker('Old by one check', 17, origin('pre_existing')), [9, 9, 5, 9], 'i'],
         [blocker('Old by no agreement', 18, origin('unsure', 'introduced')), [9, 9, 5, 9], 'i'],
         // The rating alone never makes a problem old, and its other scores do not count once it does.
@@ -4963,13 +4959,15 @@ describe('runReview', () => {
       ];
       const scores = Object.fromEntries(rows.map(([f, score]) => [f.title, score]));
       // A blocker no code can settle is lowered before the rating, so the call does not show it.
-      const unsettled = [blocker('No code shows it', 24, unshown), blocker('No code shows it on old code', 61, { ...oldCode, ...unshown })];
-      const { result, asked } = await run([...rows.map(([f]) => f), ...unsettled], message => reply(message, scores), {
+      const unsettled = [blocker('No code shows it', 24, unshown), blocker('No code shows it on old code', 61, { ...oldCode, ...held, ...unshown })];
+      // The PR author writes the code these steps read, so none of them sees or lowers a security finding of any other class.
+      const serious = [security, { ...security, ...origin('pre_existing') }, { ...security, ...unshown }, oldCode].map((overrides, i) => blocker(`Serious security ${i}`, 100 + 10 * i, overrides));
+      const { result, asked } = await run([...rows.map(([f]) => f), ...unsettled, ...serious], message => reply(message, scores), {
         config: makeConfig({ review: { critical_paths: ['src/ledger.ts'] } }), diff: diffChanging('src/a.ts', 'src/ledger.ts'),
       });
       expect(asked.map(a => titlesIn(a.message).sort())).toEqual([rows.map(([f]) => f.title).sort()]);
       for (const hidden of ['blocker', 'Finder Alpha', 'severe']) expect(asked[0].message).not.toContain(hidden);
-      for (const [{ title, tags = [] }, given, reason] of [...rows, ...unsettled.map(f => [f, undefined, 'no code'] as const)]) {
+      for (const [{ title, tags = [] }, given, reason] of [...rows, ...unsettled.map(f => [f, undefined, 'no code'] as const), ...serious.map(f => [f, undefined, undefined] as const)]) {
         const found = result.findings.find(f => f.title === title)!;
         const [trigger, matters, introduced, overall] = given ?? [];
         expect([title, found.severity, found.importance]).toEqual([title, reason ? 'warning' : 'blocker', given && { trigger, matters, introduced, overall, reason: reason ?? 'Few callers get there.' }]);
@@ -4979,7 +4977,7 @@ describe('runReview', () => {
         // The judge's log shows the grade the round posts.
         expect(result.allJudgedFindings?.find(f => f.title === title)?.severity).toBe(found.severity);
       }
-      expect(result.findings.filter(f => f.tags?.includes(PRE_EXISTING_TAG)).map(f => f.title)).toEqual(['Serious security in old code', 'Old code the PR exposes']);
+      expect(result.findings.filter(f => f.tags?.includes(PRE_EXISTING_TAG)).map(f => f.title)).toEqual(['Old code the PR exposes', 'Serious security 3']);
       expect(result.findings.find(f => f.title === 'Old code')?.gradePath).toEqual([{ from: 'blocker', to: 'warning', by: 'rating', reason: 'it sits on code this PR did not change, and a separate rating found it mostly older than this PR' }]);
       expect(postedRecord(result).findings.entries.find(e => e.title === 'Little harm')).toMatchObject({ severity: 'warning', tags: expect.arrayContaining([DISPROVED_TAG]), importance: { matters: 4, reason: 'm' }, gradePath: [{ from: 'blocker', to: 'warning', by: 'rating', reason: 'a separate rating found too little harm in it' }] });
 
@@ -5053,10 +5051,13 @@ describe('runReview', () => {
       const judged = warning('A warning no code shows', 24, unshown);
       const small = blocker('Little harm', 24);
       const serious = warning('A token leaks', 25, { tags: ['security'] });
+      const shown = warning('A check shows it', 24, { refutation: { outcome: 'confirmed', defect: 'confirmed', reason: 'r', files: ['src/a.ts'], codeDigest: 'abc' } });
       // The scores are those of the reader's blocker, and the last column is the step that lowers it.
       const rows: Array<[outcome: string, findings: Finding[], scores: Scores, step?: 'outside_code' | 'rating' | 'refutation', options?: Parameters<typeof run>[2]]> = [
         // It asks a question no code can settle again, until its own check confirms the defect.
         ['unsettled', [open], high, 'outside_code'], ['unsettled', [judged], high, 'outside_code'], ['confirmed', [open], high],
+        // Nor does it once a check confirmed a finding that names the same problem, or when that one is a serious security finding.
+        ['unsettled', [shown, open], high], ['unsettled', [open, shown], high], ['unsettled', [{ ...judged, tags: ['security'] }], high],
         // Once its own check disproved it, that answer stands.
         ['disproved', [judged], high, 'refutation'],
         // It is rated in its own words, and the security tag of any finding it repeats keeps it.
@@ -5072,9 +5073,12 @@ describe('runReview', () => {
         expect([row, result.outcome, grades, found.gradePath?.map(({ by }) => by)]).toEqual([row, step ? 'READY' : 'ADDRESS_FIRST', { 'Named again': step ? 'warning' : 'blocker' }, step && [step]]);
         expect(found.description).toBe(['It goes wrong.', ...findings.map(f => `Also reported as: ${f.title}`)].join('\n\n'));
         // A lowered one holds the approval, and only an open question replaces the answer of its own check.
-        const asks = outcome === 'unsettled' && findings.some(f => f.refutation);
+        const asks = outcome === 'unsettled' && findings.some(f => f.refutation) && !findings.includes(shown);
         expect([row, outsideCodePremise(found), holdsApproval(found), found.refutation?.outcome]).toEqual([row, asks ? 'The runner keeps its disk' : undefined, !!step, outcome]);
       }
+      // A check that confirmed a finding about another problem settles nothing here.
+      const apart = await run([judged, { ...shown, file: 'src/b.ts' }], () => 'no', { diff: diffChanging('src/a.ts', 'src/b.ts') }, undefined, undefined, { judge: judge('unsettled', high), dedup: dedupSaying(true) });
+      expect(apart.grades).toEqual({ 'Named again': 'warning', 'A check shows it': 'warning' });
 
       // The question lowers no blocker that may restate one an earlier round raised, until the dedup model tells the two apart.
       const before = postedRecord((await run([blocker('Raised earlier', 28)], () => 'no')).result);
