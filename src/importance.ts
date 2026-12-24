@@ -166,9 +166,9 @@ export function withImportance(finding: Finding, importance: Importance, cutOff:
 }
 
 /**
- * Whether a step after the pre-existing tag may lower `finding`: a blocker that is no tool alert, no open lead and not
+ * Whether the rating may lower `finding`: a blocker that is no tool alert, no open lead and not
  * `gradedByRule` under `rules`, since the grade of those does not rest on how much harm the finding does. A security
- * finding stays too, unless the judge gave it a `doubtHeldClass`, since the PR author writes the code these steps read.
+ * finding stays too, unless the judge gave it a `doubtHeldClass`, since the PR author writes the code the rating reads.
  * So does a blocker only the verdict reader found, since only the judge says whether a problem is a security one.
  */
 export function mayBeLowered(finding: Finding, rules?: RulesMode): boolean {

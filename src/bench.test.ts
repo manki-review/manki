@@ -547,7 +547,7 @@ describe('scoreRun', () => {
       blocker('Out of view', { otherFinderVote: vote('not_shown', notShown, cite(true)) }),
       makeFinding({ title: 'Major', severity: 'note', importance: { overall: 8, trigger: 8, introduced: 9, matters: 7 } }),
       // The steps that lower a blocker after the vote leave the grade the vote saw.
-      ...(['outside_code', 'rating'] as const).map(by => makeFinding({ title: `Lowered by ${by}`, severity: 'warning', gradePath: [step('blocker', 'warning', by)], otherFinderVote: vote('backs', cite(true), cite(true)) })),
+      ...(['own_fix', 'rating'] as const).map(by => makeFinding({ title: `Lowered by ${by}`, severity: 'warning', gradePath: [step('blocker', 'warning', by)], otherFinderVote: vote('backs', cite(true), cite(true)) })),
     ];
     const review = makeReview('ADDRESS_FIRST', findings);
     review.result.verdictReason = 'required_present';
@@ -592,7 +592,7 @@ describe('scoreRun', () => {
       { finderGrade: 'blocker', gradePath: [{ from: 'blocker', to: 'warning', by: 'other_finder' }], raisedBy: ['finder'], finders: ['reviewer'], soleFinder: true, vote: { grade: 'blocker', answer: 'declines', trigger: 'held', result: 'missed' } },
       { finderGrade: 'blocker', raisedBy: ['finder'], finders: ['reviewer'], vote: { grade: 'blocker', answer: 'not_shown', trigger: 'not_shown', result: 'held' } },
       { finderGrade: 'note', raisedBy: ['finder'], finders: ['reviewer'], importance: { overall: 8, trigger: 8, introduced: 9, matters: 7 } },
-      ...['outside_code', 'rating'].map(by => ({ finderGrade: 'blocker', gradePath: [{ from: 'blocker', to: 'warning', by }], raisedBy: ['finder'], finders: ['reviewer'], vote: { grade: 'blocker', answer: 'backs', trigger: 'held', result: 'held' } })),
+      ...['own_fix', 'rating'].map(by => ({ finderGrade: 'blocker', gradePath: [{ from: 'blocker', to: 'warning', by }], raisedBy: ['finder'], finders: ['reviewer'], vote: { grade: 'blocker', answer: 'backs', trigger: 'held', result: 'held' } })),
     ]);
     expect(score.leftOut).toEqual([{ title: 'Minor', file: 'src/minor.rs', line: 9, importance: { overall: 3, trigger: 2, introduced: 9, matters: 4 } }]);
     expect(score.findings.map(f => f.title)).not.toContain('Minor');

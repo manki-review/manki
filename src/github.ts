@@ -7,7 +7,7 @@ import * as github from '@actions/github';
 import { assertWritesAllowed } from './abort';
 import { isAllowedAccount } from './auth';
 import { changedKeys, DEFAULT_NOTES, fallbackConfig, loadConfig, readClosedPaths } from './config';
-import { AgentProgressEntry, ApprovalRecord, RecordOnlyReason, SideCheckKind, agreedOutcome, oneCheckOnBase, sameOnBase, confirmsAll, confirmsCodePath, confirmsDefect, openCodePremise, outsideCodePremise, leftOutUnproven, BinaryFile, CHECK_STATUSES, ConfigSource, DashboardData, DisprovedFinding, FOLLOW_UP_TAG, Finding, PRE_EXISTING_TAG, Refutation, RefutationOutcome, FINDING_CATEGORIES, FINDING_EFFORTS, FindingFingerprintEntry, FindingSeverity, ParsedDiff, RelatedRelation, RelatedWork, ReviewMetadata, RoundDependencySource, ReviewResult, RulesMode, RoundRelatedRepo, PostedPlace, RoundContext, RoundScope, ScopeTopic, SplitFile, SplitItem, isScopeSplit, isScopeThread, RoundOutcome, RoundUsage, ReviewConfig, ReviewVerdict, SCOPE_READER_NAME, VerdictReport, RoundDiffExcludedFile, StaticSignal, VALID_PR_TYPES, VerdictTraceEntry, TestGuide, isBlockingSeverity, isSecurityFinding, canLeaveOut, UNPOSTED_REASONS } from './types';
+import { AgentProgressEntry, ApprovalRecord, RecordOnlyReason, SideCheckKind, agreedOutcome, oneCheckOnBase, sameOnBase, confirmsAll, confirmsCodePath, confirmsDefect, openCodePremise, leftOutUnproven, BinaryFile, CHECK_STATUSES, ConfigSource, DashboardData, DisprovedFinding, FOLLOW_UP_TAG, Finding, PRE_EXISTING_TAG, Refutation, RefutationOutcome, FINDING_CATEGORIES, FINDING_EFFORTS, FindingFingerprintEntry, FindingSeverity, ParsedDiff, RelatedRelation, RelatedWork, ReviewMetadata, RoundDependencySource, ReviewResult, RulesMode, RoundRelatedRepo, PostedPlace, RoundContext, RoundScope, ScopeTopic, SplitFile, SplitItem, isScopeSplit, isScopeThread, RoundOutcome, RoundUsage, ReviewConfig, ReviewVerdict, SCOPE_READER_NAME, VerdictReport, RoundDiffExcludedFile, StaticSignal, VALID_PR_TYPES, VerdictTraceEntry, TestGuide, isBlockingSeverity, isSecurityFinding, canLeaveOut, UNPOSTED_REASONS } from './types';
 import { holdsLines } from './code-window';
 import { dynamicFence, fenceText } from './fence';
 import { MANKI_VERSION } from './version';
@@ -4134,15 +4134,11 @@ function refutationParts(finding: Finding, links: CodeLinks, known: readonly str
 
 /** Returns the label, the reason and the detail for the step that made a guarded warning of the blocker `finding`. A disproof has none here, since its own part says it. */
 function lowering(finding: Finding): { label: string; why: string; detail?: string } | undefined {
-  const step = finding.gradePath?.find(s => s.from === 'blocker' && ['other_finder', 'outside_code', 'rating'].includes(s.by));
+  const step = finding.gradePath?.find(s => s.from === 'blocker' && ['other_finder', 'rating'].includes(s.by));
   if (step?.by === 'other_finder') {
     const vote = finding.otherFinderVote;
     const misquoted = !!vote && [vote.trigger, vote.result].some(line => line.line && !line.held);
     return { label: 'Asked the other finder', why: `A finder that had not reported this ${misquoted ? 'could not point to the code where this goes wrong' : 'cited no trigger and result in normal use'}` };
-  }
-  if (step?.by === 'outside_code') {
-    const premise = outsideCodePremise(finding);
-    return { label: 'Open question', why: 'No code Manki can read shows whether this happens', ...(premise && { detail: `It depends on this: ${premise}` }) };
   }
   return step && { label: 'Rated separately', why: `${step.reason![0].toUpperCase()}${step.reason!.slice(1)}`, detail: finding.importance?.reason };
 }

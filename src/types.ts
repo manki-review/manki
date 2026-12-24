@@ -1042,7 +1042,7 @@ export interface RoundSlicing {
 /** What changed a finding's severity. */
 export type GradeChange =
   | 'judge' | 'rule' | 'unproven' | 'build_claim' | 'refutation' | 'in_pr_suppression' | 'own_proposal' | 'ratchet'
-  | 'resolved_thread' | 'pre_existing' | 'own_fix' | 'other_finder' | 'unconfirmed_raise' | 'outside_code' | 'rating';
+  | 'resolved_thread' | 'pre_existing' | 'own_fix' | 'other_finder' | 'unconfirmed_raise' | 'rating';
 
 /** One change of a finding's severity. */
 export interface GradeStep {
@@ -1180,8 +1180,7 @@ export interface PremiseCheck {
   outcome: RefutationOutcome;
   /**
    * Set when the refuter answered that the premise depends on something no code in reach can show, such as how a model
-   * or a peer behaves. Its `outcome` is then `unsettled` for every grade, doubt and hold. Only `confirmsCodePath` and
-   * `outsideCodePremise` read it.
+   * or a peer behaves. Its `outcome` is then `unsettled` for every grade, doubt and hold. Only `confirmsCodePath` reads it.
    */
   outsideCode?: true;
   /** Set on a confirmation that rests on outside behavior. A `drop` premise, whose confirmation counts against the finding, keeps its outcome. */
@@ -1398,18 +1397,6 @@ function openPremises(check: Refutation, finding: Pick<Finding, 'doubts'>): Prem
  */
 export function confirmsCodePath(check: Refutation, finding: Pick<Finding, 'doubts'>): boolean {
   return check.defect === 'confirmed' && openPremises(check, finding).every(p => p.outsideCode);
-}
-
-/**
- * Returns the first premise the defect of `finding` rests on that no code in reach can show (`outsideCode`), such as how
- * a runner is set up, while no check confirmed the defect. No push can settle such a finding, only a person who knows.
- * A `drop` premise is the judge's reason to drop the finding, and only a check that disproved it from code brings the
- * finding back, so it never counts here.
- */
-export function outsideCodePremise(finding: Pick<Finding, 'doubts' | 'refutation' | 'pairRefutation'>): string | undefined {
-  const checks = [finding.refutation, finding.pairRefutation].filter((r): r is Refutation => !!r);
-  if (checks.some(check => asAnswered(check).defect === 'confirmed')) return undefined;
-  return checks.flatMap(check => openPremises(check, finding)).find(p => p.outsideCode && premiseDecides(p, finding) !== 'drop')?.premise;
 }
 
 /**
