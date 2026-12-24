@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 
 import { holdsLines } from './code-window';
-import { oldLineOf } from './diff';
+import { movedFrom, oldLineOf } from './diff';
 import { extractJSON } from './json';
 import { readBaseText, readFileInRoot } from './mcp-server';
 import { sanitizeForPromptEmbed } from './memory';
@@ -153,11 +153,11 @@ function parseOrigin(text: string): Omit<RawOrigin, 'model'> {
  * base `commit` holds are kept. A `pre_existing` answer stands only when it cites a line of the finding's own file at the
  * head, and every `base` line it cites is at the base. On a flagged line the PR left unchanged, one of those must lie in
  * the flagged line's base file, within `NEAR_FLAGGED_LINES` lines of its place there, and that place must hold the same
- * text. On any other line, one must be a line of the finding's own file at
- * the base, so a finding in a file the PR added never stands. Any doubt makes it `unsure`, as does a workspace without a
- * base and a message whose list of other changed files is cut, since a change it leaves out looks the same at the base.
- * A `pre_existing` answer keeps its `fixedElsewhere` line only when the head holds it, the PR added or changed it
- * (`citesChangedLine`), and it is not the flagged line.
+ * text. On any other line, one must be a line of the finding's own file at the base, or lie that near to a place the PR
+ * moved the line from (`movedFrom`). So a finding on new code in a file the PR added never stands. Any doubt makes it
+ * `unsure`, as does a workspace without a base and a message whose list of other changed files is cut, since a change it
+ * leaves out looks the same at the base. A `pre_existing` answer keeps its `fixedElsewhere` line only when the head holds
+ * it, the PR added or changed it (`citesChangedLine`), and it is not the flagged line.
  */
 async function checkLines(raw: RawOrigin, finding: Finding, workspace: string, diff: ParsedDiff | undefined, excludedPaths: readonly string[], related?: RelatedRepoTools): Promise<OriginAnswer> {
   const { verdict: claimed, reason, model } = raw;
@@ -168,18 +168,18 @@ async function checkLines(raw: RawOrigin, finding: Finding, workspace: string, d
   const held = excludePaths && commit ? await linesAtBase(workspace, cited, excludePaths) : [];
   const base = held.map(h => h.location);
   const at = flaggedLineAtBase(finding, diff, excludedPaths);
+  const file = readFileInRoot(workspace, finding.file);
+  const flagged = file && file !== 'too large' ? file.lines[finding.line - 1]?.trim() : undefined;
+  const citesPlace = (place: { file: string; line: number }): boolean => flagged !== undefined && held.some(h => {
+    const [start, end] = locationLines(h.location);
+    return locationFile(h.location) === place.file && start - NEAR_FLAGGED_LINES <= place.line && place.line <= end + NEAR_FLAGGED_LINES && h.fileLines[place.line - 1]?.trim() === flagged;
+  });
   const citesFlaggedLine = (): boolean => {
-    if (!at) {
-      const changed = diff?.files.find(f => f.path === finding.file);
-      const basePath = changed && changed.changeType !== 'added' ? changed.oldPath ?? changed.path : undefined;
-      return !!basePath && held.some(h => locationFile(h.location) === basePath);
-    }
-    const file = readFileInRoot(workspace, finding.file);
-    const flagged = file && file !== 'too large' ? file.lines[finding.line - 1] : undefined;
-    return flagged !== undefined && held.some(h => {
-      const [start, end] = locationLines(h.location);
-      return locationFile(h.location) === at.file && start - NEAR_FLAGGED_LINES <= at.line && at.line <= end + NEAR_FLAGGED_LINES && h.fileLines[at.line - 1] === flagged;
-    });
+    if (at) return citesPlace(at);
+    const changed = diff?.files.find(f => f.path === finding.file);
+    if (!diff || !changed) return false;
+    const basePath = changed.changeType === 'added' ? undefined : changed.oldPath ?? changed.path;
+    return held.some(h => locationFile(h.location) === basePath) || movedFrom(diff, changed, finding.line).some(citesPlace);
   };
   const cut = namedChangedPaths(finding, diff, excludedPaths).unnamed > 0;
   const proven = !cut && !!commit && head.some(location => locationFile(location) === finding.file) && base.length > 0 && base.length === cited.length && citesFlaggedLine();

@@ -578,6 +578,40 @@ export function oldLineOf(file: DiffFile, line: number, from: 'new' | 'old' = 'n
   return line + shift;
 }
 
+// As many letters and digits as `git diff --color-moved` asks of a moved block.
+const MIN_MOVED_CHARS = 20;
+// Keeps the search cheap in a diff with many equal lines.
+const MAX_MOVED_NEIGHBORS = 50;
+
+/**
+ * Returns the places the added `line` of `file` may have been moved from, as old paths and lines. Each is a line `diff`
+ * removes with the same text, apart from the indentation. A line with letters or digits must have moved along next to it,
+ * and all of them together must hold `MIN_MOVED_CHARS` letters and digits. A text the PR adds more often than it removes
+ * has no such place, since at least one of those lines is new or a copy and nothing says which.
+ */
+export function movedFrom(diff: ParsedDiff, file: DiffFile, line: number): Array<{ file: string; line: number }> {
+  const added = addedLines(file);
+  const text = added.get(line)?.trim();
+  if (text === undefined) return [];
+  const chars = (content: string): number => content.replace(/[^\p{L}\p{N}]/gu, '').length;
+  const times = (sides: Array<ReadonlyMap<number, string>>): number => sides.flatMap(lines => [...lines.values()]).filter(content => content.trim() === text).length;
+  const removals = diff.files.map(other => ({ path: other.oldPath ?? other.path, removed: removedOldLines(other) }));
+  if (times(diff.files.map(other => addedLines(other))) > times(removals.map(({ removed }) => removed))) return [];
+  return removals.flatMap(({ path, removed }) => [...removed].flatMap(([oldLine, oldText]) => {
+    if (oldText.trim() !== text) return [];
+    let around = 0;
+    const moved = (): boolean => around > 0 && chars(text) + around >= MIN_MOVED_CHARS;
+    for (const step of [-1, 1]) {
+      for (let by = step; !moved() && Math.abs(by) <= MAX_MOVED_NEIGHBORS; by += step) {
+        const neighbor = added.get(line + by)?.trim();
+        if (neighbor === undefined || neighbor !== removed.get(oldLine + by)?.trim()) break;
+        around += chars(neighbor);
+      }
+    }
+    return moved() ? [{ file: path, line: oldLine }] : [];
+  }));
+}
+
 /**
  * Returns the lines of the new file that the run of changed lines removing `oldLine` puts in its place, as the first
  * line and the last one, or `undefined` when the diff keeps that line. The last line is one before the first when the
