@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.10.4] - 2026-12-25
+
+Manki blocks fewer pull requests over problems they did not cause or that do little harm. Such a finding is still posted and still holds the approval.
+
+### Review loop and verdicts
+
+- Every blocker gets a second look before it is posted. One that is probably older than the pull request or does little harm becomes a warning, which holds the approval until a push fixes it or someone other than the author with write access clears it. In files under `review.critical_paths`, little harm lowers nothing ([#2185](https://github.com/manki-review/manki/pull/2185), [#2189](https://github.com/manki-review/manki/pull/2189)).
+- The second look never lowers a security finding, except resource exhaustion and a gap in a check. It also never lowers a tool alert, a repeat of an earlier blocker or a blocker only the last reader of the diff found ([#2185](https://github.com/manki-review/manki/pull/2185)).
+- Once a maintainer clears the thread of a warning that was lowered from a blocker, it stays cleared. Until now the same problem was posted again as soon as a finder filed it as a blocker ([#2185](https://github.com/manki-review/manki/pull/2185)).
+- A problem in code that a pull request only moved to another file counts as older than the pull request, once two models find it there. This needs `models.second_refuter` ([#2186](https://github.com/manki-review/manki/pull/2186)).
+
+### Security
+
+- A finding's title, a reason or a path in the job log can no longer run a workflow command, such as `::stop-commands::`. Manki cuts these commands from everything it prints ([#2185](https://github.com/manki-review/manki/pull/2185)).
+
+### Internal
+
+- The benchmark has a setup for Claude Opus 5.6 and Claude Sonnet 5.6 ([#2184](https://github.com/manki-review/manki/pull/2184)).
+- The canary for the reviewer tools names the reason when a run tests nothing, such as a used-up account limit ([#2189](https://github.com/manki-review/manki/pull/2189)).
+
 ## [7.10.3] - 2026-12-22
 
 ### Reviewer groups and models
