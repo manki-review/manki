@@ -7,7 +7,7 @@ import { sanitizeForPromptEmbed } from './memory';
 import { citedCode } from './other-finder';
 import { LLMClient, NotStartedError } from './providers';
 import { changeSection, citedChanges } from './refute';
-import { asGuardedWarning, Finding, gradedByRule, Importance, IMPORTANCE_SCORES, isGuardedFinding, isImportance, isSecurityFinding, ParsedDiff, PRE_EXISTING_TAG, RulesMode, SCOPE_READER_NAME, wouldBlockIfTrue } from './types';
+import { asGuardedWarning, Finding, gradedByRule, Importance, IMPORTANCE_SCORES, isGuardedFinding, isImportance, isSecurityFinding, ParsedDiff, PRE_EXISTING_TAG, RulesMode, SCOPE_READER_NAME, VERDICT_READER_NAME, wouldBlockIfTrue } from './types';
 import { safeTruncate, sendWithParseRetry } from './utils';
 import { UNTRUSTED_CONTENT_RULE } from './writing-rules';
 
@@ -167,15 +167,17 @@ export function withImportance(finding: Finding, importance: Importance, cutOff:
 
 /**
  * Whether a step after the pre-existing tag may lower `finding`: a blocker that is no tool alert, no open lead and not
- * `gradedByRule` under `rules`, since the grade of those does not rest on how much harm the finding does.
+ * `gradedByRule` under `rules`, since the grade of those does not rest on how much harm the finding does. A blocker only
+ * the verdict reader found stays too, since only the judge says whether a problem is a security one.
  */
 export function mayBeLowered(finding: Finding, rules?: RulesMode): boolean {
-  return finding.severity === 'blocker' && !finding.toolSource && !finding.lead && !gradedByRule(finding, rules);
+  return finding.severity === 'blocker' && !finding.toolSource && !finding.lead && !gradedByRule(finding, rules)
+    && finding.reviewers.some(name => name !== VERDICT_READER_NAME);
 }
 
 /** Why a blocker is lowered, by the score that decides it. */
 const LOWERED_FOR = {
-  introduced: 'the check of the base branch leaves open whether this PR caused it, and a separate rating found it mostly older than this PR',
+  introduced: 'the checks of the base branch do not settle whether this PR caused it, and a separate rating found it mostly older than this PR',
   matters: 'a separate rating found too little harm in it',
 } as const;
 /** Why `introduced` lowers a blocker outside the diff, which the origin checks leave out. */

@@ -5000,7 +5000,7 @@ describe('runReview', () => {
       expect([kept.asked, kept.grades]).toEqual([[], { 'Tool alert': 'blocker', Rule: 'blocker', Lead: 'blocker', Open: 'blocker' }]);
     });
 
-    it('rates a lowered blocker again in the next round, and the blockers of the verdict reader', async () => {
+    it('rates a lowered blocker again in the next round, and never one only the verdict reader found', async () => {
       const small = blocker('Small', 10);
       const [low, high]: Scores[] = [[1, 1, 9, 1], [9, 9, 9, 9]];
       const first = await run([small], message => reply(message, { Small: low }));
@@ -5033,33 +5033,39 @@ describe('runReview', () => {
       const far = await run([blocker('Far away', 60)], message => reply(message, { 'Far away': low }), blocking);
       expect(far.grades).toEqual({ 'Far away': 'warning' });
 
-      const verdict = readerNaming('Named late', 90);
-      for (const [scores, outcome, grade] of [[low, 'READY', 'warning'], [high, 'ADDRESS_FIRST', 'blocker']] as const) {
-        const read = await run([], message => reply(message, { 'Named late': scores }), {}, undefined, verdict);
-        expect([read.asked.length, read.result.outcome, read.grades]).toEqual([1, outcome, { 'Named late': grade }]);
-      }
+      // No step says whether a problem only the reader found is a security one, so no score lowers it.
+      const read = await run([], () => 'no', {}, undefined, readerNaming('Named late', 90));
+      expect([read.asked, read.result.outcome, read.grades]).toEqual([[], 'ADDRESS_FIRST', { 'Named late': 'blocker' }]);
     });
 
-    it('leaves a question no code can settle open when the verdict reader names the problem again, until a check confirms it', async () => {
+    it('lowers a blocker of the verdict reader only when a finding of the round names its problem, by what is known of both', async () => {
+      const [low, high]: Scores[] = [[9, 4, 9, 4], [9, 9, 9, 9]];
       const lines = { reason: 'r', proof: ['src/a.ts:26'] };
-      const judge = (outcome: string) => ({ repoTools: true, sendMessage: jest.fn(async (system: string, message: string, options?: { repoTools?: unknown }) => ({
-        content: isRating(system) ? reply(message, { 'Named again': [9, 9, 9, 9] }) : options?.repoTools ? JSON.stringify({ outcome, ...lines, trigger: lines, result: lines }) : readerNaming('Named again', 26),
+      const judge = (outcome: string, scores: Scores) => ({ repoTools: true, sendMessage: jest.fn(async (system: string, message: string, options?: { repoTools?: unknown }) => ({
+        content: isRating(system) ? reply(message, { 'Little harm': low, 'Named again': scores }) : options?.repoTools ? JSON.stringify({ outcome, ...lines, trigger: lines, result: lines }) : readerNaming('Named again', 26),
       })) }) as unknown as LLMClient;
       const open = blocker('No code shows it', 24, unshown);
       const judged = warning('A warning no code shows', 24, unshown);
-      const lowered = ['outside_code'];
-      for (const [outcome, first, grade, steps, options] of [
-        ['unsettled', open, 'warning', lowered], ['unsettled', judged, 'warning', lowered],
-        ['confirmed', open, 'blocker', undefined], ['unsettled', warning('Plain warning', 24), 'blocker', undefined],
+      const small = blocker('Little harm', 24);
+      const serious = warning('A token leaks', 25, { tags: ['security'] });
+      // The scores are those of the reader's blocker, and the last column is the step that lowers it.
+      const rows: Array<[outcome: string, findings: Finding[], scores: Scores, step?: 'outside_code' | 'rating', options?: Parameters<typeof run>[2]]> = [
+        // It asks a question no code can settle again, until its own check confirms the defect.
+        ['unsettled', [open], high, 'outside_code'], ['unsettled', [judged], high, 'outside_code'], ['confirmed', [open], high],
+        // It is rated in its own words, and the security tag of any finding it repeats keeps it.
+        ['confirmed', [small], low, 'rating'], ['confirmed', [small], high], ['unsettled', [warning('Plain warning', 24)], low, 'rating'],
+        ['unsettled', [small, serious], low], ['unsettled', [serious, small], low], ['unsettled', [], low],
         // Without the threads the blocker could restate an earlier one, so it stays.
-        ['unsettled', judged, 'blocker', undefined, { openThreads: null, priorRounds: [makeRoundContext(1)] }],
-      ] as const) {
-        const { result, grades } = await run([first], () => 'no', options as Parameters<typeof run>[2], undefined, undefined, { judge: judge(outcome), dedup: dedupSaying(true) });
+        ['unsettled', [judged], low, undefined, { openThreads: null, priorRounds: [makeRoundContext(1)] }],
+      ];
+      for (const [outcome, findings, scores, step, options] of rows) {
+        const { result, grades } = await run(findings, () => 'no', options, undefined, undefined, { judge: judge(outcome, scores), dedup: dedupSaying(true) });
         const [found] = result.findings;
-        expect([result.outcome, grades, found.gradePath?.map(step => step.by)]).toEqual([grade === 'blocker' ? 'ADDRESS_FIRST' : 'READY', { 'Named again': grade }, steps]);
-        expect(found.description).toBe(`It goes wrong.\n\nAlso reported as: ${first.title}`);
-        // It asks the first finding's question and holds the approval, or keeps the answer of its own check.
-        expect([outsideCodePremise(found), holdsApproval(found), found.refutation?.outcome]).toEqual(grade === 'warning' ? ['The runner keeps its disk', true, 'unsettled'] : [undefined, false, outcome]);
+        const row = [outcome, scores[1], ...findings.map(f => f.title)];
+        expect([row, result.outcome, grades, found.gradePath?.map(({ by }) => by)]).toEqual([row, step ? 'READY' : 'ADDRESS_FIRST', { 'Named again': step ? 'warning' : 'blocker' }, step && [step]]);
+        expect(found.description).toBe(['It goes wrong.', ...findings.map(f => `Also reported as: ${f.title}`)].join('\n\n'));
+        // A lowered one holds the approval, and only an open question replaces the answer of its own check.
+        expect([row, outsideCodePremise(found), holdsApproval(found), found.refutation?.outcome]).toEqual([row, step === 'outside_code' ? 'The runner keeps its disk' : undefined, !!step, outcome]);
       }
     });
   });
@@ -6807,9 +6813,7 @@ describe('runReview', () => {
       return runReview({ ...reading, dedup }, { ...options, diff: diffChanging('src/x.ts'), openThreads: [blockerThreadOf], deadline });
     });
     expect(dedup.sendMessage).not.toHaveBeenCalled();
-    // The question whether the blocker may be lowered is skipped first, which alone ends no round.
-    const late = notStartedRound({ stage: 'dedup' }, 'dedup call', '20s', '30s');
-    expect(unmatched).toMatchObject({ ...late, notStarted: [{ ...late.notStarted[0], agent: 'lowering' }, ...late.notStarted] });
+    expect(unmatched).toMatchObject(notStartedRound({ stage: 'dedup' }, 'dedup call', '20s', '30s'));
     expect(unmatched.rawFindings?.filter(f => f.reviewers.includes('Verdict reader')).map(f => f.title)).toEqual(['File handle leaks']);
     for (const severity of ['warning', 'note'] as const) {
       const lower = await readAgainst(makePriorOpenThread({ title: 'Retry never ends', severity }));

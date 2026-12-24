@@ -179,7 +179,7 @@
 #     security: deep
 #     hot_path: deep
 #     internal: solo
-#   critical_paths: ["src/ledger/**"]   # any wrong result in these paths is severe, for the judge
+#   critical_paths: ["src/ledger/**"]   # any wrong result in these paths is severe, for the judge and the second look
 #   outside_input: "HTTP requests and webhook payloads"   # for the judge
 #   examples:                        # findings from this repo on each side of the bar, for the judge
 #     blocker:

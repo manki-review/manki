@@ -829,7 +829,7 @@ describe('formatFindingComment', () => {
       { scores: { trigger: 5, introduced, matters, overall }, reasons: { introduced: 'The base fails too', matters: 'It costs a\nretry.' } }, false,
     );
     for (const [finding, why] of [
-      [rated(5, 9, 9), 'The check of the base branch leaves open whether this PR caused it, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
+      [rated(5, 9, 9), 'The checks of the base branch do not settle whether this PR caused it, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
       [rated(5, 9, 9, ['security', 'pre-existing']), 'It sits on code this PR did not change, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
       [rated(9, 4, 4), 'A separate rating found too little harm in it, so it does not block. It costs a retry.'],
     ] as const) {

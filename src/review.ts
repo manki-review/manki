@@ -2215,7 +2215,7 @@ export async function runReview(
   const openBlockers = (openThreads ?? []).filter(threadBlocks);
   // When the threads could not be read, a blocker that restates an earlier one cannot be told apart, so all of them stay.
   const mayLower = (f: Finding): boolean => (openThreads !== null || !priorRounds?.length) && mayBeLowered(f, config.review?.rules) && !restatesBlocker(f, priorRounds ?? [], openBlockers);
-  // Only the judge has read how much harm a blocker does, so a call that sees no grade rates it too. One that may restate
+  // A call that sees no grade and no check reads again how much harm a blocker does and how old it is. One that may restate
   // an earlier blocker in other words is lowered only once the dedup model says it does not.
   const lowerBlockers = async (findings: Finding[]): Promise<Finding[]> => {
     const candidates = findings.filter(mayLower);
@@ -2437,7 +2437,7 @@ export async function runReview(
           originsOf(readerBlockers),
         ]))
         : readerBlockers).filter(f => f.severity !== 'ignore'), () => undefined);
-      const refuted = await lowerBlockers(attributed.posted);
+      const refuted = attributed.posted;
       unpostedPreExisting = [...unpostedPreExisting, ...attributed.unposted];
       const restated = (await foldIntoEarlierFindings(refuted, earlier, earlierWrap?.client)).map(guard);
       const foldWrap = clients.dedup && lateUsage({ client: clients.dedup, fallback: clients.fallbacks?.dedup }, 'dedup');
@@ -2447,7 +2447,8 @@ export async function runReview(
       if (foldWrap?.getTotals().calls) logOutputTokens('LLM dedup of nearby findings', foldWrap.getTotals().usage);
       // The reader names only blockers, so each one would block if true: none is left out, and one nothing confirmed is marked.
       // A reader blocker takes the thread of a finding it absorbs, so the guard checks that link before the threads are graded.
-      const foldedBlockers = folded.blockers.map(guard);
+      // It is lowered only after the fold, by which it has the security tag of a finding it absorbs.
+      const foldedBlockers = (await lowerBlockers(folded.blockers)).map(guard);
       ownFixed = new Map([...ownFixed, ...await findOwnFixes(foldedBlockers.filter(f => !f.threadId || !ownFixed.has(f.threadId)))]);
       if (stopped) return incompleteAfterJudge(stopped);
       const readerFindings = hideUnprovenWarnings(foldedBlockers.map(f => capOwnFixRestatement(f, ownFixed, ownFinding)).map(f => f.severity === 'warning' ? { ...f, tags: [...(f.tags ?? []), FOLLOW_UP_TAG] } : f), config.review?.rules, () => true).posted;
