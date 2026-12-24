@@ -18,7 +18,7 @@ import { buildReviewerSystemPrompt, NAMED_AGAIN_REASON, UNCONFIRMED_FIX_ENDING, 
 import { buildLLMClient } from './review-clients';
 import { expectLinearTime, GIT_TEST_TIMEOUT_MS } from './test-utils';
 import { PRE_EXISTING_TAG, SCOPE_READER_NAME, VERDICT_READER_NAME } from './types';
-import type { Doubt, Finding, FindingFingerprintEntry, FindingSeverity, GradeChange, Refutation, RoundContext, RoundDedup, RoundFix, RoundJudge, RoundLead, RoundOutcome, RoundRawFinding, VoteCitation } from './types';
+import type { Doubt, FinderReplay, Finding, FindingFingerprintEntry, FindingSeverity, GradeChange, Refutation, RoundContext, RoundDedup, RoundFix, RoundJudge, RoundLead, RoundOutcome, RoundRawFinding, RoundSecondReads, VoteCitation } from './types';
 
 jest.mock('@actions/core');
 jest.mock('./review-clients', () => {
@@ -1272,13 +1272,14 @@ must_not_post:
     const matcher: Matcher = async () => ({ verdict: 'NONE', findings: [], reason: 'none' });
     const planner = { trivial: false, subtle: true, paired: true, judgeEffort: 'low' as const, prType: 'fix' as const };
     const fixes: RoundFix[] = [{ at: ['src/read.rs:1'], problem: 'p', reviewer: 'Fix check 1', status: 'workaround', cause: 'c', stillFails: 's', proof: ['src/read.rs:1'], findings: 0 }];
-    const storedRun = (title: string) => {
+    const storedRun = (title: string, secondReads?: RoundSecondReads) => {
       const local = makeReview('ADDRESS_FIRST', [blocker], true, rawRecord([{ title }], [blocker]));
       // The stored round set its judge effort, so the replay keeps the planner's own answer and applies its own config.
-      Object.assign(local.result, { plannerResult: { ...planner, judgeEffort: 'max' }, plannerAnswer: planner, fixes: { fixes } });
+      Object.assign(local.result, { plannerResult: { ...planner, judgeEffort: 'max' }, plannerAnswer: planner, fixes: { fixes }, secondReads });
       return scoreRun(benchCase, local, matcher);
     };
-    const [first, second] = [await storedRun('First'), await storedRun('Second')];
+    const reads = [{ reviewer: 'Second read 1', finder: 'finder-a', model: 'claude-sonnet-5-5' }];
+    const [first, second] = [await storedRun('First'), await storedRun('Second', { reads: reads.map(read => ({ ...read, status: 'answered' })), stop: 'cap' })];
     const stored = { ...buildReport({ startedAt: '2026-11-20T00:00:00.000Z', runsPerCase: 3, matcherModel: 'model-a' }, [
       { variant: { name: 'base', overrides: {} }, results: [{ benchCase, runs: [first, { ...first, complete: false }, second] }] },
     ]), commit: SHA_C };
@@ -1287,11 +1288,11 @@ must_not_post:
 
     // A variant the report does not hold replays its only variant.
     const [{ variant, results: [replayed] }] = await runBench([benchCase], options);
-    const reads = [{ reviewer: 'Second read 1', model: 'claude-sonnet-5-5' }];
-    const replayOf = (title: string) => ({ planner, finders: ['reviewer'], fixes, reads, findings: [{ severity: 'warning', title, file: 'src/other.rs', line: 1, description: 'Something.', reviewers: ['finder-a'] }] });
-    // This report has the model of the reads in their tool use only. The replay passes it on, so its own report can be replayed too.
-    expect(review.mock.calls.map(([input]) => input.replay)).toEqual([replayOf('First'), replayOf('Second'), replayOf('First')]);
-    expect(replayed.runs.map(run => run.replay?.reads)).toEqual([reads, reads, reads]);
+    const readsWithoutFinder = [{ reviewer: 'Second read 1', model: 'claude-sonnet-5-5' }];
+    const replayOf = (title: string, reads: FinderReplay['reads']) => ({ planner, finders: ['reviewer'], fixes, reads, findings: [{ severity: 'warning', title, file: 'src/other.rs', line: 1, description: 'Something.', reviewers: ['finder-a'] }] });
+    // The first run has the model of the reads in their tool use only. The replay passes on what each run stored, so its own report can be replayed too.
+    expect(review.mock.calls.map(([input]) => input.replay)).toEqual([replayOf('First', readsWithoutFinder), replayOf('Second', reads), replayOf('First', readsWithoutFinder)]);
+    expect(replayed.runs.map(run => run.replay?.reads)).toEqual([readsWithoutFinder, reads, readsWithoutFinder]);
     // A case the report holds no complete run of gets no review.
     review.mockClear();
     const [{ results: [, missing] }] = await runBench([benchCase, { ...benchCase, id: 'demo-2' }], { ...options, runs: 1 });
@@ -1328,7 +1329,7 @@ must_not_post:
     }
     expect(review).not.toHaveBeenCalled();
     const [{ results: [judged] }] = await runBench([benchCase], { ...options, runs: 1, findingsFrom: withAnswers([answers]), replayLevel: 'judge' });
-    expect(review.mock.calls[0][0].replay).toEqual(replayOf('First'));
+    expect(review.mock.calls[0][0].replay).toEqual(replayOf('First', readsWithoutFinder));
     const ask = () => Promise.reject(new Error('asked live'));
     await expect(review.mock.calls[0][0].answers!.ask('translate', {}, ask)).rejects.toThrow('The stored round made no translate call');
     expect(judged.runs[0].replay?.answers).toBeDefined();

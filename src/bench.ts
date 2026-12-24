@@ -993,9 +993,9 @@ function unscoredRun(benchCase: BenchCase, review: LocalReview, error: unknown, 
   };
 }
 
-/** Returns what a replay of `review` reads besides its findings. A replay runs no second read, so it passes on the models of the reads it kept. */
+/** Returns what a replay of `review` reads besides its findings. A replay runs no second read, so it passes on the finders and models of the reads it kept. */
 function storedReplay({ result }: LocalReview, replayed?: FinderReplay): Omit<FinderReplay, 'findings'> {
-  const reads = replayed ? replayed.reads : result.secondReads?.reads.map(({ reviewer, model }) => ({ reviewer, model }));
+  const reads = replayed ? replayed.reads : result.secondReads?.reads.map(({ reviewer, finder, model }) => ({ reviewer, finder, model }));
   return { planner: result.plannerAnswer ?? result.plannerResult ?? null, finders: result.agentNames, ...(result.fixes?.fixes && { fixes: result.fixes.fixes }), ...(reads?.length && { reads }) };
 }
 
