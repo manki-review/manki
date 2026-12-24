@@ -4,7 +4,7 @@ import * as github from '@actions/github';
 
 import { assertWritesAllowed, RunCancelledError, stopWritesOn } from './abort';
 import { AuthResult, createAuthenticatedOctokit, createOctokit, fetchPrState, reportPrState, tokenServiceCalls, TokenServiceError } from './auth';
-import { COMMENT_MARKER, redactSecrets, redactSecretsDeep, sanitizeTokens, withMarkers } from './utils';
+import { COMMENT_MARKER, guardJobLog, redactSecrets, redactSecretsDeep, sanitizeTokens, withMarkers } from './utils';
 import { CONFIG_PATH, fallbackConfig, loadConfig, resolveModel } from './config';
 import { BENCH_COMMAND, runBenchCommand } from './bench';
 import { REVIEW_COMMAND, runReviewCommand } from './cli';
@@ -3079,7 +3079,10 @@ if (process.env.NODE_ENV !== 'test') {
   else if (process.argv[2] === STEP_HOOK_COMMAND) runStepHook(process.argv[3], process.argv[4]);
   else if (process.argv[2] === REVIEW_COMMAND) runReviewCommand(process.argv.slice(3)).then((code) => { process.exitCode = code; });
   else if (process.argv[2] === BENCH_COMMAND) runBenchCommand(process.argv.slice(3)).then((code) => { process.exitCode = code; });
-  else main();
+  else {
+    guardJobLog(process.stdout, process.stderr);
+    main();
+  }
 }
 
 function _resetOctokitCache(): void {

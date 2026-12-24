@@ -8,7 +8,7 @@ import { citedCode } from './other-finder';
 import { LLMClient, NotStartedError } from './providers';
 import { changeSection, citedChanges } from './refute';
 import { asGuardedWarning, Finding, gradedByRule, Importance, IMPORTANCE_SCORES, isGuardedFinding, isImportance, isSecurityFinding, ParsedDiff, PRE_EXISTING_TAG, RulesMode, SCOPE_READER_NAME, wouldBlockIfTrue } from './types';
-import { safeTruncate, sanitizeLogOutput, sendWithParseRetry } from './utils';
+import { safeTruncate, sendWithParseRetry } from './utils';
 import { UNTRUSTED_CONTENT_RULE } from './writing-rules';
 
 export const RATING_TIMEOUT_MS = 120_000;
@@ -161,7 +161,7 @@ export async function rateFindings(kind: keyof typeof UNRATED, findings: readonl
  */
 export function withImportance(finding: Finding, importance: Importance, cutOff: number): Finding {
   if (importance.trigger >= cutOff || importance.matters >= ALWAYS_POSTED_MATTERS) return { ...finding, importance };
-  core.info(sanitizeLogOutput(`Recording warning "${finding.title}" on ${finding.file}:${finding.line} without posting it: trigger ${importance.trigger} of 10, below the cut-off of ${cutOff}`));
+  core.info(`Recording warning "${finding.title}" on ${finding.file}:${finding.line} without posting it: trigger ${importance.trigger} of 10, below the cut-off of ${cutOff}`);
   return { ...finding, importance: { ...importance, cutOff }, unpostedReason: 'rare_trigger' };
 }
 
@@ -212,6 +212,6 @@ export function withBlockerRating(finding: Finding, rating: Rating, inCriticalAr
   const rated = { ...finding, importance: importanceOf(rating, score) };
   if (!score) return rated;
   const reason = score === 'introduced' && finding.tags?.includes(PRE_EXISTING_TAG) ? LOWERED_FOR_PLACE : LOWERED_FOR[score];
-  core.info(sanitizeLogOutput(`Posting blocker "${finding.title}" on ${finding.file}:${finding.line} as a warning: ${reason} (${IMPORTANCE_SCORES.map(name => `${name} ${rating.scores[name]}`).join(', ')})`));
+  core.info(`Posting blocker "${finding.title}" on ${finding.file}:${finding.line} as a warning: ${reason} (${IMPORTANCE_SCORES.map(name => `${name} ${rating.scores[name]}`).join(', ')})`);
   return asGuardedWarning(rated, 'rating', reason);
 }
