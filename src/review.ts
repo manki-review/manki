@@ -2223,7 +2223,7 @@ export async function runReview(
   const lowerBlockers = async (findings: Finding[]): Promise<Finding[]> => {
     const candidates = findings.filter(mayLower);
     const dedup = clients.dedup && lateFallback({ client: clients.dedup, fallback: clients.fallbacks?.dedup }, 'dedup', 'lowering', false);
-    const restated = await sameDefectIndexes(candidates, [...openBlockers, ...priorBlockers.map(locatedBlocker)], dedup, true);
+    const restated = await sameDefectIndexes(candidates, [...openBlockers, ...priorBlockers.map(p => locatedBlocker(p, threadById))], dedup, true);
     const rated = await rate('blockers', candidates.filter((_, i) => restated[i] === -1));
     return findings.map(f => {
       const rating = rated.get(f);
@@ -2422,7 +2422,7 @@ export async function runReview(
     logOutputTokens('Verdict reader', verdictUsage);
     core.info(`Verdict reader: ${verdictReport.verdict}. ${verdictReport.summary}`);
     if (verdictReport.verdict === 'ADDRESS_FIRST') {
-      const priorMatches = await matchPriorBlockers(verdictReport.blockers, priorBlockers, earlierWrap?.client);
+      const priorMatches = await matchPriorBlockers(verdictReport.blockers, priorBlockers, threadById, earlierWrap?.client);
       if (stopped) return incompleteAfterJudge(stopped);
       const readerBlockers = verdictReport.blockers.map((f, i) => {
         const sameAs = priorMatches[i];
@@ -4020,7 +4020,7 @@ export function earlierFindings(priorRounds: RoundContext[], openThreads: OpenTh
     const known = byKey.get(key);
     if (known?.raisedIn) known.raisedIn = Math.min(known.raisedIn, round);
     if (known) continue;
-    const finding = { title: entry.title, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence };
+    const finding = { title: entry.title, file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence, description: entry.description };
     const thread = threads.find(t => t.threadId === entry.threadId);
     byKey.set(key, thread
       ? { finding, keys: new Set([key]), threadId: thread.threadId, recorded: true, ...(thread.isSecurity && { isSecurity: true }), ...(thread.guarded && { guarded: true }), grade: thread.grade }
@@ -4392,17 +4392,22 @@ function narrowProof(f: Located): Array<{ file: string; start: number; end: numb
   });
 }
 
-/** Returns what the same-problem checks read of the blocker an earlier round recorded. */
-function locatedBlocker({ entry }: PriorFinding): Located & { description?: string } {
-  return { title: entry.title ?? '', file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence, description: entry.description };
+/**
+ * Returns what the same-problem checks read of the blocker an earlier round recorded. The record keeps no description of
+ * a blocker with a thread, so that comes from the thread of `threadById` that was opened for the blocker.
+ */
+function locatedBlocker({ entry }: PriorFinding, threadById: ReadonlyMap<string, PreviousFinding>): Located & { description?: string } {
+  const thread = threadById.get(entry.threadId ?? '');
+  const description = entry.description ?? (thread?.markerSlug === entry.fingerprint.slug ? thread?.description : undefined);
+  return { title: entry.title ?? '', file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence, description };
 }
 
 /**
  * Returns, for each of the verdict reader's `blockers`, the key of the prior blocker it names again, by
  * `sameDefectIndexes`. The verdict reader runs after the judge, so its blockers are matched here instead of by the judge.
  */
-async function matchPriorBlockers(blockers: Finding[], priorBlockers: PriorFinding[], dedup: LLMClient | undefined): Promise<Array<string | undefined>> {
-  const matched = await sameDefectIndexes(blockers, priorBlockers.map(locatedBlocker), dedup);
+async function matchPriorBlockers(blockers: Finding[], priorBlockers: PriorFinding[], threadById: ReadonlyMap<string, PreviousFinding>, dedup: LLMClient | undefined): Promise<Array<string | undefined>> {
+  const matched = await sameDefectIndexes(blockers, priorBlockers.map(p => locatedBlocker(p, threadById)), dedup);
   return matched.map(j => (j === -1 ? undefined : stringifyFindingFingerprint(priorBlockers[j].entry.fingerprint)));
 }
 
