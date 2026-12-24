@@ -1790,15 +1790,15 @@ async function llmDeduplicateFindings(
 
 /**
  * Asks `client` whether the two findings of each pair describe the same defect, and returns one answer per pair. Only an
- * explicit yes counts, so a failed call, one the round did not start or stopped, or a reply that does not parse answers
- * no for every pair.
+ * explicit yes counts. A failed call, one the round did not start or stopped, or a reply that does not parse answers
+ * `unanswered` for every pair.
  */
-async function llmSameDefects(pairs: Array<[DedupItem, DedupItem]>, client: LLMClient): Promise<boolean[]> {
+async function llmSameDefects(pairs: Array<[DedupItem, DedupItem]>, client: LLMClient, unanswered = false): Promise<boolean[]> {
   try {
     return await askSameDefects(pairs, client);
   } catch (error) {
-    if (!(error instanceof NotStartedError)) core.warning(`LLM dedup of nearby findings failed, keeping them apart: ${error}`);
-    return pairs.map(() => false);
+    if (!(error instanceof NotStartedError)) core.warning(`LLM dedup of nearby findings failed, ${unanswered ? 'taking each pair as the same defect' : 'keeping them apart'}: ${error}`);
+    return pairs.map(() => unanswered);
   }
 }
 

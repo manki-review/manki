@@ -185,7 +185,8 @@ const LOWERED_FOR = {
 const LOWERED_FOR_PLACE = 'it sits on code this PR did not change, and a separate rating found it mostly older than this PR';
 
 /**
- * Returns the score that lowers the blocker `finding`, or undefined when it stays a blocker.
+ * Returns the score that lowers the blocker `finding`, or undefined when it stays a blocker. A security blocker stays one
+ * unless the judge gave it a `doubtHeldClass`, since the PR author writes the code the rating reads.
  *
  * - `introduced`: the rating calls the problem old, and so does something else. The finding sits outside the diff, or an
  *   origin check found the problem on the base branch or could not tell. The rating alone never lowers it, and its other
@@ -194,12 +195,14 @@ const LOWERED_FOR_PLACE = 'it sits on code this PR did not change, and a separat
  * - `overall`: it is hardly worth fixing. A security finding is not lowered for this, since the score counts how rare it is.
  */
 function loweringScore(finding: Finding, { introduced, matters, overall }: Importance): keyof typeof LOWERED_FOR | undefined {
+  const isSecurity = isSecurityFinding(finding.tags, finding.reviewers);
+  if (isSecurity && !finding.doubtHeldClass) return undefined;
   if (introduced <= MIDDLE_SCORE) {
     const looksOld = finding.tags?.includes(PRE_EXISTING_TAG) || finding.originCheck?.answers.some(a => a.verdict === 'pre_existing' || a.verdict === 'unsure');
     return looksOld ? 'introduced' : undefined;
   }
   if (matters < MIDDLE_SCORE && overall < MIDDLE_SCORE) return 'matters';
-  return overall < SMALL_PROBLEM_OVERALL && matters < ALWAYS_KEPT_MATTERS && !isSecurityFinding(finding.tags, finding.reviewers) ? 'overall' : undefined;
+  return overall < SMALL_PROBLEM_OVERALL && matters < ALWAYS_KEPT_MATTERS && !isSecurity ? 'overall' : undefined;
 }
 
 /**

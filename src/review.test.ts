@@ -45,7 +45,7 @@ import { relatedReposCacheDir } from './related-repos';
 import * as core from '@actions/core';
 import * as napi from '@ast-grep/napi';
 import { formatFindingComment, holdsApproval, LinkedIssue, titleToSlug } from './github';
-import { CELL_GRADES, cellGrade, DISPROVED_TAG, EarlierAttempt, Finding, FindingFingerprintEntry, FindingSeverity, GradeCell, OriginAnswer, OriginVerdict, PRE_EXISTING_TAG, Refutation, RefutationOutcome, RelatedItem, RelatedWork, ReviewResult, RoundContext, RoundFix, RoundLead, RoundNotStarted, RoundScope, OpenThread, RelatedRepoKind, ReviewerAgent, ReviewConfig, ReviewRoutingConfig, ParsedDiff, DiffFile, PrContext, ProvenanceEntry, ThreadEvaluation, MAX_AGENT_RETRIES, SCOPE_READER_NAME, SECURITY_TAG, SweepMode, triggerDoubt, VERDICT_READER_NAME } from './types';
+import { CELL_GRADES, cellGrade, DISPROVED_TAG, EarlierAttempt, Finding, FindingFingerprintEntry, FindingSeverity, GradeCell, OriginAnswer, OriginVerdict, outsideCodePremise, PRE_EXISTING_TAG, Refutation, RefutationOutcome, RelatedItem, RelatedWork, ReviewResult, RoundContext, RoundFix, RoundLead, RoundNotStarted, RoundScope, OpenThread, RelatedRepoKind, ReviewerAgent, ReviewConfig, ReviewRoutingConfig, ParsedDiff, DiffFile, PrContext, ProvenanceEntry, ThreadEvaluation, MAX_AGENT_RETRIES, SCOPE_READER_NAME, SECURITY_TAG, SweepMode, triggerDoubt, VERDICT_READER_NAME } from './types';
 import { citedLine, stringifyFindingFingerprint } from './finding-fingerprint';
 import { AnswerStore } from './stored-answers';
 import { baseProofFixture, baseProofWorkspace, expectLinearTime, fingerprintEntriesFromLegacy, git, GIT_TEST_TIMEOUT_MS, gitWorkspace, LegacyHandoverFindingFixture, LegacyHandoverRoundFixture, makeFindingFingerprintEntry, makeRoundContext, roundContextFromLegacy, TEST_BOT, TEST_LINKS, withConsequence } from './test-utils';
@@ -4725,8 +4725,11 @@ describe('runReview', () => {
       const score = scores[title] ?? 8;
       return title in scores && scores[title] === undefined ? [] : [{ id: i + 1, ...(Array.isArray(score) ? scoreOf(...score) : scoreOf(score)) }];
     }) });
-    /** Runs a round whose judge returns `findings`. `answer` replies to each rating call, whose messages `asked` holds, and `verdict` is the verdict reader's answer. */
-    const run = async (findings: Finding[], answer: (message: string) => string | Error | { content: string; truncated: true }, options: Partial<Parameters<typeof runReview>[1]> = {}, judged = (): void => undefined, verdict = READY_VERDICT) => {
+    /**
+     * Runs a round whose judge returns `findings`. `answer` replies to each rating call, whose messages `asked` holds, and
+     * `verdict` is the verdict reader's answer. `replaced` replaces clients of the round.
+     */
+    const run = async (findings: Finding[], answer: (message: string) => string | Error | { content: string; truncated: true }, options: Partial<Parameters<typeof runReview>[1]> = {}, judged = (): void => undefined, verdict = READY_VERDICT, replaced: Partial<ReviewClients> = {}) => {
       const asked: Array<{ system: string; message: string }> = [];
       const clients = makeClients(JSON.stringify([{ severity: 'warning', title: 'Seed', file: 'src/a.ts', line: 1, description: 'Seed.', evidence: ['src/a.ts:1 shows it'], proof: ['src/a.ts:1'] }]));
       jest.mocked(clients.judge.sendMessage).mockImplementation(async (system: string, message: string) => {
@@ -4740,11 +4743,19 @@ describe('runReview', () => {
         judged();
         return { summary: 'ok', findings: structuredClone(findings) };
       });
-      const result = await runReview(clients, { config: makeConfig(), diff: diffChanging('src/a.ts'), rawDiff: 'raw diff', repoContext: '', workspace, ...options });
+      const result = await runReview({ ...clients, ...replaced }, { config: makeConfig(), diff: diffChanging('src/a.ts'), rawDiff: 'raw diff', repoContext: '', workspace, ...options });
       const leftOut = (result.unposted ?? []).filter(f => f.unpostedReason === 'rare_trigger');
       return { result, asked, grades: Object.fromEntries([...result.findings.map(f => [f.title, f.severity]), ...leftOut.map(f => [f.title, 'left out'])]) };
     };
     const config = (trigger: number) => makeConfig({ review: { min_warning_trigger: trigger } });
+    /** A dedup model that answers every pair of findings it is asked about with `same`, or fails with it. */
+    const dedupSaying = (same: boolean | Error) => ({ sendMessage: jest.fn(async (system: string, message: string) => {
+      if (!system.startsWith('You are deduplicating code review findings')) return { content: '[]' };
+      if (same instanceof Error) throw same;
+      return { content: JSON.stringify([...message.matchAll(/^(\d+)\.$/gm)].map(([, pair]) => ({ pair: Number(pair), sameDefect: same }))) };
+    }) }) as unknown as LLMClient;
+    /** The verdict reader's answer that names one blocker. */
+    const readerNaming = (title: string, line: number) => JSON.stringify({ ...JSON.parse(READY_VERDICT), verdict: 'ADDRESS_FIRST', blockers: [{ file: 'src/a.ts', line, title, description: 'It goes wrong.' }] });
 
     it('rates every posted warning that may be left out in one call, and leaves out one with a rare trigger that matters little', async () => {
       const rule = { file: 'AGENTS.md', quote: 'Every export is logged.', verdict: 'confirmed' as const };
@@ -4925,14 +4936,19 @@ describe('runReview', () => {
     it('lowers a blocker the rating finds old or small or no code can settle, and keeps every blocker something speaks for', async () => {
       const origin = (...verdicts: OriginVerdict[]): Partial<Finding> => ({ originCheck: { lineChanged: true, answers: verdicts.map(verdict => ({ verdict, reason: 'r' })) } });
       const security = { tags: ['security'] };
+      const held = { ...security, doubtHeldClass: true as const };
       const oldCode = { file: 'src/old.ts', preExisting: 'The base has it too.', evidence: { checks: [], proof: ['src/old.ts:1'] }, ...security };
       // The scores are for `trigger`, `matters`, `introduced` and `overall`, and the last column is the reason of the score that lowers the blocker.
       const rows: Array<[Finding, Scores, string?]> = [
         [blocker('Little harm', 10), [9, 4, 6, 4], 'm'],
-        [blocker('Security with little harm', 11, security), [9, 4, 6, 4], 'm'],
+        [blocker('Security with little harm', 11, held), [9, 4, 6, 4], 'm'],
         [blocker('Little harm in a clear problem', 12), [9, 4, 6, 5]],
         [blocker('Hardly worth fixing', 13), [1, 6, 9, 3], 'o'],
-        [blocker('Rare security', 14, security), [1, 6, 9, 3]],
+        [blocker('Rare security', 14, held), [1, 6, 9, 3]],
+        // The PR author writes the code the rating reads, so no score lowers a security finding of any other class.
+        [blocker('Serious security', 23, security), [1, 1, 9, 1]],
+        [blocker('Serious security, old by the check', 25, { ...security, ...origin('pre_existing') }), [1, 1, 1, 1]],
+        [blocker('Serious security in old code', 26, oldCode), [1, 1, 1, 1]],
         [blocker('Rare and harmful', 15), [1, 7, 9, 3]],
         [blocker('Rare', 16), [1, 6, 9, 4]],
         [blocker('Old by one check', 17, origin('pre_existing')), [9, 9, 5, 9], 'i'],
@@ -4941,8 +4957,8 @@ describe('runReview', () => {
         [blocker('Old by the rating alone', 19), [1, 1, 1, 1]],
         [blocker('New by the check', 20, origin('introduced')), [1, 1, 5, 1]],
         [blocker('New by the rating', 21, origin('pre_existing')), [9, 9, 6, 9]],
-        [blocker('Old code', 22, oldCode), [9, 9, 5, 9], 'i'],
-        [blocker('Old code the PR exposes', 60, oldCode), [9, 9, 6, 9]],
+        [blocker('Old code', 22, { ...oldCode, ...held }), [9, 9, 5, 9], 'i'],
+        [blocker('Old code the PR exposes', 60, { ...oldCode, ...held }), [9, 9, 6, 9]],
       ];
       const scores = Object.fromEntries(rows.map(([f, score]) => [f.title, score]));
       // A blocker no code can settle is lowered before the rating, so the call does not show it.
@@ -4960,7 +4976,7 @@ describe('runReview', () => {
         // The judge's log shows the grade the round posts.
         expect(result.allJudgedFindings?.find(f => f.title === title)?.severity).toBe(found.severity);
       }
-      expect(result.findings.filter(f => f.tags?.includes(PRE_EXISTING_TAG)).map(f => f.title)).toEqual(['Old code the PR exposes']);
+      expect(result.findings.filter(f => f.tags?.includes(PRE_EXISTING_TAG)).map(f => f.title)).toEqual(['Serious security in old code', 'Old code the PR exposes']);
       expect(result.findings.find(f => f.title === 'Old code')?.gradePath).toEqual([{ from: 'blocker', to: 'warning', by: 'rating', reason: 'it sits on code this PR did not change, and a separate rating found it mostly older than this PR' }]);
       expect(postedRecord(result).findings.entries.find(e => e.title === 'Little harm')).toMatchObject({ severity: 'warning', tags: expect.arrayContaining([DISPROVED_TAG]), importance: { matters: 4, reason: 'm' }, gradePath: [{ from: 'blocker', to: 'warning', by: 'rating', reason: 'a separate rating found too little harm in it' }] });
 
@@ -4997,16 +5013,50 @@ describe('runReview', () => {
       const worse = await run([small], message => reply(message, { Small: high }), next);
       expect([worse.asked.length, worse.grades, worse.result.outcome]).toEqual([1, { Small: 'blocker' }, 'ADDRESS_FIRST']);
       // Once a round posted it as a blocker, no later rating lowers it. Neither does one when the threads could not be read.
-      const blocking = { ...next, priorRounds: [record, postedRecord(worse.result)], openThreads: [{ ...thread, recordedGrade: 'blocker' as const }] };
+      const raised = postedRecord(worse.result);
+      raised.findings.entries[0].threadId = 'T1';
+      const blocking = { ...next, priorRounds: [record, raised], openThreads: [{ ...thread, recordedGrade: 'blocker' as const }] };
       for (const options of [blocking, { ...next, openThreads: null }]) {
         const kept = await run([{ ...small, ...unshown }], message => reply(message, { Small: low }), options);
         expect([kept.asked, kept.grades]).toEqual([[], { Small: 'blocker' }]);
       }
 
-      const verdict = JSON.stringify({ ...JSON.parse(READY_VERDICT), verdict: 'ADDRESS_FIRST', blockers: [{ file: 'src/a.ts', line: 90, title: 'Named late', description: 'It goes wrong.' }] });
+      // One that names the earlier blocker's problem in other words stays too, unless the dedup model tells the two apart.
+      for (const [dedup, grade, threadId] of [[dedupSaying(true), 'blocker', 'T1'], [dedupSaying(false), 'warning'], [dedupSaying(new Error('timeout')), 'blocker'], [undefined, 'blocker']] as const) {
+        const reworded = await run([blocker('Worded anew', 12)], message => reply(message, { 'Worded anew': low }), blocking, undefined, undefined, { dedup });
+        expect([reworded.grades, reworded.result.findings[0].threadId]).toEqual([{ 'Worded anew': grade }, threadId]);
+      }
+      // One far from it is no question for the model.
+      const far = await run([blocker('Far away', 60)], message => reply(message, { 'Far away': low }), blocking);
+      expect(far.grades).toEqual({ 'Far away': 'warning' });
+
+      const verdict = readerNaming('Named late', 90);
       for (const [scores, outcome, grade] of [[low, 'READY', 'warning'], [high, 'ADDRESS_FIRST', 'blocker']] as const) {
         const read = await run([], message => reply(message, { 'Named late': scores }), {}, undefined, verdict);
         expect([read.asked.length, read.result.outcome, read.grades]).toEqual([1, outcome, { 'Named late': grade }]);
+      }
+    });
+
+    it('leaves a question no code can settle open when the verdict reader names the problem again, until a check confirms it', async () => {
+      const lines = { reason: 'r', proof: ['src/a.ts:26'] };
+      const judge = (outcome: string) => ({ repoTools: true, sendMessage: jest.fn(async (system: string, message: string, options?: { repoTools?: unknown }) => ({
+        content: isRating(system) ? reply(message, { 'Named again': [9, 9, 9, 9] }) : options?.repoTools ? JSON.stringify({ outcome, ...lines, trigger: lines, result: lines }) : readerNaming('Named again', 26),
+      })) }) as unknown as LLMClient;
+      const open = blocker('No code shows it', 24, unshown);
+      const judged = warning('A warning no code shows', 24, unshown);
+      const lowered = ['outside_code'];
+      for (const [outcome, first, grade, steps, options] of [
+        ['unsettled', open, 'warning', lowered], ['unsettled', judged, 'warning', lowered],
+        ['confirmed', open, 'blocker', undefined], ['unsettled', warning('Plain warning', 24), 'blocker', undefined],
+        // Without the threads the blocker could restate an earlier one, so it stays.
+        ['unsettled', judged, 'blocker', undefined, { openThreads: null, priorRounds: [makeRoundContext(1)] }],
+      ] as const) {
+        const { result, grades } = await run([first], () => 'no', options as Parameters<typeof run>[2], undefined, undefined, { judge: judge(outcome), dedup: dedupSaying(true) });
+        const [found] = result.findings;
+        expect([result.outcome, grades, found.gradePath?.map(step => step.by)]).toEqual([grade === 'blocker' ? 'ADDRESS_FIRST' : 'READY', { 'Named again': grade }, steps]);
+        expect(found.description).toBe(`It goes wrong.\n\nAlso reported as: ${first.title}`);
+        // It asks the first finding's question and holds the approval, or keeps the answer of its own check.
+        expect([outsideCodePremise(found), holdsApproval(found), found.refutation?.outcome]).toEqual(grade === 'warning' ? ['The runner keeps its disk', true, 'unsettled'] : [undefined, false, outcome]);
       }
     });
   });

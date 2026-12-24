@@ -218,6 +218,8 @@ const SECURITY_CLASSES = {
 type SecurityClass = keyof typeof SECURITY_CLASSES;
 /** The classes whose blocker rests on a cost or an edge case being reached, so a doubt holds it down as on any other finding. */
 const DOUBT_HELD_CLASSES: readonly SecurityClass[] = ['exhaustion', 'check_gap'];
+const inDoubtHeldClass = ({ security, securityClass }: Pick<JudgedFinding, 'security' | 'securityClass'>): boolean =>
+  !!security && !!securityClass && DOUBT_HELD_CLASSES.includes(securityClass);
 const MAX_ANSWER_CHARS = 1000;
 const MAX_REMAINING_CHARS = 500;
 const MAX_CARRIED_DESCRIPTION_CHARS = 300;
@@ -815,9 +817,15 @@ A finding cites their code as \`owner/name:path:line\`. Its tool evidence says w
 - **A change that breaks a consumer** is the \`degraded\` row in the \`normal\` column, a \`warning\` that lists the consumer's call sites and says it breaks once the consumer upgrades. It is the \`severe\` row, a \`blocker\`, only when the PR description says the change does not break anything. When the PR declares the break, mark the finding \`ignore\` and name the declaration in \`reasoning\`. The PR declares it when the Pull Request section says the PR declares a breaking change, or when the PR description says the change breaks the public API. A finding that shows a wider break than the one the PR declares keeps the \`degraded\` row, such as a second public type that changes while the description names one field. A declaration the PR made since an earlier round is evidence that round did not have, under Grade Stability. There is one exception to the code evidence required by Open Thread Evaluation. Only when a thread is marked "unguarded" and the declaration covers the entire consumer break it describes, mark the thread \`addressed\` and name the declaration in \`reason\`. A wider break still needs a fix. This replaces the broken public contract part of the \`severe\` row for a consumer.${dependency ? '\n- **An assumption about a dependency that its code does not keep** is graded by the blocker tests and the severity table, like any other finding. A finding that only says the dependency is designed differently, with no assumption of the change that fails, names no defect, so mark it `ignore`.' : ''}`;
 }
 
-/** Returns the fields that make `f` a security finding. The judge's own `gradeIfConfirmed` never counts for one, so the grade of its cell takes its place. */
-function asSecurity(f: Finding): Pick<Finding, 'tags' | 'gradeIfConfirmed'> {
-  return { tags: addTag(f.tags, SECURITY_TAG), ...(staysWarningIfConfirmed(f) && { gradeIfConfirmed: 'blocker' as const }) };
+/**
+ * Returns the fields that make `survivor` a security finding when the `copy` merged into it is one. The judge's own
+ * `gradeIfConfirmed` never counts for one, so the grade of its cell takes its place. It keeps or takes `doubtHeldClass`
+ * only when each of the two that is a security finding has it.
+ */
+function mergedSecurity(survivor: Finding, copy: Finding): Pick<Finding, 'tags' | 'gradeIfConfirmed' | 'doubtHeldClass'> {
+  if (!copy.tags?.includes(SECURITY_TAG)) return {};
+  const held = copy.doubtHeldClass && (survivor.doubtHeldClass || !survivor.tags?.includes(SECURITY_TAG));
+  return { tags: addTag(survivor.tags, SECURITY_TAG), doubtHeldClass: held || undefined, ...(staysWarningIfConfirmed(survivor) && { gradeIfConfirmed: 'blocker' as const }) };
 }
 
 /**
@@ -1875,6 +1883,7 @@ export function mapJudgedToFindings(
     if (finding.severity !== o.severity) finding.reviewerSeverity = o.severity;
     finding.judgeNotes = match.reasoning;
     if (match.security) finding.tags = addTag(finding.tags, SECURITY_TAG);
+    if (inDoubtHeldClass(match)) finding.doubtHeldClass = true;
     if (match.buildClaim) finding.buildClaim = true;
     // The header calls a finding security only when it carries the security tag.
     if (finding.tags?.includes(SECURITY_TAG)) finding.category = 'security';
@@ -1927,7 +1936,7 @@ function gradeByCell(o: Finding, { row, column: judgeColumn = 'normal', doubts: 
   if (o.toolSource) return { ...gradeStep(o, stated, 'judge'), cell };
   const checkedRare = isRareClaim(cell);
   // Whether outside input reaches a cost or an edge case decides whether it is a security defect at all, so a `grade` doubt counts on any row.
-  const heldClass = !!security && !!securityClass && DOUBT_HELD_CLASSES.includes(securityClass);
+  const heldClass = inDoubtHeldClass({ security, securityClass });
   // A confirmed defect does not show that its trigger happens, so the judge's rare trigger holds the blocker until a check
   // confirms the trigger. A trigger doubt the judge names again from an earlier round holds it the same way.
   const namedTrigger = named.find(isTriggerDoubt);
@@ -2244,8 +2253,7 @@ function mergedDropCheck(survivor: Finding, copy: Finding): Pick<Finding, 'cell'
 export function foldInto(survivor: Finding, copy: Finding, staysPreExisting?: (copy: Finding) => boolean): void {
   const grades = mergedFinderGrades(survivor, copy);
   survivor.reviewers = [...new Set([...survivor.reviewers, ...copy.reviewers])];
-  if (copy.tags?.includes(SECURITY_TAG)) Object.assign(survivor, asSecurity(survivor));
-  Object.assign(survivor, grades, mergedDropCheck(survivor, copy));
+  Object.assign(survivor, mergedSecurity(survivor, copy), grades, mergedDropCheck(survivor, copy));
   survivor.sameAs ??= copy.sameAs;
   survivor.variantOf ??= copy.variantOf;
   survivor.threadId ??= copy.threadId;
@@ -2451,7 +2459,7 @@ export function deduplicateFindings(findings: Finding[], staysPreExisting?: (cop
     const { preExisting, revertGap: _gap, ...unmarked } = first;
     const stays = preExisting && copy.preExisting && (!staysPreExisting || staysPreExisting(copy));
     const revertGap = mergedRevertGap(first, copy);
-    kept.set(groups[i], { ...unmarked, reviewers: [...new Set([...first.reviewers, ...copy.reviewers])], ...(stays && { preExisting }), ...(!first.trigger && copy.trigger && { trigger: copy.trigger }), ...(first.leadSince === undefined && copy.leadSince !== undefined && { leadSince: copy.leadSince }), ...(revertGap && { revertGap }), ...mergedFinderGrades(first, copy), ...mergedDropCheck(first, copy), ...(copy.tags?.includes(SECURITY_TAG) && asSecurity(first)), ...mergedRule(first, copy) });
+    kept.set(groups[i], { ...unmarked, reviewers: [...new Set([...first.reviewers, ...copy.reviewers])], ...(stays && { preExisting }), ...(!first.trigger && copy.trigger && { trigger: copy.trigger }), ...(first.leadSince === undefined && copy.leadSince !== undefined && { leadSince: copy.leadSince }), ...(revertGap && { revertGap }), ...mergedFinderGrades(first, copy), ...mergedDropCheck(first, copy), ...mergedSecurity(first, copy), ...mergedRule(first, copy) });
   });
   return [...kept.values()];
 }

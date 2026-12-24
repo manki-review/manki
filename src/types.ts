@@ -399,6 +399,11 @@ export interface Finding {
   soleFinder?: boolean;
   /** Set when the judge graded the finding a blocker without a doubt and Manki held it at a warning only because it is `soleFinder`. */
   soleHeld?: true;
+  /**
+   * Set on a security finding when the judge puts it in a class that a doubt holds down like any other finding, a cost or
+   * an input form that gets past a check. Without it, the rating never lowers a security blocker.
+   */
+  doubtHeldClass?: true;
   /** Each change of the finding's severity after the reviewer graded it, in order, with what changed it. */
   gradePath?: GradeStep[];
   /** Fingerprint key of the earlier finding that names the same defect. */
