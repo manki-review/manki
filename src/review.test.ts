@@ -45,7 +45,7 @@ import { relatedReposCacheDir } from './related-repos';
 import * as core from '@actions/core';
 import * as napi from '@ast-grep/napi';
 import { formatFindingComment, holdsApproval, LinkedIssue, titleToSlug } from './github';
-import { CELL_GRADES, cellGrade, DISPROVED_TAG, EarlierAttempt, Finding, FindingFingerprintEntry, FindingSeverity, GradeCell, OriginAnswer, OriginVerdict, PRE_EXISTING_TAG, Refutation, RefutationOutcome, RelatedItem, RelatedWork, ReviewResult, RoundContext, RoundFix, RoundLead, RoundNotStarted, RoundScope, OpenThread, RelatedRepoKind, ReviewerAgent, ReviewConfig, ReviewRoutingConfig, ParsedDiff, DiffFile, PrContext, ProvenanceEntry, ThreadEvaluation, MAX_AGENT_RETRIES, SCOPE_READER_NAME, SECURITY_TAG, SweepMode, triggerDoubt, VERDICT_READER_NAME } from './types';
+import { CELL_GRADES, cellGrade, DISPROVED_TAG, EarlierAttempt, FinderReplay, Finding, FindingFingerprintEntry, FindingSeverity, GradeCell, OriginAnswer, OriginVerdict, PRE_EXISTING_TAG, Refutation, RefutationOutcome, RelatedItem, RelatedWork, ReviewResult, RoundContext, RoundFix, RoundLead, RoundNotStarted, RoundScope, OpenThread, RelatedRepoKind, ReviewerAgent, ReviewConfig, ReviewRoutingConfig, ParsedDiff, DiffFile, PrContext, ProvenanceEntry, ThreadEvaluation, MAX_AGENT_RETRIES, SCOPE_READER_NAME, SECURITY_TAG, SweepMode, triggerDoubt, VERDICT_READER_NAME } from './types';
 import { citedLine, stringifyFindingFingerprint } from './finding-fingerprint';
 import { AnswerStore } from './stored-answers';
 import { baseProofFixture, baseProofWorkspace, expectLinearTime, fingerprintEntriesFromLegacy, git, GIT_TEST_TIMEOUT_MS, gitWorkspace, LegacyHandoverFindingFixture, LegacyHandoverRoundFixture, makeFindingFingerprintEntry, makeRoundContext, roundContextFromLegacy, TEST_BOT, TEST_LINKS, withConsequence } from './test-utils';
@@ -4671,11 +4671,18 @@ describe('runReview', () => {
         (await run(undefined, more)).result.findings.find(f => f.title === 'Second read only')!.otherFinderVote?.finder;
       expect(await readVoter({ replay: { ...replay, reads: [{ reviewer, model }] } })).toBe(result.findings.find(f => f.title === 'Second read only')!.otherFinderVote!.finder);
       expect(await readVoter({ replay })).toBeUndefined();
-      // The judge counts the read as the finder it repeated, as in the stored round, when the replay names that finder.
-      for (const [read, counted] of [[{ reviewer, finder, model }, new Map([[reviewer, [finder]]])], [{ reviewer, model }, new Map()]] as const) {
-        await run(undefined, { replay: { ...replay, reads: [read] } });
-        expect(mockedRunJudgeAgent.mock.calls.at(-1)![2].countsAs).toEqual(counted);
-      }
+      // The judge counts the read as the finder it repeated, as in the stored round. A read stored without that finder counts as the one finder on its model, however the model is written.
+      const countedAs = async (read: NonNullable<FinderReplay['reads']>[number], more: { config?: ReviewConfig; finders?: string[] } = {}) => {
+        await run(undefined, { ...(more.config && { config: more.config }), replay: { ...replay, ...(more.finders && { finders: more.finders }), reads: [read] } });
+        return mockedRunJudgeAgent.mock.calls.at(-1)![2].countsAs;
+      };
+      const asFinder = new Map([[reviewer, [finder]]]);
+      for (const read of [{ reviewer, finder, model }, { reviewer, model }, { reviewer, model: `anthropic/${model}` }]) expect(await countedAs(read)).toEqual(asFinder);
+      for (const read of [{ reviewer }, { reviewer, model: 'gpt-5.5' }]) expect(await countedAs(read)).toEqual(new Map());
+      // With two finders on that model, only a stored finder tells which of them the read repeated.
+      const sameModelPair = { config: makeConfig({ review: { rules: 'warn', groups: { full: [model!, model!] } } }), finders: [finder, `${finder} #2`] };
+      expect(await countedAs({ reviewer, model }, sameModelPair)).toEqual(new Map());
+      expect(await countedAs({ reviewer, finder, model }, sameModelPair)).toEqual(asFinder);
       // A lead carried from an earlier round names that round's read, so the name tells no model of its own. The read of
       // this round under the same name still gives the model of the findings it reported.
       const last = buildPriorRound(1, []);

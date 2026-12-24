@@ -18,7 +18,7 @@ import { buildReviewerSystemPrompt, NAMED_AGAIN_REASON, UNCONFIRMED_FIX_ENDING, 
 import { buildLLMClient } from './review-clients';
 import { expectLinearTime, GIT_TEST_TIMEOUT_MS } from './test-utils';
 import { PRE_EXISTING_TAG, SCOPE_READER_NAME, VERDICT_READER_NAME } from './types';
-import type { Doubt, Finding, FindingFingerprintEntry, FindingSeverity, GradeChange, Refutation, RoundContext, RoundDedup, RoundFix, RoundJudge, RoundLead, RoundOutcome, RoundRawFinding, RoundSecondReads, VoteCitation } from './types';
+import type { Doubt, FinderReplay, Finding, FindingFingerprintEntry, FindingSeverity, GradeChange, Refutation, RoundContext, RoundDedup, RoundFix, RoundJudge, RoundLead, RoundOutcome, RoundRawFinding, RoundSecondReads, VoteCitation } from './types';
 
 jest.mock('@actions/core');
 jest.mock('./review-clients', () => {
@@ -1288,15 +1288,11 @@ must_not_post:
 
     // A variant the report does not hold replays its only variant.
     const [{ variant, results: [replayed] }] = await runBench([benchCase], options);
-    const replayOf = (title: string) => ({ planner, finders: ['reviewer'], fixes, reads, findings: [{ severity: 'warning', title, file: 'src/other.rs', line: 1, description: 'Something.', reviewers: ['finder-a'] }] });
-    // The first run has the model of the reads in their tool use only, and one finder ran on it. The replay passes both on, so its own report can be replayed too.
-    expect(review.mock.calls.map(([input]) => input.replay)).toEqual([replayOf('First'), replayOf('Second'), replayOf('First')]);
-    expect(replayed.runs.map(run => run.replay?.reads)).toEqual([reads, reads, reads]);
-    // With a second finder on that model, only a run that stored the finder tells which of the two the read repeated.
-    const withTwo = [first, second].map(run => ({ ...run, finders: [...run.finders, { ...run.finders[0], name: 'finder-b' }] }));
-    review.mockClear();
-    await runBench([benchCase], { ...options, runs: 2, findingsFrom: { ...stored, variants: [{ ...stored.variants[0], cases: [{ ...stored.variants[0].cases[0], runs: withTwo }] }] } });
-    expect(review.mock.calls.map(([input]) => input.replay?.reads)).toEqual([[{ reviewer: 'Second read 1', model: 'claude-sonnet-5-5' }], reads]);
+    const readsWithoutFinder = [{ reviewer: 'Second read 1', model: 'claude-sonnet-5-5' }];
+    const replayOf = (title: string, reads: FinderReplay['reads']) => ({ planner, finders: ['reviewer'], fixes, reads, findings: [{ severity: 'warning', title, file: 'src/other.rs', line: 1, description: 'Something.', reviewers: ['finder-a'] }] });
+    // The first run has the model of the reads in their tool use only. The replay passes on what each run stored, so its own report can be replayed too.
+    expect(review.mock.calls.map(([input]) => input.replay)).toEqual([replayOf('First', readsWithoutFinder), replayOf('Second', reads), replayOf('First', readsWithoutFinder)]);
+    expect(replayed.runs.map(run => run.replay?.reads)).toEqual([readsWithoutFinder, reads, readsWithoutFinder]);
     // A case the report holds no complete run of gets no review.
     review.mockClear();
     const [{ results: [, missing] }] = await runBench([benchCase, { ...benchCase, id: 'demo-2' }], { ...options, runs: 1 });
@@ -1333,7 +1329,7 @@ must_not_post:
     }
     expect(review).not.toHaveBeenCalled();
     const [{ results: [judged] }] = await runBench([benchCase], { ...options, runs: 1, findingsFrom: withAnswers([answers]), replayLevel: 'judge' });
-    expect(review.mock.calls[0][0].replay).toEqual(replayOf('First'));
+    expect(review.mock.calls[0][0].replay).toEqual(replayOf('First', readsWithoutFinder));
     const ask = () => Promise.reject(new Error('asked live'));
     await expect(review.mock.calls[0][0].answers!.ask('translate', {}, ask)).rejects.toThrow('The stored round made no translate call');
     expect(judged.runs[0].replay?.answers).toBeDefined();

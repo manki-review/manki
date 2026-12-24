@@ -1997,7 +1997,12 @@ export async function runReview(
     })
     : Promise.resolve(findings));
   const threadById = new Map((previousFindings ?? []).flatMap(p => (p.threadId ? [[p.threadId, p] as const] : [])));
-  const secondReads: FinderReplay['reads'] = replay ? replay.reads : recorded.secondReads?.reads;
+  // A replayed read stored without its finder counts as the one finder on its model.
+  const secondReads: FinderReplay['reads'] = replay ? replay.reads?.map(read => {
+    const { model } = read;
+    const sameModel = read.finder || !model ? [] : team.finders.filter(f => modelIdentity(f.model) === modelIdentity(model));
+    return sameModel.length === 1 ? { ...read, finder: sameModel[0].name } : read;
+  }) : recorded.secondReads?.reads;
   // A sweep's entry is added once it ran.
   const countsAs = new Map<string, readonly string[]>((secondReads ?? []).flatMap(read => (read.finder ? [[read.reviewer, [read.finder]] as const] : [])));
   const judgeInput: JudgeInput = {

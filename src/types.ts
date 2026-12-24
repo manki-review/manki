@@ -2827,8 +2827,8 @@ export interface FinderReplay {
   /** The fix checks' records, which keep an earlier thread open on a workaround. */
   fixes?: RoundFix[];
   /**
-   * The finder and the model of each second read. Without the finder, what only that read reported counts as reported by
-   * no finder. Without the model, no vote is asked on it.
+   * The finder and the model of each second read. A read without the finder counts as the one finder of the round on its
+   * model, or as no finder when there is not exactly one. Without the model, no vote is asked on what only that read reported.
    */
   reads?: Array<Pick<RoundSecondRead, 'reviewer' | 'model'> & Partial<Pick<RoundSecondRead, 'finder'>>>;
 }
