@@ -1430,7 +1430,8 @@ export function oneAnswerSettles(f: Finding): boolean {
 /**
  * Returns the origin answer that makes `f` pre-existing. Two answers on different models must agree (`sameOnBase`),
  * except on a flagged line the PR left unchanged of a finding `oneAnswerSettles`, where one answer does
- * (`oneCheckOnBase`). A changed line has no place at the base to compare, so it always needs both.
+ * (`oneCheckOnBase`). A changed line, a moved one included, always needs both, since the change or the move can alter
+ * what it does.
  */
 export function foundOnBase(f: Finding): OriginAnswer | undefined {
   if (f.severity === 'ignore') return undefined;
