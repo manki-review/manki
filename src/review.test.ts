@@ -5070,11 +5070,14 @@ describe('runReview', () => {
 
       // The rating lowers no blocker that may restate one an earlier round raised, until the dedup model tells the two apart.
       const before = postedRecord((await run([blocker('Raised earlier', 28)], () => 'no')).result);
-      before.findings.entries[0].threadId = 'T1';
+      Object.assign(before.findings.entries[0], { threadId: 'T1', description: 'It sends the old value.' });
       const earlier = { priorRounds: [before], openThreads: [], previousFindings: [], interRoundDiff: '' };
       for (const [answer, grade] of [[new Error('timeout'), 'blocker'], [false, 'warning']] as const) {
-        const { grades } = await run([warning('Named again', 24)], () => 'no', earlier, undefined, undefined, { judge: judge('unsettled', low), dedup: dedupSaying(answer) });
+        const dedup = dedupSaying(answer);
+        const { grades } = await run([warning('Named again', 24)], () => 'no', earlier, undefined, undefined, { judge: judge('unsettled', low), dedup });
         expect(grades).toEqual({ 'Named again': grade });
+        // The model reads what the record keeps of the earlier blocker, not only its title.
+        expect(dedup.sendMessage).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('"Raised earlier" (src/a.ts:28): "It sends the old value."'), expect.anything());
       }
     });
   });

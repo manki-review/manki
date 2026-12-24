@@ -4393,8 +4393,8 @@ function narrowProof(f: Located): Array<{ file: string; start: number; end: numb
 }
 
 /** Returns what the same-problem checks read of the blocker an earlier round recorded. */
-function locatedBlocker({ entry }: PriorFinding): Located {
-  return { title: entry.title ?? '', file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence };
+function locatedBlocker({ entry }: PriorFinding): Located & { description?: string } {
+  return { title: entry.title ?? '', file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence, description: entry.description };
 }
 
 /**
