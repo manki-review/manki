@@ -4665,12 +4665,17 @@ describe('runReview', () => {
       expect(result.unposted ?? []).toEqual([]);
 
       // A replay runs no read, so it takes the read's model from the stored round, and asks no vote on the read's finding without it.
-      const { reviewer, model } = result.secondReads!.reads[0];
+      const { reviewer, finder, model } = result.secondReads!.reads[0];
       const replay = { planner: null, finders: result.agentNames, findings: postedRecord(result).reviewers.rawFindings! };
       const readVoter = async (more: Partial<Parameters<typeof runReview>[1]>) =>
         (await run(undefined, more)).result.findings.find(f => f.title === 'Second read only')!.otherFinderVote?.finder;
       expect(await readVoter({ replay: { ...replay, reads: [{ reviewer, model }] } })).toBe(result.findings.find(f => f.title === 'Second read only')!.otherFinderVote!.finder);
       expect(await readVoter({ replay })).toBeUndefined();
+      // The judge counts the read as the finder it repeated, as in the stored round, when the replay names that finder.
+      for (const [read, counted] of [[{ reviewer, finder, model }, new Map([[reviewer, [finder]]])], [{ reviewer, model }, new Map()]] as const) {
+        await run(undefined, { replay: { ...replay, reads: [read] } });
+        expect(mockedRunJudgeAgent.mock.calls.at(-1)![2].countsAs).toEqual(counted);
+      }
       // A lead carried from an earlier round names that round's read, so the name tells no model of its own. The read of
       // this round under the same name still gives the model of the findings it reported.
       const last = buildPriorRound(1, []);

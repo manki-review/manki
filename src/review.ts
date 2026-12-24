@@ -1997,8 +1997,9 @@ export async function runReview(
     })
     : Promise.resolve(findings));
   const threadById = new Map((previousFindings ?? []).flatMap(p => (p.threadId ? [[p.threadId, p] as const] : [])));
+  const secondReads: FinderReplay['reads'] = replay ? replay.reads : recorded.secondReads?.reads;
   // A sweep's entry is added once it ran.
-  const countsAs = new Map<string, readonly string[]>((recorded.secondReads?.reads ?? []).map(read => [read.reviewer, [read.finder]]));
+  const countsAs = new Map<string, readonly string[]>((secondReads ?? []).flatMap(read => (read.finder ? [[read.reviewer, [read.finder]] as const] : [])));
   const judgeInput: JudgeInput = {
     findings: findingsForJudge,
     diff: diffWithLockfiles,
@@ -2194,9 +2195,8 @@ export async function runReview(
   // The votes wait for the refuter, since the voter is shown the lines its checks cite and a disproved blocker gets no vote.
   if (workspace) {
     const kept = finalFindings;
-    const reads = replay ? replay.reads : recorded.secondReads?.reads;
     const votes = await otherFinderVotes(kept, {
-      workspace, diff: diffWithLockfiles, restates: finding => restatesEarlier(earlierForChecks, finding), rules: config.review?.rules, countsAs, reads,
+      workspace, diff: diffWithLockfiles, restates: finding => restatesEarlier(earlierForChecks, finding), rules: config.review?.rules, countsAs, reads: secondReads,
       // A vote only ever lowers a grade, so one without the time to start is skipped and the round goes on.
       // It has no fallback model, which can be the model that reported the finding.
       finders: team.finders.map(f => ({ name: f.name, model: f.model, client: lateFallback({ client: pickReviewerClient(clients, f.model).client }, 'vote', f.name, false) })),

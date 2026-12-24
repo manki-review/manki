@@ -993,9 +993,9 @@ function unscoredRun(benchCase: BenchCase, review: LocalReview, error: unknown, 
   };
 }
 
-/** Returns what a replay of `review` reads besides its findings. A replay runs no second read, so it passes on the models of the reads it kept. */
+/** Returns what a replay of `review` reads besides its findings. A replay runs no second read, so it passes on the finders and models of the reads it kept. */
 function storedReplay({ result }: LocalReview, replayed?: FinderReplay): Omit<FinderReplay, 'findings'> {
-  const reads = replayed ? replayed.reads : result.secondReads?.reads.map(({ reviewer, model }) => ({ reviewer, model }));
+  const reads = replayed ? replayed.reads : result.secondReads?.reads.map(({ reviewer, finder, model }) => ({ reviewer, finder, model }));
   return { planner: result.plannerAnswer ?? result.plannerResult ?? null, finders: result.agentNames, ...(result.fixes?.fixes && { fixes: result.fixes.fixes }), ...(reads?.length && { reads }) };
 }
 
@@ -1013,11 +1013,15 @@ function storedReplays(variant: VariantReport, benchCase: BenchCase, level: Repl
   if (benchCase.memory) return 'Benchmark memory needs a fresh finder run and does not support --findings-from';
   const stored = variant.cases.find(c => c.id === benchCase.id);
   if (stored && stored.reviewedDigest !== reviewedDigest(benchCase)) return 'The case\'s commits, title, body, config or earlier round changed since the report to replay, or it does not record them.';
-  const replays = (stored?.runs ?? []).flatMap(({ complete, unscored, raw, replay: kept, secondReads }) => {
+  const replays = (stored?.runs ?? []).flatMap(({ complete, unscored, raw, replay: kept, finders, secondReads }) => {
     if (!(complete || unscored) || !raw || !kept) return [];
     const { answers, ...replay } = kept;
-    // A report that did not store the reads' models has them in the reads' tool use, unless it is itself a replay.
-    const reads = replay.reads ?? secondReads?.map(({ name, model }) => ({ reviewer: name, model }));
+    // A report that did not store the reads' models has them in the reads' tool use, unless it is itself a replay. A read
+    // stored without its finder repeated the finder on its model, when only one ran on it.
+    const reads = (replay.reads ?? secondReads?.map(({ name, model }) => ({ reviewer: name, model })))?.map(read => {
+      const sameModel = finders.filter(f => f.model === read.model);
+      return { ...(sameModel.length === 1 && { finder: sameModel[0].name }), ...read };
+    });
     return [{ replay: { ...replay, ...(reads && { reads }), findings: raw.findings.map(({ exit: _exit, ...finding }) => finding) }, ...(level && { answers }) }];
   });
   if (level && replays.some(r => !holdsEveryCall(r.answers, level))) return `The report to replay holds a complete run of this case without its ${level === 'refuter' ? 'refuter, sweep, ' : ''}judge, dedup and name translation answers.`;

@@ -2826,8 +2826,11 @@ export interface FinderReplay {
   findings: RoundRawFinding[];
   /** The fix checks' records, which keep an earlier thread open on a workaround. */
   fixes?: RoundFix[];
-  /** The model of each second read, without which no vote is asked on what only that read reported. */
-  reads?: Array<Pick<RoundSecondRead, 'reviewer' | 'model'>>;
+  /**
+   * The finder and the model of each second read. Without the finder, what only that read reported counts as reported by
+   * no finder. Without the model, no vote is asked on it.
+   */
+  reads?: Array<Pick<RoundSecondRead, 'reviewer' | 'model'> & Partial<Pick<RoundSecondRead, 'finder'>>>;
 }
 
 /** Round-cap accounting captured at the moment a round was admitted. */
