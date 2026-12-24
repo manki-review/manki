@@ -6,7 +6,7 @@ import { appendTo, COMMENT_MARKER, digestOf, escapeRegExp, formatDuration, jsonO
 import { capUnconfirmedBuildClaim, carriedToJudge, cutFilesNote, cutInterRoundDiff, interRoundDiffFirst, MAX_INTER_ROUND_DIFF_CHARS, runJudgeAgent, JudgeInput, PriorFinding, collectPriorBlockers, computeProvenanceMap, foldInto } from './judge';
 import { AFTER_PUSH_LINE, BotIdentity, cachedFileLines, dynamicFence, fenceText, formatResetTime, InstructionFile, isBotLogin, LeftOutFile, LinkedIssue, MANKI_VERSION, RepoFiles, sanitizeFilePath, titleToSlug } from './github';
 import { blockersToRecheck, collectGuardedThreadIds, collectInPrSuppressions, collectResolvedThreadIds, deduplicateFindings, isGuarded, judgeAddressedThreadIds, llmDeduplicateFindings, llmSameDefects, PreviousFinding, pushTouchesThread, replyClassOf, titleOverlapType, dropWaivedRestatements } from './recap';
-import { isGuardedFinding, isImportance, canLeaveOut, countedReporters, CheckProgress, UnpostedReason, foundOnBase, disproof, GradedCounts, RefutationOutcome, SideCheckKind, findingKey, Importance, gradedAbove, isBlockingSeverity, isRareClaim, staysWarningIfConfirmed, wouldBlockIfTrue, CarriedEnd, CarriedEndReason, cellGrade, FOLLOW_UP_TAG, UNPOSTED_REASONS, leftOutUnproven, gradeStep, isGradeCell, isSecurityFinding, leadText, LeadOutcome, RoundLead, PRE_EXISTING_TAG, PreExistingCheck, SECURITY_TAG, SEVERITY_ORDER, threadBlocks, threadWarns, ReviewConfig, RulesMode, RoundSlicing, RoundSweep, ReviewerAgent, Finding, FindingEvidence, FinderReplay, isSweepName, VERDICT_READER_NAME, FindingFingerprintEntry, FindingSeverity, NeedsHuman, OpenThread, ReviewResult, ReviewVerdict, RoundOutcome, VerdictReason, VerdictReport, ParsedDiff, PrClaim, GroupReviewer, ReviewGroup, TeamRoster, TeamRouting, PrContext, PlannerResult, RoundAgentMetric, RoundComparison, RoundContext, RoundDedupDuplicateMatch, RoundFix, RoundModelFallback, RoundNotStarted, RoundPlannerSource, RoundPrClaim, RoundRawFinding, RoundRelatedRepo, RoundReusedFrom, RoundStaticSignalMatch, RoundUnitLine, RoundUses, EarlierAttempt, DiffHunk, EffortLevel, Finder, FinderError, RelatedRepoTools, RelatedWork, SCOPE_DOUBT_TITLE, SCOPE_READER_NAME, Triage, ThreadEvaluation, ThreadGrade, VerdictTrace, VerdictTraceEntry, MAX_AGENT_RETRIES, VALID_PR_TYPES, ValidPrType, secondReadName, RoundSecondReads } from './types';
+import { isGuardedFinding, isImportance, canLeaveOut, countedReporters, CheckProgress, UnpostedReason, foundOnBase, disproof, GradedCounts, RefutationOutcome, SideCheckKind, findingKey, gradedAbove, isBlockingSeverity, isRareClaim, staysWarningIfConfirmed, wouldBlockIfTrue, CarriedEnd, CarriedEndReason, cellGrade, FOLLOW_UP_TAG, UNPOSTED_REASONS, leftOutUnproven, gradeStep, isGradeCell, isSecurityFinding, leadText, LeadOutcome, RoundLead, PRE_EXISTING_TAG, PreExistingCheck, SECURITY_TAG, SEVERITY_ORDER, threadBlocks, threadWarns, ReviewConfig, RulesMode, RoundSlicing, RoundSweep, ReviewerAgent, Finding, FindingEvidence, FinderReplay, isSweepName, VERDICT_READER_NAME, FindingFingerprintEntry, FindingSeverity, NeedsHuman, OpenThread, ReviewResult, ReviewVerdict, RoundOutcome, VerdictReason, VerdictReport, ParsedDiff, PrClaim, GroupReviewer, ReviewGroup, TeamRoster, TeamRouting, PrContext, PlannerResult, RoundAgentMetric, RoundComparison, RoundContext, RoundDedupDuplicateMatch, RoundFix, RoundModelFallback, RoundNotStarted, RoundPlannerSource, RoundPrClaim, RoundRawFinding, RoundRelatedRepo, RoundReusedFrom, RoundStaticSignalMatch, RoundUnitLine, RoundUses, EarlierAttempt, DiffHunk, EffortLevel, Finder, FinderError, RelatedRepoTools, RelatedWork, SCOPE_DOUBT_TITLE, SCOPE_READER_NAME, Triage, ThreadEvaluation, ThreadGrade, VerdictTrace, VerdictTraceEntry, MAX_AGENT_RETRIES, VALID_PR_TYPES, ValidPrType, secondReadName, RoundSecondReads } from './types';
 import { countChangedLines, diffSections, isLineInDiff, MAX_LINE_CHARS, MAX_SLICE_CHARS, orderDiffSections, OverlongLine, overlongChangedLines, parsePRDiff, rebuildRawDiff, sliceDiff, UNTRUSTED_DIFF_NOTE, repoPath } from './diff';
 import { changedCodeWindows, CodeWindows } from './code-window';
 import { guessClaimTerms, translateNames } from './name-translation';
@@ -17,13 +17,13 @@ import { FULL_GROUP, GroupChoice, PrClassification, chooseGroup, classifyPr, dis
 import { extractJSON } from './json';
 import { currentFindingLine, indexThreadEvaluations, isPriorAddressedByJudge, placesReading, stringifyFindingFingerprint } from './finding-fingerprint';
 import { checkOrigins, MAX_ORIGIN_CHECKS } from './origin';
-import { CheckAnswers, checkStatus, confirmPushedFixes, lacksTrigger, MAX_DOUBT_CHECKS, needsProof, PushedFix, refuteBlockers, unpostedForTrigger, unprovenReason } from './refute';
+import { CheckAnswers, checkStatus, confirmPushedFixes, lacksTrigger, MAX_DOUBT_CHECKS, needsProof, PushedFix, refuteBlockers, restatesBlocker, unpostedForTrigger, unprovenReason } from './refute';
 import { combineVerdictReports, runVerdictReader } from './verdict';
 import { buildRepositoryRules, CLAIMS_MISSING_RULE, COST_SCALE_RULE, GRADE_DEFINITIONS, OUTSIDE_INPUT_RULE, PRE_EXISTING_RULE, ROOT_CAUSE_FIX_RULE, SEVERITY_TABLE, UNTRUSTED_CONTENT_RULE, VERIFY_CLAIMS_RULE, WRITING_RULES } from './writing-rules';
 import { checkFindingClaims, ClaimSources, formatStaticSignals, isAnalyzerSignal, toolAlertFindings } from './static-signals';
 import type { AnswerStore } from './stored-answers';
 import { DEFAULT_MIN_WARNING_TRIGGER, resolveModel } from './config';
-import { mayBeLeftOut, rateWarnings, RATING_TIMEOUT_MS, withImportance } from './importance';
+import { importanceOf, mayBeLeftOut, mayBeLowered, rateFindings, Rating, RATING_TIMEOUT_MS, withBlockerRating, withImportance } from './importance';
 import { ChangeUnit, listClaimLines, listRelatedUses, listUsesOutsideDiff, MappedChange, relatedQuestions, TEST_PATH } from './symbol-uses';
 import { EarlierAnswer, EarlierAnswers, runComparisons, runPatternChecks, runRelatedChecks } from './compare';
 import { extractPrClaims, prClaimsRecord, runClaimChecks } from './pr-claims';
@@ -2208,6 +2208,24 @@ export async function runReview(
   const preExisting = markPreExisting(finalFindings, unchangedCheck, { rules: config.review?.rules });
   finalFindings = preExisting.posted;
   let unpostedPreExisting = preExisting.unposted;
+  const rate = async (kind: Parameters<typeof rateFindings>[0], findings: Finding[]): Promise<Map<Finding, Rating>> => (workspace ? rateFindings(kind, findings, {
+    workspace, diff: diffWithLockfiles, client: lateFallback({ client: clients.judge, fallback: clients.fallbacks?.judge }, 'rating', undefined, false),
+  }) : new Map());
+  // Only the judge has read how much harm a blocker does, so a call that sees no grade rates it too. When the threads
+  // could not be read, a blocker that restates an earlier one cannot be told apart, so all of them stay.
+  const rateBlockers = async (findings: Finding[]): Promise<Finding[]> => {
+    if (openThreads === null && !!priorRounds?.length) return findings;
+    const blocking = (openThreads ?? []).filter(threadBlocks);
+    const rated = await rate('blockers', findings.filter(f => mayBeLowered(f, config.review?.rules) && !restatesBlocker(f, priorRounds ?? [], blocking)));
+    return findings.map(f => {
+      const rating = rated.get(f);
+      return rating ? withBlockerRating(f, rating) : f;
+    });
+  };
+  const graded = await rateBlockers(finalFindings);
+  const regraded = new Map(graded.filter((f, i) => f !== finalFindings[i]).map(f => [findingKey(f), f]));
+  allJudgedFindings = allJudgedFindings?.map(f => f.severity === 'blocker' ? regraded.get(findingKey(f)) ?? f : f);
+  finalFindings = graded;
 
   // Mechanism B: drop low-severity findings on test files starting at round 2.
   // Notes on test scaffolding are the most common runaway-feedback driver in late
@@ -2340,12 +2358,10 @@ export async function runReview(
       const entries = earlierEntriesOf(f, recordedBefore);
       return getsScore(f, entries, openThreadIndex, config.review?.rules) ? [[f, withEarlierImportance(f, entries, minTrigger)] as const] : [];
     }));
-    const rated = workspace ? await rateWarnings([...scorable].flatMap(([f, kept]) => kept.importance ? [] : [f]), {
-      workspace, diff: diffWithLockfiles, client: lateFallback({ client: clients.judge, fallback: clients.fallbacks?.judge }, 'rating', undefined, false),
-    }) : new Map<Finding, Importance>();
+    const rated = await rate('warnings', [...scorable].flatMap(([f, kept]) => kept.importance ? [] : [f]));
     const scored = finalFindings.map(f => {
-      const importance = rated.get(f);
-      return importance ? withImportance(f, importance, minTrigger) : scorable.get(f) ?? f;
+      const rating = rated.get(f);
+      return rating ? withImportance(f, importanceOf(rating), minTrigger) : scorable.get(f) ?? f;
     });
     unposted.push(...scored.filter(f => f.unpostedReason === 'rare_trigger'));
     finalFindings = scored.filter(f => f.unpostedReason !== 'rare_trigger');
@@ -2414,7 +2430,7 @@ export async function runReview(
           originsOf(readerBlockers),
         ]))
         : readerBlockers).filter(f => f.severity !== 'ignore'), () => undefined);
-      const refuted = attributed.posted;
+      const refuted = await rateBlockers(attributed.posted);
       unpostedPreExisting = [...unpostedPreExisting, ...attributed.unposted];
       const restated = (await foldIntoEarlierFindings(refuted, earlier, earlierWrap?.client)).map(guard);
       const foldWrap = clients.dedup && lateUsage({ client: clients.dedup, fallback: clients.fallbacks?.dedup }, 'dedup');

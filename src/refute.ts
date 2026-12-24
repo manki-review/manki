@@ -502,7 +502,7 @@ export function capUnconfirmedRaise(finding: Finding, { priorRounds = [], blocki
  * one, or `sameProblem` matches it with such a thread, as a later step folds it in. So does one that names an earlier
  * finding no record holds. Another finding in the file of such a thread is a defect of its own.
  */
-function restatesBlocker(finding: Finding, priorRounds: readonly RoundContext[], blockingThreads: readonly OpenThread[]): boolean {
+export function restatesBlocker(finding: Finding, priorRounds: readonly RoundContext[], blockingThreads: readonly OpenThread[]): boolean {
   const entries = priorRounds.flatMap(r => r.findings.entries);
   const named = [finding.sameAs, finding.variantOf].filter((key): key is string => !!key)
     .map(key => entries.filter(e => stringifyFindingFingerprint(e.fingerprint) === key));
@@ -552,8 +552,8 @@ function disprovedGrade(
  * Such a finding loses its `cell`, so a later round does not restate the blocker from it. An unsettled outcome keeps the
  * grade, and a security finding changes only when confirmed. A confirmation raises a finding only to the grade
  * `confirmedGrade` gives, so a finding that `isRareClaim` keeps its grade and its cell. One that `needsConsequence`
- * rises only when every check `confirmsAll`. A confirmation of premises alone settles nothing for a finding that
- * `outsideCodePremise`.
+ * rises only when every check `confirmsAll`. A confirmation of premises alone settles nothing while the defect still
+ * rests on an `outsideCodePremise`.
  */
 function applyRefutation(given: Finding, refutation: Refutation | undefined, pairRefutation: Refutation | undefined, restates: boolean, rules?: RulesMode): Finding {
   const checks = [refutation, pairRefutation].filter((r): r is Refutation => !!r);
@@ -610,8 +610,8 @@ function applyRefutation(given: Finding, refutation: Refutation | undefined, pai
 }
 
 /**
- * Returns the blocker `finding` as a guarded warning when its defect `outsideCodePremise`. Such a blocker asks for a fix no
- * check can confirm, and the guard leaves the question to someone who knows the answer. A tool alert, an open lead, a
+ * Returns the blocker `finding` as a guarded warning when its defect rests on an `outsideCodePremise`. No check and no push
+ * can settle such a premise, so the warning leaves it to someone who knows the answer. A tool alert, an open lead, a
  * finding `gradedByRule` under `rules` and one that `restates` an earlier blocker keep blocking.
  */
 function capOutsideCode(finding: Finding, restates: boolean, rules?: RulesMode): Finding {

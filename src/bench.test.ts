@@ -622,7 +622,11 @@ describe('scoreRun', () => {
     // A report stored before the vote cited two lines keeps the state of its one quoted line, which still counts.
     const oneLine = score.findings.map(f => (f.route?.vote ? { ...f, route: { ...f.route, vote: { grade: f.route.vote.grade, answer: f.route.vote.answer, quote: f.route.vote.result } } } : f));
     expect(formatVotes(report([{ ...score, findings: oneLine }]).variants)).toBe(formatVotes(routed.variants));
-    expect(formatImportance(routed.variants)).toBe('Importance, base: 2 warnings rated, 1 left out, 0 must-catch items lost with them.');
+    expect(formatImportance(routed.variants)).toBe('Importance, base: 2 warnings rated, 1 left out, 0 must-catch items lost with them. 0 blockers rated, 0 lowered to a warning, 0 of them matching a key blocker.');
+    // A rated blocker counts apart from the warnings, also one the rating lowered. The first finding matches a key blocker.
+    const importance = { overall: 3, trigger: 2, introduced: 9, matters: 4 };
+    const loweredBy = (...by: GradeChange[]) => score.findings.map((f, i) => (i < by.length ? { ...f, severity: 'warning' as const, route: { ...f.route!, importance, gradePath: [step('blocker', 'warning', by[i])] } } : i === by.length ? { ...f, route: { ...f.route!, importance } } : f));
+    expect(formatImportance(report([{ ...score, findings: loweredBy('rating', 'pre_existing') }]).variants)).toContain('2 warnings rated, 1 left out, 0 must-catch items lost with them. 3 blockers rated, 2 lowered to a warning, 1 of them matching a key blocker.');
     expect(formatBenchSummary(routed)).toContain(`\n\n${formatImportance(routed.variants)}\n`);
     const lostOne = { ...score, raw: { ...score.raw!, caught: [{ item: 'K1', finders: ['A'], posted: false, exits: ['rare_trigger' as const] }] } };
     expect(formatImportance(report([lostOne]).variants)).toContain('1 left out, 1 must-catch item lost with them.');

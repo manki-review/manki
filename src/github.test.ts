@@ -4,7 +4,7 @@ import { gunzipSync } from 'zlib';
 
 import { formatFindingBlock, readChangesSince, relatedCommits, ApprovalHeld, earlierPlaces, plainCitedFiles, authorClearRole, buildDashboard, capNotes, hasWriteAccess, formatFoundAgainReply, formatUnreviewedNotice, formatVariantReply, titleToSlug, formatBlockingPriorThreads, formatFindingComment, unreadRecordsLine, formatStatsOneLiner, mapVerdictToEvent, BOT_LOGIN, BotIdentity, isBotLogin, BOT_MARKER, REVIEW_COMPLETE_MARKER, CANCELLED_MARKER, VERSION_MARKER_PREFIX, MANKI_VERSION, roundSentence, roundSummary, postReview, resolveReferences, sanitizeMarkdown, sanitizeFilePath, truncateBody, dynamicFence, fetchFileContents, LeftOutFile, fetchLinkedIssues, updateProgressComment, postProgressComment, postAutoApproveProgressComment, autoApproveHeadMarker, reviewedCommit, updateProgressDashboard, startLiveEdits, LIVE_EDIT_MS, dismissPreviousReviews, reactToIssueComment, reactToReviewComment, fetchPRDiff, fetchChangesSince, fetchInterRoundDiff, fetchConfigFile, readConfigFile, fetchRepoContext, isApprovedOnCommit, hasBotReviewOnCommit, findBotReviewOnCommit, markOwnProgressCommentCancelled, extractVersionFromBody, fetchPRComments, INDENT, fetchStandingVerdict, fetchApprovalHold, SupersededError, isFailedProgress, markFailedProgressSuperseded, markProgressCommentSuperseded, retireSettingsBlocks, setSettingsBlock, showSettings, fetchBlobShas, formatOpenBlockers, fetchCommitsSince, TooManyFilesError, githubRepoFiles, openRepoFiles, UnreadFileError , awaitPushedHead, HeadedPull } from './github';
 import { parseSettingsBlock, renderSettingsBlock, SettingsView, withSettingsBlock } from './settings';
-import { DashboardData, DisprovedFinding, Finding, FindingFingerprintEntry, findingKey, GradeChange, ParsedDiff, ThreadEvaluation, ReviewMetadata, ReviewResult, RoundContext, roundContextToFlatAliases, RoundFix, Refutation, SideCheckState, OriginAnswer, OtherFinderVote } from './types';
+import { asGuardedWarning, DashboardData, DisprovedFinding, Finding, FindingFingerprintEntry, findingKey, GradeChange, ParsedDiff, ThreadEvaluation, ReviewMetadata, ReviewResult, RoundContext, roundContextToFlatAliases, RoundFix, Refutation, SideCheckState, OriginAnswer, OtherFinderVote } from './types';
 import { codeTokensFromDiff, highlightCode } from './highlight';
 import { contentAnswer, makeFindingFingerprintEntry, namingCommit, paginateSinglePage, TEST_BOT, TEST_LINKS, testSha } from './test-utils';
 import { ZERO_USAGE } from './providers/types';
@@ -12,6 +12,7 @@ import { withMarkers } from './utils';
 import { listedFilesDiff, parsePRDiff } from './diff';
 import { extractReviewRecords, formatApprovalRecord, hasOwnMarker } from './review-record';
 import { withoutFences } from './issue-box';
+import { withBlockerRating } from './importance';
 import { withVote } from './other-finder';
 import { scopeWarnings } from './scope';
 import { findingPlace, isSecurityThread, parseFindingData, parseFindingFromComment, threadMarkerSlug, threadSeverity, type PreviousFinding } from './recap';
@@ -822,6 +823,23 @@ describe('formatFindingComment', () => {
     expect(formatFindingBlock(votedDown, links)).toContain(`**Asked the other finder**\nA finder that had not reported this cited no trigger and result in normal use, so it does not block.\n\n</details>`);
     expect(formatFindingComment(votedDown, links, 'detached')).toContain(declined);
     for (const silent of [withVote(backedBlocker, { ...vote, answer: 'backs' }), { ...votedDown, tags: ['pre-existing'] }, loweredFinding]) expect(render(silent)).not.toContain('other finder');
+    // So does one the rating lowered, with the reason for the score that did, and one that rests on what no code shows, with that premise.
+    const rated = (introduced: number, matters: number, overall: number) => withBlockerRating(
+      { ...backedBlocker, originCheck: { lineChanged: true, answers: [{ verdict: 'unsure', reason: 'r' }] } },
+      { scores: { trigger: 5, introduced, matters, overall }, reasons: { introduced: 'The base fails too', matters: 'It costs a\nretry.', overall: 'Few get there.' } },
+    );
+    for (const [finding, why] of [
+      [rated(5, 9, 9), 'The check of the base branch leaves open whether this PR caused it, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
+      [rated(9, 4, 4), 'A separate rating found too little harm in it, so it does not block. It costs a retry.'],
+      [rated(9, 6, 3), 'A separate rating found it too rare and too small, so it does not block. Few get there.'],
+    ] as const) {
+      expect(render(finding)).toContain(`\n\n**Rated separately**\n${why} A reply by the PR author does not clear it. Only a fix or a maintainer does.\n\n</details>`);
+      expect(formatFindingBlock(finding, links)).toContain(`**Rated separately**\n${why}\n\n</details>`);
+    }
+    expect(render(rated(9, 9, 9))).not.toContain('Rated separately');
+    const premise = { premise: 'The runner keeps `$HOME` between two jobs', decides: 'defect' as const, outcome: 'unsettled' as const, outsideCode: true as const, reason: 'No file sets it.' };
+    const openQuestion = asGuardedWarning({ ...backedBlocker, refutation: { outcome: 'unsettled', defect: 'unsettled', reason: 'No file sets it.', premises: [premise], files: ['src/main.ts'], codeDigest: 'abc' } }, 'outside_code', 'r');
+    expect(render(openQuestion)).toContain(`could not decide. No file sets it.\n\n**Open question**\nNo code Manki can read shows whether this happens, ${clears.replace('block. ', 'block. It depends on this: The runner keeps `$HOME` between two jobs. ')}\n\n</details>`);
     // One that breaks a confirmed rule reads the same on both checks, and neither says the rule keeps it.
     const loweredRule = render({ ...loweredFinding, rule: { file: 'AGENTS.md', quote: 'Every change needs a test.', verdict: 'confirmed' } });
     expect(loweredRule).toContain('so this does not block. Please check it yourself. A `sync.Once` guards the close.');

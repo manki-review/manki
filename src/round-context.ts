@@ -175,8 +175,8 @@ export function buildRoundContext(input: RoundRecordInput, result: ReviewResult,
   const severityChanges = allJudged.filter(f => f.judgeNotes).length;
   const regrades = { up: 0, down: 0 };
   for (const f of allJudged) {
-    // A later step can move the finding again, so the judge's grade is where its own step ends.
-    const judgeGrade = f.gradePath?.find(step => step.by === 'judge')?.to ?? f.originalSeverity ?? f.severity;
+    // A later step can move the finding again, so the judge's grade is where its own step ends, or where the first later step starts.
+    const judgeGrade = f.gradePath?.find(step => step.by === 'judge')?.to ?? f.originalSeverity ?? f.gradePath?.[0]?.from ?? f.severity;
     // A merged duplicate can be filed at the judge's grade, which is no regrade.
     if (!f.reviewerSeverity || f.reviewerSeverity === judgeGrade) continue;
     regrades[SEVERITY_ORDER.indexOf(judgeGrade) < SEVERITY_ORDER.indexOf(f.reviewerSeverity) ? 'up' : 'down']++;

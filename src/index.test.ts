@@ -3690,7 +3690,8 @@ describe('runFullReview orchestration', () => {
     // The judge kept these, and a later step took each out without posting it.
     const later = (title: string, line: number) => ({ severity: 'note' as const, title, file: 'src/old.ts', line, description: 'd', reviewers: ['general'] });
     const [oldCode, toolLine, testNit, folded] = [later('Old helper name', 4), later('Tool reports it', 6), later('Test nit', 7), later('Folded into a reader blocker', 8)];
-    const disproved: Finding = { ...later('Disproved', 9), severity: 'ignore', gradePath: [{ from: 'warning', to: 'ignore', by: 'refutation' }] };
+    // The judge kept its grade, so the drop is no regrade of the judge's.
+    const disproved: Finding = { ...later('Disproved', 9), severity: 'ignore', reviewerSeverity: 'warning', gradePath: [{ from: 'warning', to: 'ignore', by: 'refutation' }] };
     const allJudged = [
       ...findings,
       { severity: 'ignore' as const, reviewerSeverity: 'note' as const, title: 'Dropped', file: 'src/app.ts', line: 2, description: 'dropped', reviewers: ['security'], judgeNotes: 'not relevant' },
