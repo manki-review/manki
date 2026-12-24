@@ -6,24 +6,24 @@ import { appendTo, COMMENT_MARKER, digestOf, escapeRegExp, formatDuration, jsonO
 import { capUnconfirmedBuildClaim, carriedToJudge, cutFilesNote, cutInterRoundDiff, interRoundDiffFirst, MAX_INTER_ROUND_DIFF_CHARS, runJudgeAgent, JudgeInput, PriorFinding, collectPriorBlockers, computeProvenanceMap, foldInto } from './judge';
 import { AFTER_PUSH_LINE, BotIdentity, cachedFileLines, dynamicFence, fenceText, formatResetTime, InstructionFile, isBotLogin, LeftOutFile, LinkedIssue, MANKI_VERSION, RepoFiles, sanitizeFilePath, titleToSlug } from './github';
 import { blockersToRecheck, collectGuardedThreadIds, collectInPrSuppressions, collectResolvedThreadIds, deduplicateFindings, isGuarded, judgeAddressedThreadIds, llmDeduplicateFindings, llmSameDefects, PreviousFinding, pushTouchesThread, replyClassOf, titleOverlapType, dropWaivedRestatements } from './recap';
-import { isGuardedFinding, isImportance, canLeaveOut, countedReporters, CheckProgress, UnpostedReason, foundOnBase, disproof, GradedCounts, RefutationOutcome, SideCheckKind, findingKey, Importance, gradedAbove, isBlockingSeverity, isRareClaim, staysWarningIfConfirmed, wouldBlockIfTrue, CarriedEnd, CarriedEndReason, cellGrade, FOLLOW_UP_TAG, UNPOSTED_REASONS, leftOutUnproven, gradeStep, isGradeCell, isSecurityFinding, leadText, LeadOutcome, RoundLead, PRE_EXISTING_TAG, PreExistingCheck, SECURITY_TAG, SEVERITY_ORDER, threadBlocks, threadWarns, ReviewConfig, RulesMode, RoundSlicing, RoundSweep, ReviewerAgent, Finding, FindingEvidence, FinderReplay, isSweepName, VERDICT_READER_NAME, FindingFingerprintEntry, FindingSeverity, NeedsHuman, OpenThread, ReviewResult, ReviewVerdict, RoundOutcome, VerdictReason, VerdictReport, ParsedDiff, PrClaim, GroupReviewer, ReviewGroup, TeamRoster, TeamRouting, PrContext, PlannerResult, RoundAgentMetric, RoundComparison, RoundContext, RoundDedupDuplicateMatch, RoundFix, RoundModelFallback, RoundNotStarted, RoundPlannerSource, RoundPrClaim, RoundRawFinding, RoundRelatedRepo, RoundReusedFrom, RoundStaticSignalMatch, RoundUnitLine, RoundUses, EarlierAttempt, DiffHunk, EffortLevel, Finder, FinderError, RelatedRepoTools, RelatedWork, SCOPE_DOUBT_TITLE, SCOPE_READER_NAME, Triage, ThreadEvaluation, ThreadGrade, VerdictTrace, VerdictTraceEntry, MAX_AGENT_RETRIES, VALID_PR_TYPES, ValidPrType, secondReadName, RoundSecondReads } from './types';
+import { isGuardedFinding, isImportance, canLeaveOut, countedReporters, CheckProgress, UnpostedReason, foundOnBase, disproof, GradedCounts, RefutationOutcome, SideCheckKind, findingKey, gradedAbove, isBlockingSeverity, isRareClaim, staysWarningIfConfirmed, wouldBlockIfTrue, CarriedEnd, CarriedEndReason, cellGrade, FOLLOW_UP_TAG, UNPOSTED_REASONS, leftOutUnproven, gradeStep, isGradeCell, isSecurityFinding, leadText, LeadOutcome, RoundLead, PRE_EXISTING_TAG, PreExistingCheck, SECURITY_TAG, SEVERITY_ORDER, threadBlocks, threadWarns, ReviewConfig, RulesMode, RoundSlicing, RoundSweep, ReviewerAgent, Finding, FindingEvidence, FinderReplay, isSweepName, VERDICT_READER_NAME, FindingFingerprintEntry, FindingSeverity, NeedsHuman, OpenThread, ReviewResult, ReviewVerdict, RoundOutcome, VerdictReason, VerdictReport, ParsedDiff, PrClaim, GroupReviewer, ReviewGroup, TeamRoster, TeamRouting, PrContext, PlannerResult, RoundAgentMetric, RoundComparison, RoundContext, RoundDedupDuplicateMatch, RoundFix, RoundModelFallback, RoundNotStarted, RoundPlannerSource, RoundPrClaim, RoundRawFinding, RoundRelatedRepo, RoundReusedFrom, RoundStaticSignalMatch, RoundUnitLine, RoundUses, EarlierAttempt, DiffHunk, EffortLevel, Finder, FinderError, RelatedRepoTools, RelatedWork, SCOPE_DOUBT_TITLE, SCOPE_READER_NAME, Triage, ThreadEvaluation, ThreadGrade, VerdictTrace, VerdictTraceEntry, MAX_AGENT_RETRIES, VALID_PR_TYPES, ValidPrType, secondReadName, RoundSecondReads } from './types';
 import { countChangedLines, diffSections, isLineInDiff, MAX_LINE_CHARS, MAX_SLICE_CHARS, orderDiffSections, OverlongLine, overlongChangedLines, parsePRDiff, rebuildRawDiff, sliceDiff, UNTRUSTED_DIFF_NOTE, repoPath } from './diff';
 import { changedCodeWindows, CodeWindows } from './code-window';
 import { guessClaimTerms, translateNames } from './name-translation';
 import { dependencyOutcomes } from './dependency-sources';
 import { fetchedRelatedRepos, fetchRelatedRepos, offeredRepos, relatedNames, relatedRepoGuides, relatedRepoOutcomes, relatedRepoTools, repoTools, requireRelatedRepos, withoutDependencies } from './related-repos';
 import { classifyRelatedWork, linkTrackingIssues, namesCitedCode } from './related-work';
-import { FULL_GROUP, GroupChoice, PrClassification, chooseGroup, classifyPr, distinctModels, findersOf, modelIdentity, resolveRouting } from './routing';
+import { FULL_GROUP, GroupChoice, PrClassification, chooseGroup, classifyPr, criticalAreaOf, distinctModels, findersOf, modelIdentity, resolveRouting } from './routing';
 import { extractJSON } from './json';
 import { currentFindingLine, indexThreadEvaluations, isPriorAddressedByJudge, placesReading, stringifyFindingFingerprint } from './finding-fingerprint';
 import { checkOrigins, MAX_ORIGIN_CHECKS } from './origin';
-import { CheckAnswers, checkStatus, confirmPushedFixes, lacksTrigger, MAX_DOUBT_CHECKS, needsProof, PushedFix, refuteBlockers, unpostedForTrigger, unprovenReason } from './refute';
+import { CheckAnswers, checkStatus, confirmPushedFixes, lacksTrigger, MAX_DOUBT_CHECKS, needsProof, PushedFix, refuteBlockers, restatesBlocker, unpostedForTrigger, unprovenReason } from './refute';
 import { combineVerdictReports, runVerdictReader } from './verdict';
 import { buildRepositoryRules, CLAIMS_MISSING_RULE, COST_SCALE_RULE, GRADE_DEFINITIONS, OUTSIDE_INPUT_RULE, PRE_EXISTING_RULE, ROOT_CAUSE_FIX_RULE, SEVERITY_TABLE, UNTRUSTED_CONTENT_RULE, VERIFY_CLAIMS_RULE, WRITING_RULES } from './writing-rules';
 import { checkFindingClaims, ClaimSources, formatStaticSignals, isAnalyzerSignal, toolAlertFindings } from './static-signals';
 import type { AnswerStore } from './stored-answers';
 import { DEFAULT_MIN_WARNING_TRIGGER, resolveModel } from './config';
-import { mayBeLeftOut, rateWarnings, RATING_TIMEOUT_MS, withImportance } from './importance';
+import { importanceOf, mayBeLeftOut, mayBeLowered, rateFindings, Rating, RATING_TIMEOUT_MS, withBlockerRating, withImportance } from './importance';
 import { ChangeUnit, listClaimLines, listRelatedUses, listUsesOutsideDiff, MappedChange, relatedQuestions, TEST_PATH } from './symbol-uses';
 import { EarlierAnswer, EarlierAnswers, runComparisons, runPatternChecks, runRelatedChecks } from './compare';
 import { extractPrClaims, prClaimsRecord, runClaimChecks } from './pr-claims';
@@ -2208,6 +2208,33 @@ export async function runReview(
   const preExisting = markPreExisting(finalFindings, unchangedCheck, { rules: config.review?.rules });
   finalFindings = preExisting.posted;
   let unpostedPreExisting = preExisting.unposted;
+  const rate = async (kind: Parameters<typeof rateFindings>[0], findings: Finding[]): Promise<Map<Finding, Rating>> => (workspace ? rateFindings(kind, findings, {
+    workspace, diff: diffWithLockfiles, client: lateFallback({ client: clients.judge, fallback: clients.fallbacks?.judge }, 'rating', undefined, false),
+  }) : new Map());
+  const priorBlockers = collectPriorBlockers(priorRounds);
+  const openBlockers = (openThreads ?? []).filter(threadBlocks);
+  // Without every earlier record and thread, a blocker that restates an earlier one cannot be told apart, so all of them stay.
+  const knowsEarlier = !options.priorRoundsIncomplete && (openThreads !== null || !priorRounds?.length);
+  // Dedup tied it to a settled thread, so the problem came back. A closed thread holds no approval for a warning that goes there.
+  const cameBack = (f: Finding): boolean => !!f.resemblesFixed || (!!f.answeredIn && !openThreads?.some(t => t.threadId === f.answeredIn?.threadId));
+  const mayLower = (f: Finding): boolean => knowsEarlier && mayBeLowered(f, config.review?.rules) && !cameBack(f) && !restatesBlocker(f, priorRounds ?? [], openBlockers);
+  // A call that sees no grade and no check reads again how much harm a blocker does and how old it is. One that may restate
+  // an earlier blocker in other words is lowered only once the dedup model says it does not.
+  const lowerBlockers = async (findings: Finding[]): Promise<Finding[]> => {
+    const candidates = findings.filter(mayLower);
+    const dedup = clients.dedup && lateFallback({ client: clients.dedup, fallback: clients.fallbacks?.dedup }, 'dedup', 'lowering', false);
+    const restated = await sameDefectIndexes(candidates, [...openBlockers, ...priorBlockers.map(locatedBlocker)], dedup, true);
+    const rated = await rate('blockers', candidates.filter((_, i) => restated[i] === -1));
+    return findings.map(f => {
+      const rating = rated.get(f);
+      return rating ? withBlockerRating(f, rating, !!criticalAreaOf(config.review?.critical_paths ?? [], f.file)) : f;
+    });
+  };
+  // After `markPreExisting`, whose tag on a warning would let that warning hold nothing.
+  const graded = await lowerBlockers(finalFindings);
+  const regraded = new Map(graded.filter((f, i) => f !== finalFindings[i]).map(f => [findingKey(f), f]));
+  allJudgedFindings = allJudgedFindings?.map(f => f.severity === 'blocker' ? regraded.get(findingKey(f)) ?? f : f);
+  finalFindings = graded;
 
   // Mechanism B: drop low-severity findings on test files starting at round 2.
   // Notes on test scaffolding are the most common runaway-feedback driver in late
@@ -2281,7 +2308,6 @@ export async function runReview(
   const priorRoundLookup = buildPriorRoundLookup(sortedPriorRounds);
   const changedFiles = new Set(diffWithLockfiles.files.map(f => f.path));
   finalFindings = finalFindings.map(f => f.severity === 'warning' ? { ...f, tags: [...(f.tags ?? []), FOLLOW_UP_TAG] } : f);
-  const priorBlockers = collectPriorBlockers(sortedPriorRounds);
   const pushChangedFiles = filesChangedByPush(interRoundDiff);
   const pushWorkarounds = pushedWorkarounds(fixChecks.record?.fixes ?? [], interRoundDiff);
   // A workaround keeps a thread open only while its finding stands: kept by the judge as a warning or a blocker, and not
@@ -2340,12 +2366,10 @@ export async function runReview(
       const entries = earlierEntriesOf(f, recordedBefore);
       return getsScore(f, entries, openThreadIndex, config.review?.rules) ? [[f, withEarlierImportance(f, entries, minTrigger)] as const] : [];
     }));
-    const rated = workspace ? await rateWarnings([...scorable].flatMap(([f, kept]) => kept.importance ? [] : [f]), {
-      workspace, diff: diffWithLockfiles, client: lateFallback({ client: clients.judge, fallback: clients.fallbacks?.judge }, 'rating', undefined, false),
-    }) : new Map<Finding, Importance>();
+    const rated = await rate('warnings', [...scorable].flatMap(([f, kept]) => kept.importance ? [] : [f]));
     const scored = finalFindings.map(f => {
-      const importance = rated.get(f);
-      return importance ? withImportance(f, importance, minTrigger) : scorable.get(f) ?? f;
+      const rating = rated.get(f);
+      return rating ? withImportance(f, importanceOf(rating), minTrigger) : scorable.get(f) ?? f;
     });
     unposted.push(...scored.filter(f => f.unpostedReason === 'rare_trigger'));
     finalFindings = scored.filter(f => f.unpostedReason !== 'rare_trigger');
@@ -2424,7 +2448,8 @@ export async function runReview(
       if (foldWrap?.getTotals().calls) logOutputTokens('LLM dedup of nearby findings', foldWrap.getTotals().usage);
       // The reader names only blockers, so each one would block if true: none is left out, and one nothing confirmed is marked.
       // A reader blocker takes the thread of a finding it absorbs, so the guard checks that link before the threads are graded.
-      const foldedBlockers = folded.blockers.map(guard);
+      // It is lowered only after the fold, by which it has the security tag of a finding it absorbs.
+      const foldedBlockers = (await lowerBlockers(folded.blockers)).map(guard);
       ownFixed = new Map([...ownFixed, ...await findOwnFixes(foldedBlockers.filter(f => !f.threadId || !ownFixed.has(f.threadId)))]);
       if (stopped) return incompleteAfterJudge(stopped);
       const readerFindings = hideUnprovenWarnings(foldedBlockers.map(f => capOwnFixRestatement(f, ownFixed, ownFinding)).map(f => f.severity === 'warning' ? { ...f, tags: [...(f.tags ?? []), FOLLOW_UP_TAG] } : f), config.review?.rules, () => true).posted;
@@ -3905,9 +3930,7 @@ function judgeToolSteps(config: ReviewConfig, clients: ReviewClients, canReadHea
  * replaces the line its comment sits on. A title the blocker's does not contain is added to its description, with its
  * file and line when it sits in another file, so a second defect folded in by mistake still shows.
  */
-async function foldIntoReaderBlockers(
-  findings: Finding[], blockers: Finding[], dedup: LLMClient | undefined,
-): Promise<{ findings: Finding[]; blockers: Finding[]; folds: Array<[string, string]> }> {
+async function foldIntoReaderBlockers(findings: Finding[], blockers: Finding[], dedup: LLMClient | undefined): Promise<{ findings: Finding[]; blockers: Finding[]; folds: Array<[string, string]> }> {
   const merged = blockers.map(b => ({ ...b }));
   const folds: Array<[string, string]> = [];
   // Match against the reader's own blocker, so a finding never folds in through what an earlier fold added.
@@ -3930,13 +3953,13 @@ async function foldIntoReaderBlockers(
 /**
  * Returns, for each of `findings`, the index of the first of `earlier` that names the same defect, or -1. `sameProblem`
  * settles a pair at once. The pairs `mayRestate` makes go to the `dedup` model in one call, and only its explicit yes
- * links them, so a failed call or no dedup model links none.
+ * links them. A failed call or no dedup model links every such pair with `unanswered`, and none without it.
  */
-async function sameDefectIndexes(findings: readonly Finding[], earlier: ReadonlyArray<Located & { description?: string }>, dedup: LLMClient | undefined): Promise<number[]> {
+async function sameDefectIndexes(findings: readonly Finding[], earlier: ReadonlyArray<Located & { description?: string }>, dedup: LLMClient | undefined, unanswered = false): Promise<number[]> {
   const matched = findings.map(f => earlier.findIndex(e => sameProblem(e, f)));
   const pairs = findings.flatMap((f, i) => matched[i] === -1 ? earlier.flatMap((e, j) => mayRestate(e, f) ? [{ i, j }] : []) : []);
-  if (pairs.length > 0 && !dedup) core.warning(`${pairs.length} finding pairs that may restate each other stay apart unchecked, since the round has no dedup model`);
-  const answers = pairs.length > 0 && dedup ? await llmSameDefects(pairs.map(({ i, j }) => [earlier[j], findings[i]]), dedup) : [];
+  if (pairs.length > 0 && !dedup) core.warning(`${pairs.length} finding pairs that may restate each other ${unanswered ? 'count as the same defect' : 'stay apart'} unchecked, since the round has no dedup model`);
+  const answers = pairs.length > 0 && dedup ? await llmSameDefects(pairs.map(({ i, j }) => [earlier[j], findings[i]]), dedup, unanswered) : pairs.map(() => unanswered);
   pairs.forEach(({ i, j }, k) => {
     if (answers[k] && matched[i] === -1) matched[i] = j;
   });
@@ -4369,13 +4392,17 @@ function narrowProof(f: Located): Array<{ file: string; start: number; end: numb
   });
 }
 
+/** Returns what the same-problem checks read of the blocker an earlier round recorded. */
+function locatedBlocker({ entry }: PriorFinding): Located {
+  return { title: entry.title ?? '', file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence };
+}
+
 /**
  * Returns, for each of the verdict reader's `blockers`, the key of the prior blocker it names again, by
  * `sameDefectIndexes`. The verdict reader runs after the judge, so its blockers are matched here instead of by the judge.
  */
 async function matchPriorBlockers(blockers: Finding[], priorBlockers: PriorFinding[], dedup: LLMClient | undefined): Promise<Array<string | undefined>> {
-  const earlier = priorBlockers.map(({ entry }) => ({ title: entry.title ?? '', file: entry.fingerprint.file, line: entry.fingerprint.lineStart, evidence: entry.evidence }));
-  const matched = await sameDefectIndexes(blockers, earlier, dedup);
+  const matched = await sameDefectIndexes(blockers, priorBlockers.map(locatedBlocker), dedup);
   return matched.map(j => (j === -1 ? undefined : stringifyFindingFingerprint(priorBlockers[j].entry.fingerprint)));
 }
 

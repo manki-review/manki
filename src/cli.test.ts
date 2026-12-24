@@ -183,17 +183,17 @@ describe('runReviewCommand', () => {
 });
 
 describe('runCliCommand', () => {
-  it('drops the secret mask lines core logs', async () => {
+  it('drops the secret mask lines core logs, and cuts the workflow commands planted in a log line', async () => {
     const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
       const code = await runCliCommand('test', async (out) => {
         process.stdout.write('::add-mask::secret-token\n');
-        process.stdout.write('a log line\n');
+        process.stdout.write('a log line\n::stop-commands::x\n');
         out('');
         return 0;
       });
       expect(code).toBe(0);
-      expect(stderr).toHaveBeenCalledWith('a log line\n');
+      expect(stderr).toHaveBeenCalledWith('a log line\n[redacted-workflow-cmd]\n');
       expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining('secret-token'));
     } finally {
       stderr.mockRestore();

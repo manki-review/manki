@@ -259,7 +259,8 @@ export function votedDown(f: Pick<Finding, 'gradePath'> & { severity?: FindingSe
 
 /**
  * Marks a finding on lines outside every hunk of the PR's diff, which never blocks unless it is a security finding. It
- * also marks a finding whose failure the origin checks found at the PR's base by `foundOnBase`, which never blocks.
+ * also marks a finding whose failure the origin checks found at the PR's base by `foundOnBase`, which never blocks. A
+ * warning with it holds no approval.
  */
 export const PRE_EXISTING_TAG = 'pre-existing' as const;
 /** Marks a blocker posted as a warning because nothing cited the lines that prove it. */
@@ -267,9 +268,9 @@ export const UNPROVEN_TAG = 'unproven-blocker' as const;
 /** Marks a blocker posted as a warning because it claims a build, type or test failure that no CI result on the commit reports. */
 export const UNBUILT_TAG = 'unconfirmed-build-claim' as const;
 /**
- * Marks a blocker posted as a warning because every refuter disproved it, or the other finder's vote declined it. Its
- * thread is guarded as a security finding's is: only a fix or someone allowed to clear it lifts it, never the PR
- * author's answer alone.
+ * Marks a blocker posted as a warning because every refuter disproved it or a step lowered it with `asGuardedWarning`. Its
+ * thread is guarded as a security finding's is: only a fix or someone allowed to clear it lifts it, never the PR author's
+ * answer alone.
  */
 export const DISPROVED_TAG = 'disproved-blocker' as const;
 
@@ -398,6 +399,11 @@ export interface Finding {
   soleFinder?: boolean;
   /** Set when the judge graded the finding a blocker without a doubt and Manki held it at a warning only because it is `soleFinder`. */
   soleHeld?: true;
+  /**
+   * Set on a security finding when the judge puts it in a class that a doubt holds down like any other finding, a cost or
+   * an input form that gets past a check. Without it, a security blocker gets no second look (`mayBeLowered`).
+   */
+  doubtHeldClass?: true;
   /** Each change of the finding's severity after the reviewer graded it, in order, with what changed it. */
   gradePath?: GradeStep[];
   /** Fingerprint key of the earlier finding that names the same defect. */
@@ -488,7 +494,7 @@ export interface Finding {
   originCheck?: OriginCheck;
   /** The vote of a finder that did not report the finding, which `otherFinderVotes` asks on a `soleFinder` blocker or warning. */
   otherFinderVote?: OtherFinderVote;
-  /** How important the finding is, set on a warning that `rateWarnings` rated in this round or an earlier one. */
+  /** How important the finding is, set on a blocker or warning that `rateFindings` rated, a warning also in an earlier round. */
   importance?: Importance;
   /** The line of an origin answer's `fixedElsewhere`, on a pre-existing finding posted as a note because the PR fixes the same failure there. */
   fixedElsewhere?: string;
@@ -1036,7 +1042,7 @@ export interface RoundSlicing {
 /** What changed a finding's severity. */
 export type GradeChange =
   | 'judge' | 'rule' | 'unproven' | 'build_claim' | 'refutation' | 'in_pr_suppression' | 'own_proposal' | 'ratchet'
-  | 'resolved_thread' | 'pre_existing' | 'own_fix' | 'other_finder' | 'unconfirmed_raise';
+  | 'resolved_thread' | 'pre_existing' | 'own_fix' | 'other_finder' | 'unconfirmed_raise' | 'rating';
 
 /** One change of a finding's severity. */
 export interface GradeStep {
@@ -1059,6 +1065,17 @@ export function gradeStep(finding: Finding, to: FindingSeverity, by: GradeChange
   return { severity: to, gradePath: [...(finding.gradePath ?? []), step] };
 }
 
+/**
+ * Returns the blocker `finding` as a guarded warning (`isGuardedFinding`), which holds the approval until a fix or someone
+ * allowed to clear it clears it. So it loses `PRE_EXISTING_TAG`, with which it would hold nothing. Its cell moves to
+ * `judgeCell`, so a later round does not restate the blocker from it.
+ */
+export function asGuardedWarning(finding: Finding, by: GradeChange, reason: string): Finding {
+  const { cell, tags = [], ...rest } = finding;
+  const kept = tags.filter(tag => tag !== PRE_EXISTING_TAG && tag !== DISPROVED_TAG);
+  return { ...rest, ...gradeStep(finding, 'warning', by, reason), ...(cell && { judgeCell: cell }), tags: [...kept, DISPROVED_TAG] };
+}
+
 /** Returns the highest grade a finder gave `finding` or a duplicate merged into it, or the lowest one with `lowest`. */
 export function finderGrade(finding: Pick<Finding, 'reviewerSeverity' | 'lowestReviewerSeverity' | 'gradePath' | 'severity'>, which: 'highest' | 'lowest' = 'highest'): FindingSeverity {
   const highest = finding.reviewerSeverity ?? finding.gradePath?.[0]?.from ?? finding.severity;
@@ -1068,10 +1085,11 @@ export function finderGrade(finding: Pick<Finding, 'reviewerSeverity' | 'lowestR
 /**
  * Returns the grade a check gives `f` when it confirms every premise in its `doubts`. A finding that `isRareClaim` has
  * none: its `gradeIfConfirmed` is the grade of the `normal` column, and no answer moves it there. Nor does a note the
- * other finder's vote lowered (`votedDown`): the vote settled its grade, and its `gradeIfConfirmed` only records the doubt.
+ * other finder's vote lowered (`votedDown`) or a blocker the rating lowered: that step settled the grade, and the
+ * `gradeIfConfirmed` only records the doubt.
  */
 export function pendingGrade(f: Pick<Finding, 'gradeIfConfirmed' | 'cell' | 'gradePath'> & { severity?: FindingSeverity | 'unknown' }): FindingSeverity | undefined {
-  return isRareClaim(f.cell) || votedDown(f) ? undefined : f.gradeIfConfirmed;
+  return isRareClaim(f.cell) || votedDown(f) || f.gradePath?.some(step => step.by === 'rating') ? undefined : f.gradeIfConfirmed;
 }
 
 /**
@@ -1223,7 +1241,7 @@ export interface OtherFinderVote {
 
 export const IMPORTANCE_SCORES = ['trigger', 'introduced', 'matters', 'overall'] as const;
 
-/** The scores of a warning, each a whole number from 1 to 10. `trigger` and `matters` decide whether the review leaves it out. */
+/** The scores of a blocker or warning, each a whole number from 1 to 10. They decide whether a blocker is lowered and a warning left out. */
 export interface Importance {
   overall: number;
   /** How easily it is triggered. */
@@ -1232,7 +1250,7 @@ export interface Importance {
   introduced: number;
   /** How much it matters when it happens. */
   matters: number;
-  /** Why `trigger`, in one sentence of the model. */
+  /** Why the score that lowered a blocker, or else why `trigger`, in one sentence of the model. */
   reason?: string;
   /** The `review.min_warning_trigger` its trigger is below. Set on a warning left out with `rare_trigger`. */
   cutOff?: number;
@@ -1403,7 +1421,7 @@ function failsOnBase(answer: OriginAnswer): boolean {
 /**
  * Returns the origin answer that shows the code at the PR's base fails the same way as `finding`, when two answers on
  * different known models do so (`failsOnBase`) and none says otherwise. One model's answer, read from files the PR
- * author controls, never lowers a blocker, so one answer alone, or two on one model, keep the finding as it is.
+ * author controls, never makes a blocker pre-existing, so one answer alone, or two on one model, return nothing.
  */
 export function sameOnBase(finding: Pick<Finding, 'originCheck'>): OriginAnswer | undefined {
   const answers = finding.originCheck?.answers ?? [];

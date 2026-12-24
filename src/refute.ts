@@ -502,7 +502,7 @@ export function capUnconfirmedRaise(finding: Finding, { priorRounds = [], blocki
  * one, or `sameProblem` matches it with such a thread, as a later step folds it in. So does one that names an earlier
  * finding no record holds. Another finding in the file of such a thread is a defect of its own.
  */
-function restatesBlocker(finding: Finding, priorRounds: readonly RoundContext[], blockingThreads: readonly OpenThread[]): boolean {
+export function restatesBlocker(finding: Finding, priorRounds: readonly RoundContext[], blockingThreads: readonly OpenThread[]): boolean {
   const entries = priorRounds.flatMap(r => r.findings.entries);
   const named = [finding.sameAs, finding.variantOf].filter((key): key is string => !!key)
     .map(key => entries.filter(e => stringifyFindingFingerprint(e.fingerprint) === key));

@@ -10,6 +10,7 @@ import {
   buildJudgeUserMessage,
   buildMissingEntriesReminder,
   computeProvenanceMap,
+  foldInto,
   extractCodeContext,
   missingThreadIds,
   parseJudgeResponse,
@@ -1071,10 +1072,11 @@ describe('buildJudgeUserMessage', () => {
     const dropDisproved = buildJudgeUserMessage(findings, new Map(), undefined, undefined, undefined, undefined, [makeRoundContext(1, { findings: { count: 1, severityCounts: {}, entries: [unstatedDrop] } })]);
     expect(dropDisproved).toContain('"premise": "The route never sets tenant",\n            "decides": "drop",\n            "check": "disproved"');
     // A note the other finder's vote lowered is capped by no doubt any more, also one whose cell an unconfirmed raise moved to `judgeCell`.
+    // Neither is a blocker the rating lowered.
     const votedNote = (more: Partial<FindingFingerprintEntry>): FindingFingerprintEntry => ({ ...capped, severity: 'note', gradePath: [{ from: 'warning', to: 'note', by: 'other_finder' }], ...more });
-    const voted = buildJudgeUserMessage(findings, new Map(), undefined, undefined, undefined, undefined, [makeRoundContext(1, { findings: { count: 2, severityCounts: {}, entries: [votedNote({}), votedNote({ cell: undefined, judgeCell: capped.cell })] } })]);
+    const voted = buildJudgeUserMessage(findings, new Map(), undefined, undefined, undefined, undefined, [makeRoundContext(1, { findings: { count: 2, severityCounts: {}, entries: [votedNote({}), votedNote({ cell: undefined, judgeCell: capped.cell }), votedNote({ severity: 'warning', gradePath: [{ from: 'blocker', to: 'warning', by: 'rating' }] })] } })]);
     const votedPayload = JSON.parse(voted.slice(voted.indexOf('```json') + 7, voted.indexOf('```', voted.indexOf('```json') + 7))) as { findings: Record<string, unknown>[] }[];
-    expect(votedPayload[0].findings.map(f => f.gradeIfConfirmed)).toEqual([undefined, undefined]);
+    expect(votedPayload[0].findings.map(f => f.gradeIfConfirmed)).toEqual([undefined, undefined, undefined]);
     // The list of link targets shows the cell too, so Grade Stability can keep it for a finding outside the recent rounds.
     // It shows the conditional grade with it, so a cell a doubt holds down is not restated as if nothing were open.
     expect(doubted.split('\n').filter(l => /^- \*\*P\d/.test(l))).toEqual([
@@ -5085,6 +5087,10 @@ describe('mapJudgedToFindings', () => {
     ];
     const lowered = mapJudgedToFindings(stated.map(([title, extra]) => proven(title, extra)), stated.map(([title, , entry], i) => ({ id: i + 1, title, ...entry })));
     expect(lowered.map(f => [f.title, f.severity, f.gradeIfConfirmed, f.doubts])).toEqual(stated.map(([title, , , expected]) => [title, ...expected]));
+    // Only the judge's own answer puts a security finding in a class a doubt holds down, whether or not a doubt does.
+    expect(lowered.filter(f => f.doubtHeldClass).map(f => f.title)).toEqual([
+      'Exhaustion, warning if confirmed', 'Exhaustion, consequence named', 'Exhaustion in the rare column', 'Check gap, doubted', 'Exhaustion, reach doubted', 'Exhaustion, no doubt',
+    ]);
     // The judge's own answer is kept for the record on every finding with a doubt, whether or not it changed the grade.
     expect(lowered.map(f => f.judgeIfConfirmed)).toEqual(stated.map(([, , entry, [, , doubts]]) => (doubts ? entry.gradeIfConfirmed : undefined)));
     expect(lowered.filter(f => f.judgeIfConfirmed === 'blocker').map(f => f.title)).toEqual([
@@ -5788,6 +5794,16 @@ describe('deduplicateFindings', () => {
     // A dropped copy's security tag stays on the kept finding, next to the tags it has.
     expect(deduplicateFindings([{ ...findings[0], tags: ['follow-up'] }, { ...findings[1], tags: ['security'] }])[0].tags).toEqual(['follow-up', 'security']);
     expect(deduplicateFindings([findings[0], { ...findings[1], tags: ['follow-up'] }])[0].tags).toBeUndefined();
+    // The kept finding is in a class a doubt holds down only when each security copy is, however the copies are merged.
+    const [plain, serious, held]: Array<Partial<Finding>> = [{}, { tags: ['security'] }, { tags: ['security'], doubtHeldClass: true }];
+    const folded = (survivor: Finding, copy: Finding) => { foldInto(survivor, copy); return survivor; };
+    for (const merge of [(a: Finding, b: Finding) => deduplicateFindings([a, b])[0], folded]) {
+      expect([[held, held], [held, plain], [plain, held], [held, serious], [serious, held], [plain, serious]].map(([first, second]) => merge({ ...findings[0], ...first }, { ...findings[1], ...second }).doubtHeldClass))
+        .toEqual([true, true, true, undefined, undefined, undefined]);
+      // The fixed finding a copy resembles stays known, whichever copy is kept.
+      const resemblesFixed = { title: 'Null check', file: 'src/a.ts', line: 12 };
+      expect([[{ resemblesFixed }, {}], [{}, { resemblesFixed }]].map(([first, second]) => merge({ ...findings[0], ...first }, { ...findings[1], ...second }).resemblesFixed)).toEqual([resemblesFixed, resemblesFixed]);
+    }
     // The judge's `warning` for a blocker cell once its doubts hold never counts for a security finding, so a security copy gives the kept finding its cell's grade back.
     const keptWarning = { ...findings[0], severity: 'warning' as const, cell: { row: 'wrong' as const, column: 'normal' as const }, gradeIfConfirmed: 'warning' as const };
     expect(deduplicateFindings([keptWarning, { ...findings[1], tags: ['security'] }])[0]).toMatchObject({ severity: 'warning', gradeIfConfirmed: 'blocker', tags: ['security'] });

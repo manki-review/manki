@@ -5,6 +5,7 @@ import { loadConfig } from './config';
 import { CHECKS_MARKER, CodeLinks, formatFindingBlock, relatedCommits, roundSummary } from './github';
 import { LocalReview, reviewLocal } from './local-review';
 import { cutLegacyCommands, hasAnyProviderCredentials, readProviderInputsFromEnv, removeSeededAuthFiles } from './providers';
+import { jobLogText } from './utils';
 import { runGit } from './workspace';
 
 export const REVIEW_COMMAND = 'review';
@@ -128,7 +129,10 @@ export async function runCliCommand(name: string, body: (out: (text: string) => 
   const log = process.stderr.write.bind(process.stderr) as (...args: unknown[]) => boolean;
   // `@actions/core` logs to stdout, which here carries only the result. Its `::add-mask::` lines hold secret values,
   // which only an Actions runner hides, so they are dropped.
-  process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => (typeof chunk === 'string' && chunk.startsWith('::add-mask::') ? true : log(chunk, ...rest))) as typeof process.stdout.write;
+  process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
+    if (typeof chunk !== 'string') return log(chunk, ...rest);
+    return chunk.startsWith('::add-mask::') ? true : log(jobLogText(chunk), ...rest);
+  }) as typeof process.stdout.write;
   const cancel = new AbortController();
   // The first Ctrl-C stops the command at its next step. A second one exits at once.
   const onSignal = (): void => {

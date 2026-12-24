@@ -546,12 +546,14 @@ describe('scoreRun', () => {
       // The code for its trigger was not shown to the voter, so it kept its grade.
       blocker('Out of view', { otherFinderVote: vote('not_shown', notShown, cite(true)) }),
       makeFinding({ title: 'Major', severity: 'note', importance: { overall: 8, trigger: 8, introduced: 9, matters: 7 } }),
+      // The steps that lower a blocker after the vote leave the grade the vote saw.
+      ...(['own_fix', 'rating'] as const).map(by => makeFinding({ title: `Lowered by ${by}`, severity: 'warning', gradePath: [step('blocker', 'warning', by)], otherFinderVote: vote('backs', cite(true), cite(true)) })),
     ];
     const review = makeReview('ADDRESS_FIRST', findings);
     review.result.verdictReason = 'required_present';
     // A warning left out for its importance counts as not posted.
     review.result.unposted = [makeFinding({ title: 'Minor', severity: 'warning', file: 'src/minor.rs', line: 9, unpostedReason: 'rare_trigger', importance: { overall: 3, trigger: 2, introduced: 9, matters: 4, reason: 'Few get there.', cutOff: 4 } })];
-    const matcher = stub({ K1: { verdict: 'MATCH', findings: [0], reason: 'same' }, K2: { verdict: 'MATCH', findings: [0], reason: 'same' }, N1: { verdict: 'PARTIAL', findings: [2, 12], reason: 'vague' } });
+    const matcher = stub({ K1: { verdict: 'MATCH', findings: [0], reason: 'same' }, K2: { verdict: 'MATCH', findings: [0], reason: 'same' }, N1: { verdict: 'PARTIAL', findings: [2, 12, 15, 16], reason: 'vague' } });
 
     const score = await scoreRun(benchCase, review, matcher);
 
@@ -590,6 +592,7 @@ describe('scoreRun', () => {
       { finderGrade: 'blocker', gradePath: [{ from: 'blocker', to: 'warning', by: 'other_finder' }], raisedBy: ['finder'], finders: ['reviewer'], soleFinder: true, vote: { grade: 'blocker', answer: 'declines', trigger: 'held', result: 'missed' } },
       { finderGrade: 'blocker', raisedBy: ['finder'], finders: ['reviewer'], vote: { grade: 'blocker', answer: 'not_shown', trigger: 'not_shown', result: 'held' } },
       { finderGrade: 'note', raisedBy: ['finder'], finders: ['reviewer'], importance: { overall: 8, trigger: 8, introduced: 9, matters: 7 } },
+      ...['own_fix', 'rating'].map(by => ({ finderGrade: 'blocker', gradePath: [{ from: 'blocker', to: 'warning', by }], raisedBy: ['finder'], finders: ['reviewer'], vote: { grade: 'blocker', answer: 'backs', trigger: 'held', result: 'held' } })),
     ]);
     expect(score.leftOut).toEqual([{ title: 'Minor', file: 'src/minor.rs', line: 9, importance: { overall: 3, trigger: 2, introduced: 9, matters: 4 } }]);
     expect(score.findings.map(f => f.title)).not.toContain('Minor');
@@ -617,12 +620,16 @@ describe('scoreRun', () => {
     expect(formatWarningSources(routed.variants)).toBe(sources('| base: finder, second read, sibling comparison, pattern check, related repo check, sweep, tool result, scope reader | 2 |'));
     expect(formatBenchSummary(routed)).toContain(`\n\n${formatWarningSources(routed.variants)}\n`);
     // The votes count in the complete run alone, by the grade each vote saw and whether the finding matches a key item.
-    expect(formatVotes(routed.variants)).toBe("Other finder's votes, base: on a blocker 2 backed (1 matched), 1 declined (1 matched, 1 with a line that did not hold its quote) and 1 not shown the code (0 matched), on a warning 0 backed (0 matched), 1 declined (0 matched, 0 with a line that did not hold its quote) and 0 not shown the code (0 matched).");
+    expect(formatVotes(routed.variants)).toBe("Other finder's votes, base: on a blocker 4 backed (3 matched), 1 declined (1 matched, 1 with a line that did not hold its quote) and 1 not shown the code (0 matched), on a warning 0 backed (0 matched), 1 declined (0 matched, 0 with a line that did not hold its quote) and 0 not shown the code (0 matched).");
     expect(formatBenchSummary(routed)).toContain(`\n\n${formatVotes(routed.variants)}\n`);
     // A report stored before the vote cited two lines keeps the state of its one quoted line, which still counts.
     const oneLine = score.findings.map(f => (f.route?.vote ? { ...f, route: { ...f.route, vote: { grade: f.route.vote.grade, answer: f.route.vote.answer, quote: f.route.vote.result } } } : f));
     expect(formatVotes(report([{ ...score, findings: oneLine }]).variants)).toBe(formatVotes(routed.variants));
-    expect(formatImportance(routed.variants)).toBe('Importance, base: 2 warnings rated, 1 left out, 0 must-catch items lost with them.');
+    expect(formatImportance(routed.variants)).toBe('Importance, base: 2 warnings rated, 1 left out, 0 must-catch items lost with them. 0 blockers rated, 0 lowered to a warning, 0 of them matching a key blocker.');
+    // A rated blocker counts apart from the warnings, also one the rating lowered. The first finding matches a key blocker.
+    const importance = { overall: 3, trigger: 2, introduced: 9, matters: 4 };
+    const rated = score.findings.map((f, i) => (i > 2 ? f : { ...f, route: { ...f.route!, importance }, ...(i < 2 && { severity: 'warning' as const, route: { ...f.route!, importance, gradePath: [step('blocker', 'warning', 'rating')] } }) }));
+    expect(formatImportance(report([{ ...score, findings: rated }]).variants)).toContain('2 warnings rated, 1 left out, 0 must-catch items lost with them. 3 blockers rated, 2 lowered to a warning, 1 of them matching a key blocker.');
     expect(formatBenchSummary(routed)).toContain(`\n\n${formatImportance(routed.variants)}\n`);
     const lostOne = { ...score, raw: { ...score.raw!, caught: [{ item: 'K1', finders: ['A'], posted: false, exits: ['rare_trigger' as const] }] } };
     expect(formatImportance(report([lostOne]).variants)).toContain('1 left out, 1 must-catch item lost with them.');

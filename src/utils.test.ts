@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 
-import { truncate, formatDuration, isSecretName, mapWithConcurrency, ownMarker, redactSecrets, registerSecret, safeJsonParse, safeTruncate, sanitizeTokens, sendWithParseRetry, withMarkers } from './utils';
+import { truncate, formatDuration, guardJobLog, isSecretName, mapWithConcurrency, ownMarker, redactSecrets, registerSecret, safeJsonParse, safeTruncate, sanitizeTokens, sendWithParseRetry, withMarkers } from './utils';
 
 jest.mock('@actions/core');
 
@@ -276,5 +276,41 @@ describe('mapWithConcurrency', () => {
       return n;
     })).rejects.toThrow('slice 1 failed');
     expect(started).toEqual([1, 2]);
+  });
+});
+
+describe('guardJobLog', () => {
+  it('cuts the commands planted in a log line, and passes those of the toolkit', () => {
+    const toolkit = jest.requireActual<typeof core>('@actions/core');
+    const printed: string[] = [];
+    const writes = [process.stdout, process.stderr].map(stream => jest.spyOn(stream, 'write').mockImplementation(chunk => { printed.push(String(chunk)); return true; }));
+    const files = { GITHUB_OUTPUT: process.env.GITHUB_OUTPUT, GITHUB_STATE: process.env.GITHUB_STATE };
+    for (const name of Object.keys(files)) delete process.env[name];
+    const lines = (print: () => void) => {
+      printed.length = 0;
+      print();
+      return printed.join('').trimEnd().split('\n');
+    };
+    try {
+      guardJobLog(process.stdout, process.stderr);
+      const cut = '[redacted-workflow-cmd]';
+      for (const [text, shown] of [
+        ['Folded "Title\n::stop-commands::x" into it', ['Folded "Title', cut]], ['Title\r \t::add-mask::x', [`Title\r \t${cut}`]], ['Title\n::warning::x\n', ['Title', cut]],
+        ['One line with ##[stop-commands]x', [`One line with ${cut}`]], ['::stop-commands::x', [cut]], ['::debug::x\n::stop-commands::y', [cut, cut]], ['`std::fmt` in src/a.rs', ['`std::fmt` in src/a.rs']],
+      ] as const) {
+        expect([text, lines(() => toolkit.info(text))]).toEqual([text, shown]);
+        expect([text, lines(() => process.stderr.write(`${text}\n`))]).toEqual([text, shown]);
+      }
+
+      const planted = 'Text\n::stop-commands::x';
+      for (const [print, shown] of [
+        [() => toolkit.warning(planted), '::warning::Text%0A::stop-commands::x'], [() => toolkit.error(planted, { file: 'src/a.ts', startLine: 1 }), '::error file=src/a.ts,line=1::Text%0A::stop-commands::x'],
+        [() => toolkit.notice('Text'), '::notice::Text'], [() => toolkit.debug('Text'), '::debug::Text'], [() => toolkit.setSecret('Two\nlines'), '::add-mask::Two%0Alines'],
+        [() => toolkit.startGroup('Text'), '::group::Text'], [() => toolkit.endGroup(), '::endgroup::'], [() => toolkit.saveState('a', 'b'), '::save-state name=a::b'], [() => toolkit.setOutput('a', 'b'), '::set-output name=a::b'],
+      ] as const) expect(lines(print).at(-1)).toBe(shown);
+    } finally {
+      writes.forEach(write => write.mockRestore());
+      for (const [name, value] of Object.entries(files)) if (value !== undefined) process.env[name] = value;
+    }
   });
 });

@@ -47,8 +47,8 @@ const MAX_MATCHER_DESCRIPTION = 2000;
 const MATCHER_TIMEOUT_MS = 300_000;
 /** The model calls a replay of the stored answers makes, by the last stage whose answers it keeps. */
 const LIVE_AFTER: Record<ReplayLevel, string[]> = {
-  judge: ['scope reader', 'refuter', 'second refuter', 'other-finder vote', 'origin checks', 'fix checks of earlier threads', 'sweeps with their dedup and judge call', 'verdict reader', 'matching of repeats after the judge', 'bench matcher'],
-  refuter: ['scope reader', 'other-finder vote', 'refuter checks of a scope doubt', 'fix checks of earlier threads', 'verdict reader with the refuter and origin checks of its blockers', 'matching of repeats after the judge', 'bench matcher'],
+  judge: ['scope reader', 'refuter', 'second refuter', 'other-finder vote', 'origin checks', 'rating of blockers and warnings', 'fix checks of earlier threads', 'sweeps with their dedup and judge call', 'verdict reader', 'matching of repeats after the judge', 'bench matcher'],
+  refuter: ['scope reader', 'other-finder vote', 'rating of blockers and warnings', 'refuter checks of a scope doubt', 'fix checks of earlier threads', 'verdict reader with the refuter and origin checks of its blockers', 'matching of repeats after the judge', 'bench matcher'],
 };
 
 /** One defect a review of the case should report. */
@@ -492,7 +492,7 @@ interface GradeRoute {
    * two lines has neither, and holds the state of its one line in `quote`.
    */
   vote?: { grade: FindingSeverity; answer: OtherFinderVote['answer']; trigger?: CitedLine; result?: CitedLine; quote?: CitedLine };
-  /** The scores of a rated warning the review posted. */
+  /** The scores of a rated blocker or warning the review posted. */
   importance?: Importance;
 }
 
@@ -501,7 +501,7 @@ type CitedLine = 'held' | 'missed' | 'none' | 'not_shown';
 const citedLine = ({ line, held, notShown }: VoteCitation): CitedLine => (notShown ? 'not_shown' : !line ? 'none' : held ? 'held' : 'missed');
 
 // The steps that only come after the vote, so the first of them starts from the grade the vote saw.
-const AFTER_VOTE: readonly GradeChange[] = ['other_finder', 'pre_existing', 'own_fix'];
+const AFTER_VOTE: readonly GradeChange[] = ['other_finder', 'pre_existing', 'rating', 'own_fix'];
 
 /** The kinds of step that report findings, in pipeline order, by the label a report prints. */
 const RAISED_BY = {
@@ -2026,18 +2026,24 @@ export function formatWarningSources(variants: VariantReport[]): string {
 }
 
 /**
- * Returns one line per variant and set with the rated warnings in the complete runs: how many were rated, how many of
- * them the review left out, and how many must-catch items were lost with those. It holds counts only, so it covers
- * hold-out cases. Returns an empty string when no run recorded a rating.
+ * Returns one line per variant and set with the ratings in the complete runs: how many warnings were rated, how many of
+ * them the review left out and how many must-catch items were lost with those, then how many blockers were rated, how
+ * many of them became warnings and how many of those match a key blocker. It holds counts only, so it covers hold-out
+ * cases. Returns an empty string when no run recorded a rating.
  */
 export function formatImportance(variants: VariantReport[]): string {
   return variants.flatMap(v => setSummaries(v).flatMap(({ label, set }) => {
-    const runs = v.cases.filter(c => c.set === set).flatMap(c => c.runs.filter(run => run.complete));
+    const cases = v.cases.filter(c => c.set === set);
+    const runs = cases.flatMap(c => c.runs.filter(run => run.complete));
+    const rated = cases.flatMap(c => c.runs.filter(run => run.complete).flatMap(run => run.findings.flatMap((f, n) => (
+      f.route?.importance ? [{ blocks: f.severity === 'blocker', lowered: !!f.route.gradePath?.some(step => step.by === 'rating'), keyBlocker: matchedKeyGrade(c, run, n) === 'blocker' }] : []
+    ))));
     const leftOut = runs.reduce((sum, run) => sum + (run.leftOut?.length ?? 0), 0);
-    const rated = leftOut + runs.reduce((sum, run) => sum + run.findings.filter(f => f.route?.importance).length, 0);
-    if (rated === 0) return [];
+    if (rated.length + leftOut === 0) return [];
     const lost = runs.reduce((sum, run) => sum + (run.raw?.caught.filter(c => !c.posted && c.exits?.[0] === 'rare_trigger').length ?? 0), 0);
-    return [`Importance, ${label ? `${v.name} ${label}` : v.name}: ${rated} warnings rated, ${leftOut} left out, ${lost} must-catch ${lost === 1 ? 'item' : 'items'} lost with them.`];
+    const blockers = rated.filter(f => f.blocks || f.lowered);
+    const lowered = blockers.filter(f => f.lowered);
+    return [`Importance, ${label ? `${v.name} ${label}` : v.name}: ${rated.length - blockers.length + leftOut} warnings rated, ${leftOut} left out, ${lost} must-catch ${lost === 1 ? 'item' : 'items'} lost with them. ${blockers.length} blockers rated, ${lowered.length} lowered to a warning, ${lowered.filter(f => f.keyBlocker).length} of them matching a key blocker.`];
   })).join('\n');
 }
 

@@ -268,3 +268,24 @@ export function cutLegacyCommands(text: string): string {
 export function sanitizeLogOutput(text: string): string {
   return cutLegacyCommands(text).replace(/^((?:(?![\r\n\u2028\u2029])[\s\p{Cc}])*)::[a-z].*$/gimu, '$1[redacted-workflow-cmd]');
 }
+
+/** A command as the Actions toolkit prints it: on a line of its own, with every line break of its text escaped. */
+const TOOLKIT_COMMAND = /^::(?:add-mask|debug|endgroup|error|group|notice|save-state|set-output|warning)(?: [^\r\n]*)?::[^\r\n]*\r?\n$/;
+
+/**
+ * Returns `chunk`, one write of this process to a job log, without the workflow commands in it. Only a command the
+ * toolkit prints stays, so a log line can name a title, a reason or a path from a model or a PR as it is. A line must
+ * not start with such a text, since one that is a toolkit command alone would stay too.
+ */
+export function jobLogText(chunk: string): string {
+  return TOOLKIT_COMMAND.test(chunk) ? chunk : sanitizeLogOutput(chunk);
+}
+
+/** Passes all text that `streams` print from now on through `jobLogText`. */
+export function guardJobLog(...streams: NodeJS.WriteStream[]): void {
+  for (const stream of streams) {
+    const write = stream.write.bind(stream) as (...args: unknown[]) => boolean;
+    // `@actions/core` and `console` print each log line as one string through `process.stdout` or `process.stderr`.
+    stream.write = ((chunk: unknown, ...rest: unknown[]) => write(typeof chunk === 'string' ? jobLogText(chunk) : chunk, ...rest)) as typeof stream.write;
+  }
+}

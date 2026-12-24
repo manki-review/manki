@@ -12,6 +12,7 @@ import { withMarkers } from './utils';
 import { listedFilesDiff, parsePRDiff } from './diff';
 import { extractReviewRecords, formatApprovalRecord, hasOwnMarker } from './review-record';
 import { withoutFences } from './issue-box';
+import { withBlockerRating } from './importance';
 import { withVote } from './other-finder';
 import { scopeWarnings } from './scope';
 import { findingPlace, isSecurityThread, parseFindingData, parseFindingFromComment, threadMarkerSlug, threadSeverity, type PreviousFinding } from './recap';
@@ -822,6 +823,20 @@ describe('formatFindingComment', () => {
     expect(formatFindingBlock(votedDown, links)).toContain(`**Asked the other finder**\nA finder that had not reported this cited no trigger and result in normal use, so it does not block.\n\n</details>`);
     expect(formatFindingComment(votedDown, links, 'detached')).toContain(declined);
     for (const silent of [withVote(backedBlocker, { ...vote, answer: 'backs' }), { ...votedDown, tags: ['pre-existing'] }, loweredFinding]) expect(render(silent)).not.toContain('other finder');
+    // So does one the rating lowered, with the reason for the score that did.
+    const rated = (introduced: number, matters: number, overall: number, tags?: string[]) => withBlockerRating(
+      { ...backedBlocker, ...(tags && { tags, doubtHeldClass: true }), originCheck: { lineChanged: true, answers: [{ verdict: 'unsure', reason: 'r' }] } },
+      { scores: { trigger: 5, introduced, matters, overall }, reasons: { introduced: 'The base fails too', matters: 'It costs a\nretry.' } }, false,
+    );
+    for (const [finding, why] of [
+      [rated(5, 9, 9), 'The checks of the base branch do not settle whether this PR caused it, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
+      [rated(5, 9, 9, ['security', 'pre-existing']), 'It sits on code this PR did not change, and a separate rating found it mostly older than this PR, so it does not block. The base fails too.'],
+      [rated(9, 4, 4), 'A separate rating found too little harm in it, so it does not block. It costs a retry.'],
+    ] as const) {
+      expect(render(finding)).toContain(`\n\n**Rated separately**\n${why} A reply by the PR author does not clear it. Only a fix or a maintainer does.\n\n</details>`);
+      expect(formatFindingBlock(finding, links)).toContain(`**Rated separately**\n${why}\n\n</details>`);
+    }
+    expect(render(rated(9, 9, 9))).not.toContain('Rated separately');
     // One that breaks a confirmed rule reads the same on both checks, and neither says the rule keeps it.
     const loweredRule = render({ ...loweredFinding, rule: { file: 'AGENTS.md', quote: 'Every change needs a test.', verdict: 'confirmed' } });
     expect(loweredRule).toContain('so this does not block. Please check it yourself. A `sync.Once` guards the close.');

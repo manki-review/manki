@@ -312,7 +312,7 @@ export type ConfigHold = 'base' | 'default_branch' | 'head';
 /**
  * Why Manki holds an approval right now: the PR is a draft, it conflicts with `baseRef`, a config file did not load, no
  * model read some of its files, or `count` warnings wait for a fix or an accepted answer. Of those, `unthreaded` have no thread
- * and `guarded` have a thread that no answer of the PR author clears: security warnings and blockers a check disproved. Without `count` the warning threads could not be read. `earlier`
+ * and `guarded` have a thread that no answer of the PR author clears: security warnings and blockers a later step lowered. Without `count` the warning threads could not be read. `earlier`
  * are the warning threads of earlier rounds among them, which the review body lists under the line.
  */
 export type ApprovalHold = { reason: 'draft' } | { reason: 'conflict'; baseRef: string } | { reason: 'config'; file: ConfigHold } | { reason: 'unread'; skipped: SkippedFiles }
@@ -3303,7 +3303,7 @@ export function roundSentence(result: ReviewResult): string {
   const stillListed = (f: Finding) => listed.has(findingKey(f)) || listed.has(folds.get(findingKey(f)) ?? '');
   // The judge graded a blocker itself when the cell it stated gives `blocker` with no doubt behind it. A doubt leaves `gradeIfConfirmed`,
   // and so does the hold on a blocker one finder alone reported, which the judge never saw (`soleHeld`).
-  // A blocker two disproofs lowered keeps that cell as `judgeCell`. A sweep's finding is graded in a later judge call, and the verdict reader's has no cell.
+  // A blocker a later step lowered keeps that cell as `judgeCell`. A sweep's finding is graded in a later judge call, and the verdict reader's has no cell.
   const sweepers = new Set(result.sweeps?.map(sweep => sweep.reviewer));
   const judgeGraded = (f: Finding) => {
     const stated = f.judgeCell ?? f.cell;
@@ -4132,14 +4132,23 @@ function refutationParts(finding: Finding, links: CodeLinks, known: readonly str
   ];
 }
 
-/** Returns the part that says why the other finder's vote made a warning of the blocker `finding` and, `inThread`, what clears that thread. */
-function votePart(finding: Finding, inThread: boolean): FoldPart[] {
-  if (!holdsApproval(finding) || !finding.gradePath?.some(step => step.by === 'other_finder' && step.from === 'blocker')) return [];
-  const label = 'Asked the other finder';
-  const vote = finding.otherFinderVote;
-  const misquoted = !!vote && [vote.trigger, vote.result].some(line => line.line && !line.held);
-  const answer = misquoted ? 'could not point to the code where this goes wrong' : 'cited no trigger and result in normal use';
-  const text = `A finder that had not reported this ${answer}, so it does not block.${inThread ? ' A reply by the PR author does not clear it. Only a fix or a maintainer does.' : ''}`;
+/** Returns the label, the reason and the detail for the step that made a guarded warning of the blocker `finding`. A disproof has none here, since its own part says it. */
+function lowering(finding: Finding): { label: string; why: string; detail?: string } | undefined {
+  const step = finding.gradePath?.find(s => s.from === 'blocker' && ['other_finder', 'rating'].includes(s.by));
+  if (step?.by === 'other_finder') {
+    const vote = finding.otherFinderVote;
+    const misquoted = !!vote && [vote.trigger, vote.result].some(line => line.line && !line.held);
+    return { label: 'Asked the other finder', why: `A finder that had not reported this ${misquoted ? 'could not point to the code where this goes wrong' : 'cited no trigger and result in normal use'}` };
+  }
+  return step && { label: 'Rated separately', why: `${step.reason![0].toUpperCase()}${step.reason!.slice(1)}`, detail: finding.importance?.reason };
+}
+
+/** Returns the part that says why the blocker `finding` was lowered to a warning (`lowering`) and, `inThread`, what clears that thread. */
+function loweredPart(finding: Finding, inThread: boolean): FoldPart[] {
+  const lowered = holdsApproval(finding) ? lowering(finding) : undefined;
+  if (!lowered) return [];
+  const { label, why, detail } = lowered;
+  const text = [`${why}, so it does not block.`, detail && asSentence(oneLine(detail)), inThread && 'A reply by the PR author does not clear it. Only a fix or a maintainer does.'].filter(Boolean).join(' ');
   return [{ label, text, open: `**${label}:** ${text}` }];
 }
 
@@ -4194,8 +4203,8 @@ function evidenceFiles(finding: Finding, links: CodeLinks): string[] {
 
 /**
  * Returns how `finding` was checked: the rule it breaks, the check on its own line, a code preview with a sentence for up to
- * `MAX_CHECK_PREVIEWS` other places and the rest as links, then each refuter's outcome, the other finder's vote that
- * lowered it and the base lines its `baseNote` leaves out. A finding that cites nothing
+ * `MAX_CHECK_PREVIEWS` other places and the rest as links, then each refuter's outcome, the other step that lowered it
+ * from a blocker and the base lines its `baseNote` leaves out. A finding that cites nothing
  * says so, unless a tool reported it or it is an earlier round's finding. `place` says where the finding's thread sits, and
  * is unset for a finding listed in the review body.
  */
@@ -4220,10 +4229,10 @@ function checksSection(finding: Finding, links: CodeLinks, place?: 'line' | 'fil
   const relatedLines = [...repoLines, ...packageLines];
   const status = finding.checkStatus && { status: CHECK_STATUSES[finding.checkStatus] };
   const rule = rulePart(finding);
-  const vote = votePart(finding, place !== undefined);
+  const lowered = loweredPart(finding, place !== undefined);
   const otherBase = otherBaseLinesPart(finding, links);
   if (checks.length === 0 && refutations.length === 0 && !rule && relatedLines.length === 0) {
-    return { ...(finding.toolSource || finding.reviewers.length === 0 || finding.reviewers.includes(SCOPE_READER_NAME) ? { parts: otherBase, reads: [], outcomes: [] } : { ...NOT_CHECKED, parts: [...NOT_CHECKED.parts, ...vote, ...otherBase] }), ...status };
+    return { ...(finding.toolSource || finding.reviewers.length === 0 || finding.reviewers.includes(SCOPE_READER_NAME) ? { parts: otherBase, reads: [], outcomes: [] } : { ...NOT_CHECKED, parts: [...NOT_CHECKED.parts, ...lowered, ...otherBase] }), ...status };
   }
   const isOwn = (c: Check): boolean => !!c.at && c.at.file === finding.file && c.at.start <= finding.line && finding.line <= c.at.end;
   const ownChecks = checks.filter(isOwn);
@@ -4262,7 +4271,7 @@ function checksSection(finding: Finding, links: CodeLinks, place?: 'line' | 'fil
   const other = checks.length - read;
   const places = read + relatedLines.length;
   return {
-    parts: [...(rule ? [rule] : []), ...checked, ...refutations, ...vote, ...otherBase],
+    parts: [...(rule ? [rule] : []), ...checked, ...refutations, ...lowered, ...otherBase],
     reads: [places && `${places} ${places === 1 ? 'place' : 'places'} read`, other && plural(other, 'other check')].filter(r => typeof r === 'string'),
     outcomes: [
       rule && 'breaks a repository rule', finding.refutation && REFUTATION_SUMMARY[outcomeOf(finding.refutation)], finding.pairRefutation && `second check: ${REFUTATION_SUMMARY[outcomeOf(finding.pairRefutation)]}`,
