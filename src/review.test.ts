@@ -5070,11 +5070,24 @@ describe('runReview', () => {
 
       // The rating lowers no blocker that may restate one an earlier round raised, until the dedup model tells the two apart.
       const before = postedRecord((await run([blocker('Raised earlier', 28)], () => 'no')).result);
-      before.findings.entries[0].threadId = 'T1';
-      const earlier = { priorRounds: [before], openThreads: [], previousFindings: [], interRoundDiff: '' };
-      for (const [answer, grade] of [[new Error('timeout'), 'blocker'], [false, 'warning']] as const) {
-        const { grades } = await run([warning('Named again', 24)], () => 'no', earlier, undefined, undefined, { judge: judge('unsettled', low), dedup: dedupSaying(answer) });
-        expect(grades).toEqual({ 'Named again': grade });
+      const [entry] = before.findings.entries;
+      const description = 'It sends the old value.';
+      const threadFor = (markerSlug: string) => [{ threadId: 'T1', title: 'In a thread', file: 'src/a.ts', line: 28, severity: 'blocker' as const, status: 'resolved' as const, markerSlug, description }];
+      // The model reads the text of the earlier blocker too: from the thread opened for it, or else from the record.
+      const described = `"Raised earlier" (src/a.ts:28): "${description}"`;
+      const cases = [
+        [new Error('timeout'), 'blocker', { threadId: 'T1' }, threadFor(entry.fingerprint.slug), described],
+        [false, 'warning', { threadId: 'T1' }, threadFor(entry.fingerprint.slug), described],
+        [false, 'warning', { threadId: 'T1' }, threadFor('another-finding'), '"Raised earlier" (src/a.ts:28)\n'],
+        [false, 'warning', { threadId: 'T1', description }, threadFor('another-finding'), described],
+        [false, 'warning', { description }, [], described],
+      ] as const;
+      for (const [answer, grade, kept, previousFindings, shown] of cases) {
+        const priorRounds = [{ ...before, findings: { ...before.findings, entries: [{ ...entry, ...kept }] } }];
+        const dedup = dedupSaying(answer);
+        const { grades } = await run([warning('Named again', 24)], () => 'no', { priorRounds, openThreads: [], previousFindings: [...previousFindings], interRoundDiff: '' }, undefined, undefined, { judge: judge('unsettled', low), dedup });
+        expect(grades).toMatchObject({ 'Named again': grade });
+        expect(dedup.sendMessage).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(shown), expect.anything());
       }
     });
   });
@@ -6935,7 +6948,7 @@ describe('runReview', () => {
     expect(restatesEarlier(earlierFindings([cut], [], undefined), finding('warning', 'Retry never ends', 'src/x.ts', 10))).toBe(false);
     // A warning left out that way still has its `citedLine`, so the next round carries it into its body. A restatement
     // that only the dedup model links folds into it there, so the warning shows once.
-    const carriedCut = { ...cut, findings: { ...cut.findings, entries: cut.findings.entries.map(e => e.severity === 'warning' ? { ...e, citedLine: { hash: 'abcdefabcdef', count: 1 } } : e) } };
+    const carriedCut = { ...cut, findings: { ...cut.findings, entries: cut.findings.entries.map(e => e.severity === 'warning' ? { ...e, citedLine: { hash: 'abcdefabcdef', count: 1 }, description: 'No limit ends it.' } : e) } };
     expect(earlierFindings([carriedCut], [], undefined).map(e => e.finding.title)).toEqual(['Retry never ends', 'Lock is dropped']);
     mockedRunJudgeAgent.mockResolvedValue({ summary: 'One warning.', findings: [finding('warning', 'Backoff loop has no exit', 'src/x.ts', 12, { evidence: { checks: [], proof: ['src/x.ts:12'] } })] });
     const linkingDedup = { sendMessage: jest.fn(async (_system: string, user: string) => ({ content: JSON.stringify([...user.matchAll(/^(\d+)\.$/gm)].map(([, pair]) => ({ pair: Number(pair), sameDefect: true }))) })) } as unknown as LLMClient;
@@ -6944,6 +6957,7 @@ describe('runReview', () => {
       openThreads: [], previousFindings: [], priorRounds: [carriedCut], headSha: 'sha3',
     });
     expect(foldedCut.findings.filter(f => f.title === 'Backoff loop has no exit').map(f => [f.raisedIn, f.sameAs])).toEqual([[1, 'src/x.ts:10:10:retry-never-ends']]);
+    expect(linkingDedup.sendMessage).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('"Retry never ends" (src/x.ts:10): "No limit ends it."'), expect.anything());
     await carryBodyWarnings(foldedCut, [carriedCut], { read: async () => null });
     expect([foldedCut.carried, foldedCut.carriedEnded]).toEqual([undefined, [{ key: 'src/x.ts:10:10:retry-never-ends', reason: 'restated' }]]);
 

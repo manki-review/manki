@@ -3486,7 +3486,10 @@ export interface FindingFingerprintEntry {
    * thread falls back to the body and is recorded as `body`.
    */
   posted?: PostedPlace;
-  /** The description of a blocker recorded as `body`, which a later round posts as a thread, or of a warning with `citedLine`, which a later judge is shown. */
+  /**
+   * The description of a blocker without a thread of its own, which a later round compares with its blockers and posts as
+   * a thread when none carries it. Or that of a warning with `citedLine`, which a later judge is shown.
+   */
   description?: string;
   /**
    * Set on a warning the round listed only in its review body, so a later round can tell whether the place still reads
