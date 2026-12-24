@@ -4744,11 +4744,15 @@ describe('runReview', () => {
       return { result, asked, grades: Object.fromEntries([...result.findings.map(f => [f.title, f.severity]), ...leftOut.map(f => [f.title, 'left out'])]) };
     };
     const config = (trigger: number) => makeConfig({ review: { min_warning_trigger: trigger } });
-    /** A dedup model that answers every pair of findings it is asked about with `same`, which `undefined` leaves out, or fails with it. */
-    const dedupSaying = (same: boolean | Error | undefined) => ({ sendMessage: jest.fn(async (system: string, message: string) => {
+    /**
+     * A dedup model that answers every pair of findings it is asked about with `same`, which `undefined` leaves out, or
+     * fails with it. An unsure one gives the answer its prompt asks for then.
+     */
+    const dedupSaying = (same: boolean | Error | 'unsure' | undefined) => ({ sendMessage: jest.fn(async (system: string, message: string) => {
       if (!system.startsWith('You are deduplicating code review findings')) return { content: '[]' };
       if (same instanceof Error) throw same;
-      return { content: JSON.stringify([...message.matchAll(/^(\d+)\.$/gm)].map(([, pair]) => ({ pair: Number(pair), sameDefect: same }))) };
+      const sameDefect = same === 'unsure' ? /, answer (true|false)\./.exec(system)?.[1] === 'true' : same;
+      return { content: JSON.stringify([...message.matchAll(/^(\d+)\.$/gm)].map(([, pair]) => ({ pair: Number(pair), sameDefect }))) };
     }) }) as unknown as LLMClient;
     /** The verdict reader's answer that names one blocker. */
     const readerNaming = (title: string, line: number) => JSON.stringify({ ...JSON.parse(READY_VERDICT), verdict: 'ADDRESS_FIRST', blockers: [{ file: 'src/a.ts', line, title, description: 'It goes wrong.' }] });
@@ -5017,7 +5021,7 @@ describe('runReview', () => {
       }
 
       // One that names the earlier blocker's problem in other words stays too, unless the dedup model tells the two apart.
-      for (const [dedup, grade, threadId] of [[dedupSaying(true), 'blocker', 'T1'], [dedupSaying(false), 'warning'], [dedupSaying(undefined), 'blocker'], [dedupSaying(new Error('timeout')), 'blocker'], [undefined, 'blocker']] as const) {
+      for (const [dedup, grade, threadId] of [[dedupSaying(true), 'blocker', 'T1'], [dedupSaying(false), 'warning'], [dedupSaying('unsure'), 'blocker'], [dedupSaying(undefined), 'blocker'], [dedupSaying(new Error('timeout')), 'blocker'], [undefined, 'blocker']] as const) {
         const reworded = await run([blocker('Worded anew', 12)], message => reply(message, { 'Worded anew': low }), blocking, undefined, undefined, { dedup });
         expect([reworded.grades, reworded.result.findings[0].threadId]).toEqual([{ 'Worded anew': grade }, threadId]);
       }
