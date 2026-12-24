@@ -6733,8 +6733,9 @@ describe('postReview non-blocking findings', () => {
     expect(visible).not.toContain('Fallback line');
     expect(visible).not.toContain('Worse retry');
     expect(visible).not.toContain('Retry leaks a timer');
-    // The record says which thread carries each finding.
+    // The record says which thread carries each finding, and keeps the text of a blocker without a thread of its own.
     const record = JSON.parse(extractReviewRecords(review.body as string).records[0]) as RoundContext;
+    expect(record.findings.entries.flatMap((e, i) => e.description ? [[findings[i].title, e.description]] : [])).toEqual([['Lock is dropped', findings[7].description]]);
     expect(record.findings.entries.map(e => [e.posted, e.threadId])).toEqual([['earlier_thread', 'T1'], ['earlier_thread', 'T3'], ['earlier_thread', 'T2'], ['earlier_thread', 'T4'], ['thread', undefined], ['thread', undefined], ['thread', undefined], ['earlier_thread', 'T8'], ['thread', undefined]]);
   });
 

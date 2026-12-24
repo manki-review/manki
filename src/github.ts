@@ -1813,7 +1813,7 @@ function trustNote(finding: Finding): string | undefined {
 /** Security findings below a warning posted as line comments per review. The rest go in the body list. */
 const MAX_NON_BLOCKING_INLINE = 5;
 
-/** The most of a blocker's description the round record keeps when the blocker got no thread. */
+/** The most of a blocker's description the round record keeps when the blocker got no thread of its own. */
 const MAX_RECORDED_DESCRIPTION = 1000;
 
 /** Whether a warning was deferred as a follow-up. */
@@ -2834,7 +2834,8 @@ export async function postReview(
       // A finding with a thread of its own records no earlier thread, which its record entry would otherwise raise.
       const { threadId: linked, ...unlinked } = entry;
       const threadId = posted === 'thread' ? undefined : linked ?? (posted === 'earlier_thread' ? leftTo.get(f) : undefined);
-      const description = listed && (f.severity === 'blocker' || cited || unread) && f.description ? safeTruncate(f.description, MAX_RECORDED_DESCRIPTION) : undefined;
+      const describes = f.severity === 'blocker' ? posted !== 'thread' : !!cited || unread;
+      const description = describes && f.description ? safeTruncate(f.description, MAX_RECORDED_DESCRIPTION) : undefined;
       const holds = holdsApproval(f);
       return { ...unlinked, ...(threadId && { threadId }), posted, ...(cited && { citedLine: cited }), ...(unread && { unread: true as const }), ...(holds && { holds }), ...(description && { description }) };
     };

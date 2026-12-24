@@ -5073,12 +5073,13 @@ describe('runReview', () => {
       const [entry] = before.findings.entries;
       const description = 'It sends the old value.';
       const threadFor = (markerSlug: string) => [{ threadId: 'T1', title: 'In a thread', file: 'src/a.ts', line: 28, severity: 'blocker' as const, status: 'resolved' as const, markerSlug, description }];
-      // The model reads the text of the earlier blocker too: from the thread opened for it, or from the record without one.
+      // The model reads the text of the earlier blocker too: from the thread opened for it, or else from the record.
       const described = `"Raised earlier" (src/a.ts:28): "${description}"`;
       const cases = [
         [new Error('timeout'), 'blocker', { threadId: 'T1' }, threadFor(entry.fingerprint.slug), described],
         [false, 'warning', { threadId: 'T1' }, threadFor(entry.fingerprint.slug), described],
         [false, 'warning', { threadId: 'T1' }, threadFor('another-finding'), '"Raised earlier" (src/a.ts:28)\n'],
+        [false, 'warning', { threadId: 'T1', description }, threadFor('another-finding'), described],
         [false, 'warning', { description }, [], described],
       ] as const;
       for (const [answer, grade, kept, previousFindings, shown] of cases) {

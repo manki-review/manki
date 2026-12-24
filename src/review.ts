@@ -4394,7 +4394,7 @@ function narrowProof(f: Located): Array<{ file: string; start: number; end: numb
 
 /**
  * Returns what the same-problem checks read of the blocker an earlier round recorded. The record keeps no description of
- * a blocker with a thread, so that comes from the thread of `threadById` that was opened for the blocker.
+ * a blocker with a thread of its own, so that comes from the thread of `threadById` that was opened for the blocker.
  */
 function locatedBlocker({ entry }: PriorFinding, threadById: ReadonlyMap<string, PreviousFinding>): Located & { description?: string } {
   const thread = threadById.get(entry.threadId ?? '');
