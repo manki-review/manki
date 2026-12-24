@@ -17,7 +17,7 @@ import type { AnswerStore } from './stored-answers';
 import { citedLineMissing, isUnconfirmedBuildClaim, leadingRelatedCitation, MAX_QUOTED_RANGE } from './static-signals';
 import { wrapUpNoted } from './tool-steps';
 import { DISPROVED_TAG, agreedOutcome, asAnswered, asGuardedWarning, cellGrade, confirmedByCheck, DiffFile, SCOPE_READER_NAME, isScopeSplit, CheckProgress, CheckStatus, confirmsAll, confirmsCodePath, confirmsDefect, disproof, Doubt, EffortLevel, finderGrade, Finding, FindingEvidence, FindingSeverity, gradeStep, isGradeCell, isRareClaim, isSecurityFinding, isSweepName, isTriggerDoubt, leadText, OpenThread, OutsideBehavior, ParsedDiff, pendingGrade, PremiseCheck, outcomeOf, RelatedRepoTools, Refutation, RefutationOutcome, restsOnDrop, restsOnUnstated, outsideCodePremise, RoundContext, ruleGrade, RulesMode, SECURITY_TAG, SEVERITY_ORDER, staysWarningIfConfirmed, towardFinding, UNBUILT_TAG, UnprovenReason, UNPROVEN_TAG, breaksRule, gradedByRule, overruledDisproof, wouldBlockIfTrue } from './types';
-import { mapWithConcurrency, safeTruncate, sendWithParseRetry } from './utils';
+import { mapWithConcurrency, safeTruncate, sanitizeLogOutput, sendWithParseRetry } from './utils';
 import { RESULT_MEANING, TRIGGER_MEANING, VERIFY_CLAIMS_RULE } from './writing-rules';
 
 const REFUTE_STEPS = 15;
@@ -614,7 +614,7 @@ function applyRefutation(given: Finding, refutation: Refutation | undefined, pai
 export function capOutsideCode(finding: Finding): Finding {
   const premise = outsideCodePremise(finding);
   if (!premise) return finding;
-  core.info(`Posting blocker "${finding.title}" as a warning: no code in reach can show that ${premise}`);
+  core.info(sanitizeLogOutput(`Posting blocker "${finding.title}" as a warning: no code in reach can show that ${premise}`));
   return asGuardedWarning(finding, 'outside_code', `no check confirmed it, and no code in reach can show this: ${premise}`);
 }
 

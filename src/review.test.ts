@@ -4991,6 +4991,15 @@ describe('runReview', () => {
       // A cut-off of 1 turns off only what leaves a warning out.
       expect((await run([small], lowers, { config: config(1) })).grades).toEqual({ Small: 'warning' });
 
+      // A model writes the title and the premise after reading the PR, so the log lines that name them run no workflow command.
+      const planted = (text: string) => `${text}\n::stop-commands::x`;
+      const premise = { ...unshown.refutation!.premises![0], premise: planted('The runner keeps its disk') };
+      const info = jest.spyOn(core, 'info').mockImplementation(() => undefined);
+      await run([blocker(planted('Small'), 10), blocker('No code shows it', 24, { refutation: { ...unshown.refutation!, premises: [premise] } }), warning(planted('Minor'), 40)], message => reply(message, { Small: [1, 1, 9, 1], Minor: 1 }), { config: config(4) });
+      const logged = info.mock.calls.map(([line]) => line).filter(line => /^(Posting blocker|Recording warning) /.test(line));
+      info.mockRestore();
+      expect(logged.map(line => line.split('\n')[1])).toEqual(Array(3).fill('[redacted-workflow-cmd]'));
+
       // None of these is lowered: their grade does not rest on the harm, or an earlier round already blocks on them.
       const lead = { checked: 'the caller', left: 'the callee' };
       const rule = { file: 'AGENTS.md', quote: 'Every export is logged.', verdict: 'confirmed' as const };
