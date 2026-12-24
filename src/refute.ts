@@ -16,7 +16,7 @@ import { stringifyFindingFingerprint } from './finding-fingerprint';
 import type { AnswerStore } from './stored-answers';
 import { citedLineMissing, isUnconfirmedBuildClaim, leadingRelatedCitation, MAX_QUOTED_RANGE } from './static-signals';
 import { wrapUpNoted } from './tool-steps';
-import { DISPROVED_TAG, agreedOutcome, asAnswered, cellGrade, confirmedByCheck, DiffFile, SCOPE_READER_NAME, isScopeSplit, CheckProgress, CheckStatus, confirmsAll, confirmsCodePath, confirmsDefect, disproof, Doubt, EffortLevel, finderGrade, Finding, FindingEvidence, FindingSeverity, gradeStep, isGradeCell, isRareClaim, isSecurityFinding, isSweepName, isTriggerDoubt, leadText, OpenThread, OutsideBehavior, ParsedDiff, pendingGrade, PremiseCheck, outcomeOf, RelatedRepoTools, Refutation, RefutationOutcome, restsOnDrop, restsOnUnstated, RoundContext, ruleGrade, RulesMode, SECURITY_TAG, SEVERITY_ORDER, staysWarningIfConfirmed, towardFinding, UNBUILT_TAG, UnprovenReason, UNPROVEN_TAG, breaksRule, gradedByRule, overruledDisproof, wouldBlockIfTrue } from './types';
+import { DISPROVED_TAG, agreedOutcome, asAnswered, asGuardedWarning, cellGrade, confirmedByCheck, DiffFile, SCOPE_READER_NAME, isScopeSplit, CheckProgress, CheckStatus, confirmsAll, confirmsCodePath, confirmsDefect, disproof, Doubt, EffortLevel, finderGrade, Finding, FindingEvidence, FindingSeverity, gradeStep, isGradeCell, isRareClaim, isSecurityFinding, isSweepName, isTriggerDoubt, leadText, OpenThread, OutsideBehavior, ParsedDiff, pendingGrade, PremiseCheck, outcomeOf, RelatedRepoTools, Refutation, RefutationOutcome, restsOnDrop, restsOnUnstated, outsideCodePremise, RoundContext, ruleGrade, RulesMode, SECURITY_TAG, SEVERITY_ORDER, staysWarningIfConfirmed, towardFinding, UNBUILT_TAG, UnprovenReason, UNPROVEN_TAG, breaksRule, gradedByRule, overruledDisproof, wouldBlockIfTrue } from './types';
 import { mapWithConcurrency, safeTruncate, sendWithParseRetry } from './utils';
 import { RESULT_MEANING, TRIGGER_MEANING, VERIFY_CLAIMS_RULE } from './writing-rules';
 
@@ -552,12 +552,14 @@ function disprovedGrade(
  * Such a finding loses its `cell`, so a later round does not restate the blocker from it. An unsettled outcome keeps the
  * grade, and a security finding changes only when confirmed. A confirmation raises a finding only to the grade
  * `confirmedGrade` gives, so a finding that `isRareClaim` keeps its grade and its cell. One that `needsConsequence`
- * rises only when every check `confirmsAll`.
+ * rises only when every check `confirmsAll`. A confirmation of premises alone settles nothing for a finding that
+ * `outsideCodePremise`.
  */
 function applyRefutation(given: Finding, refutation: Refutation | undefined, pairRefutation: Refutation | undefined, restates: boolean, rules?: RulesMode): Finding {
   const checks = [refutation, pairRefutation].filter((r): r is Refutation => !!r);
   const finding = confirmRuleFact(given, checks, rules);
-  const outcome = agreedOutcome(checks);
+  const agreed = agreedOutcome(checks);
+  const outcome = agreed === 'confirmed' && outsideCodePremise({ ...finding, refutation, pairRefutation }) ? 'unsettled' : agreed;
   const notes = [refutation && refutationNote('Refutation', refutation), pairRefutation && refutationNote('Pair refutation', pairRefutation)].filter(Boolean).join('\n');
   const graded: Finding = {
     ...finding, ...(refutation && { refutation }), ...(pairRefutation && { pairRefutation }),
@@ -605,6 +607,18 @@ function applyRefutation(given: Finding, refutation: Refutation | undefined, pai
     return finished;
   }
   return graded;
+}
+
+/**
+ * Returns the blocker `finding` as a guarded warning when its defect `outsideCodePremise`. Such a blocker asks for a fix no
+ * check can confirm, and the guard leaves the question to someone who knows the answer. A tool alert, an open lead, a
+ * finding `gradedByRule` under `rules` and one that `restates` an earlier blocker keep blocking.
+ */
+function capOutsideCode(finding: Finding, restates: boolean, rules?: RulesMode): Finding {
+  const premise = outsideCodePremise(finding);
+  if (finding.severity !== 'blocker' || !premise || restates || finding.toolSource || finding.lead || gradedByRule(finding, rules)) return finding;
+  core.info(`Posting blocker "${finding.title}" as a warning: no code in reach can show that ${premise}`);
+  return asGuardedWarning(finding, 'outside_code', `no check confirmed it, and no code in reach can show this: ${premise}`);
 }
 
 const rank = (severity: FindingSeverity): number => SEVERITY_ORDER.indexOf(severity);
@@ -911,7 +925,9 @@ export async function refuteBlockers(client: LLMClient, findings: Finding[], { w
     if (!checked.has(finding)) return finding;
     const [refutation, pairRefutation] = await Promise.all([check(client, 'refutation', finding), pair && check(pair, 'pairRefutation', finding)]);
     progress?.ended(agreedOutcome([refutation, pairRefutation].filter((r): r is Refutation => !!r)));
-    return refutation || pairRefutation ? applyRefutation(finding, refutation, pairRefutation, restatesBlocker(finding, priorRounds, blockingThreads), rules) : finding;
+    if (!refutation && !pairRefutation) return finding;
+    const restates = restatesBlocker(finding, priorRounds, blockingThreads);
+    return capOutsideCode(applyRefutation(finding, refutation, pairRefutation, restates, rules), restates, rules);
   });
 }
 

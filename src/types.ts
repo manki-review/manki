@@ -267,9 +267,9 @@ export const UNPROVEN_TAG = 'unproven-blocker' as const;
 /** Marks a blocker posted as a warning because it claims a build, type or test failure that no CI result on the commit reports. */
 export const UNBUILT_TAG = 'unconfirmed-build-claim' as const;
 /**
- * Marks a blocker posted as a warning because every refuter disproved it, or the other finder's vote declined it. Its
- * thread is guarded as a security finding's is: only a fix or someone allowed to clear it lifts it, never the PR
- * author's answer alone.
+ * Marks a blocker posted as a warning because every refuter disproved it, the other finder's vote declined it or its
+ * defect `outsideCodePremise`. Its thread is guarded as a security finding's is: only a fix or someone allowed to clear it
+ * lifts it, never the PR author's answer alone.
  */
 export const DISPROVED_TAG = 'disproved-blocker' as const;
 
@@ -1036,7 +1036,7 @@ export interface RoundSlicing {
 /** What changed a finding's severity. */
 export type GradeChange =
   | 'judge' | 'rule' | 'unproven' | 'build_claim' | 'refutation' | 'in_pr_suppression' | 'own_proposal' | 'ratchet'
-  | 'resolved_thread' | 'pre_existing' | 'own_fix' | 'other_finder' | 'unconfirmed_raise';
+  | 'resolved_thread' | 'pre_existing' | 'own_fix' | 'other_finder' | 'unconfirmed_raise' | 'outside_code';
 
 /** One change of a finding's severity. */
 export interface GradeStep {
@@ -1174,7 +1174,8 @@ export interface PremiseCheck {
   outcome: RefutationOutcome;
   /**
    * Set when the refuter answered that the premise depends on something no code in reach can show, such as how a model
-   * or a peer behaves. Its `outcome` is then `unsettled` for every grade, doubt and hold. Only `confirmsCodePath` reads it.
+   * or a peer behaves. Its `outcome` is then `unsettled` for every grade, doubt and hold. Only `confirmsCodePath` and
+   * `outsideCodePremise` read it.
    */
   outsideCode?: true;
   /** Set on a confirmation that rests on outside behavior. A `drop` premise, whose confirmation counts against the finding, keeps its outcome. */
@@ -1391,6 +1392,16 @@ function openPremises(check: Refutation, finding: Pick<Finding, 'doubts'>): Prem
  */
 export function confirmsCodePath(check: Refutation, finding: Pick<Finding, 'doubts'>): boolean {
   return check.defect === 'confirmed' && openPremises(check, finding).every(p => p.outsideCode);
+}
+
+/**
+ * Returns the first premise the defect of `finding` rests on that no code in reach can show (`outsideCode`), such as how
+ * a runner is set up, while no check confirmed the defect. No push can settle such a finding, only a person who knows.
+ */
+export function outsideCodePremise(finding: Pick<Finding, 'doubts' | 'refutation' | 'pairRefutation'>): string | undefined {
+  const checks = [finding.refutation, finding.pairRefutation].filter((r): r is Refutation => !!r);
+  if (checks.some(check => asAnswered(check).defect === 'confirmed')) return undefined;
+  return checks.flatMap(check => openPremises(check, finding)).find(p => p.outsideCode)?.premise;
 }
 
 /**
