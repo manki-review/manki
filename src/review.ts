@@ -13,7 +13,7 @@ import { guessClaimTerms, translateNames } from './name-translation';
 import { dependencyOutcomes } from './dependency-sources';
 import { fetchedRelatedRepos, fetchRelatedRepos, offeredRepos, relatedNames, relatedRepoGuides, relatedRepoOutcomes, relatedRepoTools, repoTools, requireRelatedRepos, withoutDependencies } from './related-repos';
 import { classifyRelatedWork, linkTrackingIssues, namesCitedCode } from './related-work';
-import { FULL_GROUP, GroupChoice, PrClassification, chooseGroup, classifyPr, distinctModels, findersOf, modelIdentity, resolveRouting } from './routing';
+import { FULL_GROUP, GroupChoice, PrClassification, chooseGroup, classifyPr, criticalAreaOf, distinctModels, findersOf, modelIdentity, resolveRouting } from './routing';
 import { extractJSON } from './json';
 import { currentFindingLine, indexThreadEvaluations, isPriorAddressedByJudge, placesReading, stringifyFindingFingerprint } from './finding-fingerprint';
 import { checkOrigins, MAX_ORIGIN_CHECKS } from './origin';
@@ -2226,7 +2226,7 @@ export async function runReview(
     return findings.map(f => {
       const own = capped.get(f) ?? f;
       const rating = rated.get(own);
-      return rating ? withBlockerRating(own, rating) : own;
+      return rating ? withBlockerRating(own, rating, !!criticalAreaOf(config.review?.critical_paths ?? [], own.file)) : own;
     });
   };
   // After `markPreExisting`, whose tag on a warning would let that warning hold nothing.

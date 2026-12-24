@@ -14,12 +14,10 @@ import { UNTRUSTED_CONTENT_RULE } from './writing-rules';
 export const RATING_TIMEOUT_MS = 120_000;
 const MAX_REASON_CHARS = 300;
 const SHUFFLE_SEED = 'rate-1';
-/** A finding that matters this much keeps its place however rare it is: a warning is posted, and a blocker still blocks. */
-const ALWAYS_KEPT_MATTERS = 7;
+/** A warning that matters this much is posted however rare its trigger, so a rare but very harmful one stays in sight. */
+const ALWAYS_POSTED_MATTERS = 7;
 /** The middle of each scale, which `RATING_SYSTEM_PROMPT` describes. */
 const MIDDLE_SCORE = 5;
-/** A lower `overall` is nearer to a rare edge case that is not worth fixing than to a small true problem. */
-const SMALL_PROBLEM_OVERALL = 4;
 
 const RATING_SYSTEM_PROMPT = `You rate findings of a code review of a pull request. Read each finding, the code it cites and the PR's change, and give each finding four whole scores from 1 to 10, each with the reason in one sentence:
 
@@ -159,10 +157,10 @@ export async function rateFindings(kind: keyof typeof UNRATED, findings: readonl
 
 /**
  * Returns `finding` with its `importance`, left out with `rare_trigger` when its trigger is below `cutOff` and it
- * matters less than `ALWAYS_KEPT_MATTERS`.
+ * matters less than `ALWAYS_POSTED_MATTERS`.
  */
 export function withImportance(finding: Finding, importance: Importance, cutOff: number): Finding {
-  if (importance.trigger >= cutOff || importance.matters >= ALWAYS_KEPT_MATTERS) return { ...finding, importance };
+  if (importance.trigger >= cutOff || importance.matters >= ALWAYS_POSTED_MATTERS) return { ...finding, importance };
   core.info(`Recording warning "${finding.title}" on ${finding.file}:${finding.line} without posting it: trigger ${importance.trigger} of 10, below the cut-off of ${cutOff}`);
   return { ...finding, importance: { ...importance, cutOff }, unpostedReason: 'rare_trigger' };
 }
@@ -179,7 +177,6 @@ export function mayBeLowered(finding: Finding, rules?: RulesMode): boolean {
 const LOWERED_FOR = {
   introduced: 'the check of the base branch leaves open whether this PR caused it, and a separate rating found it mostly older than this PR',
   matters: 'a separate rating found too little harm in it',
-  overall: 'a separate rating found it too rare and too small',
 } as const;
 /** Why `introduced` lowers a blocker outside the diff, which the origin checks leave out. */
 const LOWERED_FOR_PLACE = 'it sits on code this PR did not change, and a separate rating found it mostly older than this PR';
@@ -191,27 +188,27 @@ const LOWERED_FOR_PLACE = 'it sits on code this PR did not change, and a separat
  * - `introduced`: the rating calls the problem old, and so does something else. The finding sits outside the diff, or an
  *   origin check found the problem on the base branch or could not tell. The rating alone never lowers it, and its other
  *   scores do not count then, since an old problem gets a low `overall` whatever harm it does.
- * - `matters`: it does little harm, and it is a small problem as a whole.
- * - `overall`: it is hardly worth fixing. A security finding is not lowered for this, since the score counts how rare it is.
+ * - `matters`: it does little harm, and it is a small problem as a whole. `inCriticalArea` turns this off, since any wrong
+ *   result is severe there.
+ *
+ * A problem that does more harm is never lowered for being rare, since outside input can cause a rare case on purpose.
  */
-function loweringScore(finding: Finding, { introduced, matters, overall }: Importance): keyof typeof LOWERED_FOR | undefined {
-  const isSecurity = isSecurityFinding(finding.tags, finding.reviewers);
-  if (isSecurity && !finding.doubtHeldClass) return undefined;
+function loweringScore(finding: Finding, { introduced, matters, overall }: Importance, inCriticalArea: boolean): keyof typeof LOWERED_FOR | undefined {
+  if (isSecurityFinding(finding.tags, finding.reviewers) && !finding.doubtHeldClass) return undefined;
   if (introduced <= MIDDLE_SCORE) {
     const looksOld = finding.tags?.includes(PRE_EXISTING_TAG) || finding.originCheck?.answers.some(a => a.verdict === 'pre_existing' || a.verdict === 'unsure');
     return looksOld ? 'introduced' : undefined;
   }
-  if (matters < MIDDLE_SCORE && overall < MIDDLE_SCORE) return 'matters';
-  return overall < SMALL_PROBLEM_OVERALL && matters < ALWAYS_KEPT_MATTERS && !isSecurity ? 'overall' : undefined;
+  return matters < MIDDLE_SCORE && overall < MIDDLE_SCORE && !inCriticalArea ? 'matters' : undefined;
 }
 
 /**
  * Returns the blocker `finding` with the scores of `rating`, as a guarded warning when a score lowers it
  * (`loweringScore`). The rating reads code the PR author wrote, which can try to steer it, so no answer of the author
- * clears that warning.
+ * clears that warning. `inCriticalArea` says that the finding's file matches one of `review.critical_paths`.
  */
-export function withBlockerRating(finding: Finding, rating: Rating): Finding {
-  const score = loweringScore(finding, rating.scores);
+export function withBlockerRating(finding: Finding, rating: Rating, inCriticalArea: boolean): Finding {
+  const score = loweringScore(finding, rating.scores, inCriticalArea);
   const rated = { ...finding, importance: importanceOf(rating, score) };
   if (!score) return rated;
   const reason = score === 'introduced' && finding.tags?.includes(PRE_EXISTING_TAG) ? LOWERED_FOR_PLACE : LOWERED_FOR[score];

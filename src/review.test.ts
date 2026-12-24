@@ -4943,14 +4943,15 @@ describe('runReview', () => {
         [blocker('Little harm', 10), [9, 4, 6, 4], 'm'],
         [blocker('Security with little harm', 11, held), [9, 4, 6, 4], 'm'],
         [blocker('Little harm in a clear problem', 12), [9, 4, 6, 5]],
-        [blocker('Hardly worth fixing', 13), [1, 6, 9, 3], 'o'],
-        [blocker('Rare security', 14, held), [1, 6, 9, 3]],
+        // A rare case is no reason, since an outsider can cause it on purpose.
+        [blocker('Rare', 13), [1, 5, 9, 1]],
+        // Any wrong result in a critical area is severe, but one the PR did not cause still does not block.
+        [blocker('Little harm in a critical area', 14, { file: 'src/ledger.ts' }), [1, 1, 9, 1]],
+        [blocker('Old in a critical area', 15, { file: 'src/ledger.ts', ...origin('pre_existing') }), [9, 9, 5, 9], 'i'],
         // The PR author writes the code the rating reads, so no score lowers a security finding of any other class.
         [blocker('Serious security', 23, security), [1, 1, 9, 1]],
         [blocker('Serious security, old by the check', 25, { ...security, ...origin('pre_existing') }), [1, 1, 1, 1]],
         [blocker('Serious security in old code', 26, oldCode), [1, 1, 1, 1]],
-        [blocker('Rare and harmful', 15), [1, 7, 9, 3]],
-        [blocker('Rare', 16), [1, 6, 9, 4]],
         [blocker('Old by one check', 17, origin('pre_existing')), [9, 9, 5, 9], 'i'],
         [blocker('Old by no agreement', 18, origin('unsure', 'introduced')), [9, 9, 5, 9], 'i'],
         // The rating alone never makes a problem old, and its other scores do not count once it does.
@@ -4963,7 +4964,9 @@ describe('runReview', () => {
       const scores = Object.fromEntries(rows.map(([f, score]) => [f.title, score]));
       // A blocker no code can settle is lowered before the rating, so the call does not show it.
       const unsettled = [blocker('No code shows it', 24, unshown), blocker('No code shows it on old code', 61, { ...oldCode, ...unshown })];
-      const { result, asked } = await run([...rows.map(([f]) => f), ...unsettled], message => reply(message, scores));
+      const { result, asked } = await run([...rows.map(([f]) => f), ...unsettled], message => reply(message, scores), {
+        config: makeConfig({ review: { critical_paths: ['src/ledger.ts'] } }), diff: diffChanging('src/a.ts', 'src/ledger.ts'),
+      });
       expect(asked.map(a => titlesIn(a.message).sort())).toEqual([rows.map(([f]) => f.title).sort()]);
       for (const hidden of ['blocker', 'Finder Alpha', 'severe']) expect(asked[0].message).not.toContain(hidden);
       for (const [{ title, tags = [] }, given, reason] of [...rows, ...unsettled.map(f => [f, undefined, 'no code'] as const)]) {
@@ -6804,7 +6807,9 @@ describe('runReview', () => {
       return runReview({ ...reading, dedup }, { ...options, diff: diffChanging('src/x.ts'), openThreads: [blockerThreadOf], deadline });
     });
     expect(dedup.sendMessage).not.toHaveBeenCalled();
-    expect(unmatched).toMatchObject(notStartedRound({ stage: 'dedup' }, 'dedup call', '20s', '30s'));
+    // The question whether the blocker may be lowered is skipped first, which alone ends no round.
+    const late = notStartedRound({ stage: 'dedup' }, 'dedup call', '20s', '30s');
+    expect(unmatched).toMatchObject({ ...late, notStarted: [{ ...late.notStarted[0], agent: 'lowering' }, ...late.notStarted] });
     expect(unmatched.rawFindings?.filter(f => f.reviewers.includes('Verdict reader')).map(f => f.title)).toEqual(['File handle leaks']);
     for (const severity of ['warning', 'note'] as const) {
       const lower = await readAgainst(makePriorOpenThread({ title: 'Retry never ends', severity }));
