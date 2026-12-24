@@ -3080,6 +3080,7 @@ if (process.env.NODE_ENV !== 'test') {
   else if (process.argv[2] === REVIEW_COMMAND) runReviewCommand(process.argv.slice(3)).then((code) => { process.exitCode = code; });
   else if (process.argv[2] === BENCH_COMMAND) runBenchCommand(process.argv.slice(3)).then((code) => { process.exitCode = code; });
   else {
+    // Every log line of the run goes through these streams, so none needs to cut workflow commands itself.
     guardJobLog(process.stdout, process.stderr);
     main();
   }
