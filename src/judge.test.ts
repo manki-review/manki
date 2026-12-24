@@ -5800,6 +5800,9 @@ describe('deduplicateFindings', () => {
     for (const merge of [(a: Finding, b: Finding) => deduplicateFindings([a, b])[0], folded]) {
       expect([[held, held], [held, plain], [plain, held], [held, serious], [serious, held], [plain, serious]].map(([first, second]) => merge({ ...findings[0], ...first }, { ...findings[1], ...second }).doubtHeldClass))
         .toEqual([true, true, true, undefined, undefined, undefined]);
+      // The fixed finding a copy resembles stays known, whichever copy is kept.
+      const resemblesFixed = { title: 'Null check', file: 'src/a.ts', line: 12 };
+      expect([[{ resemblesFixed }, {}], [{}, { resemblesFixed }]].map(([first, second]) => merge({ ...findings[0], ...first }, { ...findings[1], ...second }).resemblesFixed)).toEqual([resemblesFixed, resemblesFixed]);
     }
     // The judge's `warning` for a blocker cell once its doubts hold never counts for a security finding, so a security copy gives the kept finding its cell's grade back.
     const keptWarning = { ...findings[0], severity: 'warning' as const, cell: { row: 'wrong' as const, column: 'normal' as const }, gradeIfConfirmed: 'warning' as const };

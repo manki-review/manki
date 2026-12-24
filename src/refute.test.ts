@@ -933,7 +933,7 @@ describe('refuteBlockers', () => {
     const step = { to: 'blocker', by: 'refutation', reason: 'The code part holds.' };
     const lowered = { from: 'blocker', to: 'warning', by: 'outside_code', reason: 'no check confirmed it, and no code in reach can show this: The runner keeps its disk after a job' };
     expect(ofCheck.map(capOutsideCode).map(f => [f.title, f.severity, f.gradePath, f.tags, f.cell, f.judgeCell])).toEqual([
-      ['Security', 'warning', [lowered], ['security'], undefined, cell],
+      ['Security', 'warning', [lowered], ['security', DISPROVED_TAG], undefined, cell],
       ['Alone', 'warning', [lowered], [DISPROVED_TAG], undefined, cell],
       ['Held for the doubt', 'warning', [{ from: 'warning', ...step }, lowered], [DISPROVED_TAG], undefined, cell],
       ['Defect confirmed by the other check', 'blocker', undefined, ['security'], cell, undefined],

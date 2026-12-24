@@ -2213,8 +2213,11 @@ export async function runReview(
   }) : new Map());
   const priorBlockers = collectPriorBlockers(priorRounds);
   const openBlockers = (openThreads ?? []).filter(threadBlocks);
-  // When the threads could not be read, a blocker that restates an earlier one cannot be told apart, so all of them stay.
-  const mayLower = (f: Finding): boolean => (openThreads !== null || !priorRounds?.length) && mayBeLowered(f, config.review?.rules) && !restatesBlocker(f, priorRounds ?? [], openBlockers);
+  // Without every earlier record and thread, a blocker that restates an earlier one cannot be told apart, so all of them stay.
+  const knowsEarlier = !options.priorRoundsIncomplete && (openThreads !== null || !priorRounds?.length);
+  // Dedup tied it to a settled thread, so the problem came back. A closed thread holds no approval for a warning that goes there.
+  const cameBack = (f: Finding): boolean => !!f.resemblesFixed || (!!f.answeredIn && !openThreads?.some(t => t.threadId === f.answeredIn?.threadId));
+  const mayLower = (f: Finding): boolean => knowsEarlier && mayBeLowered(f, config.review?.rules) && !cameBack(f) && !restatesBlocker(f, priorRounds ?? [], openBlockers);
   // A call that sees no grade and no check reads again how much harm a blocker does and how old it is. One that may restate
   // an earlier blocker in other words is lowered only once the dedup model says it does not.
   const lowerBlockers = async (findings: Finding[]): Promise<Finding[]> => {
@@ -2441,7 +2444,7 @@ export async function runReview(
       unpostedPreExisting = [...unpostedPreExisting, ...attributed.unposted];
       const restated = (await foldIntoEarlierFindings(refuted, earlier, earlierWrap?.client)).map(guard);
       const foldWrap = clients.dedup && lateUsage({ client: clients.dedup, fallback: clients.fallbacks?.dedup }, 'dedup');
-      const folded = await foldIntoReaderBlockers(finalFindings, restated, foldWrap?.client, mayLower);
+      const folded = await foldIntoReaderBlockers(finalFindings, restated, foldWrap?.client);
       readerFolds = folded.folds;
       if (stopped) return incompleteAfterJudge(stopped);
       if (foldWrap?.getTotals().calls) logOutputTokens('LLM dedup of nearby findings', foldWrap.getTotals().usage);
@@ -3928,12 +3931,10 @@ function judgeToolSteps(config: ReviewConfig, clients: ReviewClients, canReadHea
  * It takes the finding's code fix only when it has none and both sit on one line of one file, since a one-line fix
  * replaces the line its comment sits on. A title the blocker's does not contain is added to its description, with its
  * file and line when it sits in another file, so a second defect folded in by mistake still shows.
- * When the finding rests on an `outsideCodePremise`, a blocker that `mayLower` and no check confirmed takes that premise
- * and becomes the warning `capOutsideCode` gives. The reader sees no doubt of the judge's, so it cannot have settled one.
+ * When the finding rests on an `outsideCodePremise`, a blocker no check confirmed takes that premise with its checks, for
+ * `capOutsideCode` to read. The reader sees no doubt of the judge's, so it cannot have settled one.
  */
-async function foldIntoReaderBlockers(
-  findings: Finding[], blockers: Finding[], dedup: LLMClient | undefined, mayLower: (blocker: Finding) => boolean,
-): Promise<{ findings: Finding[]; blockers: Finding[]; folds: Array<[string, string]> }> {
+async function foldIntoReaderBlockers(findings: Finding[], blockers: Finding[], dedup: LLMClient | undefined): Promise<{ findings: Finding[]; blockers: Finding[]; folds: Array<[string, string]> }> {
   const merged = blockers.map(b => ({ ...b }));
   const folds: Array<[string, string]> = [];
   // Match against the reader's own blocker, so a finding never folds in through what an earlier fold added.
@@ -3948,8 +3949,8 @@ async function foldIntoReaderBlockers(
     if (!blocker.suggestedFix && f.suggestedFix && f.file === blocker.file && f.line === blocker.line) blocker.suggestedFix = f.suggestedFix;
     folds.push([findingKey(f), findingKey(blocker)]);
     core.info(`Folded ${f.severity} "${f.title}" into the verdict reader's blocker "${blocker.title}"`);
-    if (outsideCodePremise(f) && mayLower(blocker) && !confirmedByCheck(blocker)) {
-      merged[index] = capOutsideCode({ ...blocker, doubts: f.doubts, refutation: f.refutation, pairRefutation: f.pairRefutation });
+    if (blocker.severity === 'blocker' && outsideCodePremise(f) && !confirmedByCheck(blocker)) {
+      Object.assign(blocker, { doubts: f.doubts, refutation: f.refutation, pairRefutation: f.pairRefutation });
     }
     return false;
   });

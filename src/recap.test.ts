@@ -2694,7 +2694,8 @@ describe('llmDeduplicateFindings', () => {
       const notWaived = await llmDeduplicateFindings([raised], previous, mockClient);
       expect(notWaived).toEqual({ unique: [raised], duplicates: [] });
       expect(deduplicateFindings([raised], [makePrevious({ ...previous[0], title: raised.title })])).toEqual({ unique: [raised], duplicates: [] });
-      for (const guarded of [{ severity: 'blocker' as const }, { isSecurity: true, severity: raised.severity }]) {
+      // The thread of a lowered blocker waives the same blocker, which a finder files as one again.
+      for (const guarded of [{ severity: 'blocker' as const }, { isSecurity: true, severity: raised.severity }, { disprovedBlocker: true, severity: 'warning' as const }]) {
         const waived = await llmDeduplicateFindings([raised], [makePrevious({ ...previous[0], ...guarded })], mockClient);
         expect(waived.duplicates.map(d => d.finding.title)).toEqual(['Missing null check']);
         expect(deduplicateFindings([raised], [makePrevious({ ...previous[0], title: raised.title, ...guarded })]).duplicates).toHaveLength(1);
@@ -2704,6 +2705,10 @@ describe('llmDeduplicateFindings', () => {
       expect(deduplicateFindings([raised], [below]).unique).toEqual([raised]);
       expect((await llmDeduplicateFindings([raised], [below], mockClient)).unique).toEqual([raised]);
     }
+    // While that thread is open, the blocker goes to the judge on its own, without the answer given to a warning.
+    const lowered = makePrevious({ ...previous[0], status: 'replied', severity: 'warning', disprovedBlocker: true, threadId: 'T1', answer: 'It still fails.' });
+    const again = { ...findings[0], severity: 'blocker' as const };
+    expect(await llmDeduplicateFindings([again], [lowered], mockClient)).toEqual({ unique: [again], duplicates: [] });
   });
 
   it('handles LLM returning no matches', async () => {
@@ -2803,6 +2808,13 @@ describe('llmDeduplicateFindings', () => {
       expect(await llmDeduplicateFindings([finding], [decided], match, paired, () => true)).toEqual({ unique: [rechecked], duplicates: [] });
       expect(await llmDeduplicateFindings([finding], [decided], match, paired)).toEqual({ unique: [rechecked], duplicates: [] });
       expect(await llmDeduplicateFindings([finding], [settledByReply], match, paired, () => false)).toEqual({ unique: [rechecked], duplicates: [] });
+    }
+    // Only a thread that held a blocker decides so for a blocker, also when Manki lowered it to a warning there.
+    const again = { ...second, severity: 'blocker' as const };
+    const lowered = { ...decided, disprovedBlocker: true };
+    expect(await llmDeduplicateFindings([again], [lowered], match, paired, () => false)).toEqual(dropped(again));
+    for (const [prev, changed] of [[lowered, true], [decided, false]] as const) {
+      expect(await llmDeduplicateFindings([again], [prev], match, paired, () => changed)).toEqual({ unique: [again], duplicates: [] });
     }
 
     // A resolved or answered suggestion is graded below a warning, so it neither waives the warning nor answers it.

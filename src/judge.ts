@@ -2248,7 +2248,8 @@ function mergedDropCheck(survivor: Finding, copy: Finding): Pick<Finding, 'cell'
 
 /**
  * Merges the duplicate `copy` into `survivor`: its reviewers, its finder grades, its prior-round match and open thread, its
- * fix in words, its trigger, the round its lead first came up in, what it cites and its `mergedDropCheck`. The survivor is a security finding when either one is.
+ * fix in words, its trigger, the round its lead first came up in, the fixed finding it resembles, what it cites and its
+ * `mergedDropCheck`. The survivor is a security finding when either one is.
  */
 export function foldInto(survivor: Finding, copy: Finding, staysPreExisting?: (copy: Finding) => boolean): void {
   const grades = mergedFinderGrades(survivor, copy);
@@ -2260,6 +2261,7 @@ export function foldInto(survivor: Finding, copy: Finding, staysPreExisting?: (c
   survivor.howToFix ??= copy.howToFix;
   survivor.trigger ??= copy.trigger;
   survivor.leadSince ??= copy.leadSince;
+  survivor.resemblesFixed ??= copy.resemblesFixed;
   const revertGap = mergedRevertGap(survivor, copy);
   if (revertGap) survivor.revertGap = revertGap;
   else delete survivor.revertGap;
@@ -2439,10 +2441,10 @@ function copyGroups(findings: readonly Finding[]): number[] {
 /**
  * Merges the copies of one finding that `copyGroups` finds: the same title in one file on nearby lines. The copy with the
  * highest grade is kept, and of copies graded alike a finder's over one only second reads reported, then the first. It
- * takes the reviewers of every copy, the first trigger and `leadSince` a copy has, the `mergedRevertGap`, the finder grades
- * `mergedFinderGrades` gives, the `mergedDropCheck` and the first rule a copy quotes. It is a security finding when any copy is. The kept one stays
- * pre-existing only when every dropped copy was marked so too and `staysPreExisting` accepts it, since a dropped copy's
- * line and proof are lost.
+ * takes the reviewers of every copy, the first trigger, `leadSince` and `resemblesFixed` a copy has, the `mergedRevertGap`,
+ * the finder grades `mergedFinderGrades` gives, the `mergedDropCheck` and the first rule a copy quotes. It is a security
+ * finding when any copy is. The kept one stays pre-existing only when every dropped copy was marked so too and
+ * `staysPreExisting` accepts it, since a dropped copy's line and proof are lost.
  */
 export function deduplicateFindings(findings: Finding[], staysPreExisting?: (copy: Finding) => boolean): Finding[] {
   const groups = copyGroups(findings);
@@ -2459,7 +2461,7 @@ export function deduplicateFindings(findings: Finding[], staysPreExisting?: (cop
     const { preExisting, revertGap: _gap, ...unmarked } = first;
     const stays = preExisting && copy.preExisting && (!staysPreExisting || staysPreExisting(copy));
     const revertGap = mergedRevertGap(first, copy);
-    kept.set(groups[i], { ...unmarked, reviewers: [...new Set([...first.reviewers, ...copy.reviewers])], ...(stays && { preExisting }), ...(!first.trigger && copy.trigger && { trigger: copy.trigger }), ...(first.leadSince === undefined && copy.leadSince !== undefined && { leadSince: copy.leadSince }), ...(revertGap && { revertGap }), ...mergedFinderGrades(first, copy), ...mergedDropCheck(first, copy), ...mergedSecurity(first, copy), ...mergedRule(first, copy) });
+    kept.set(groups[i], { ...unmarked, reviewers: [...new Set([...first.reviewers, ...copy.reviewers])], ...(stays && { preExisting }), ...(!first.trigger && copy.trigger && { trigger: copy.trigger }), ...(first.leadSince === undefined && copy.leadSince !== undefined && { leadSince: copy.leadSince }), ...(!first.resemblesFixed && copy.resemblesFixed && { resemblesFixed: copy.resemblesFixed }), ...(revertGap && { revertGap }), ...mergedFinderGrades(first, copy), ...mergedDropCheck(first, copy), ...mergedSecurity(first, copy), ...mergedRule(first, copy) });
   });
   return [...kept.values()];
 }

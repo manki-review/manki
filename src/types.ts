@@ -1072,8 +1072,8 @@ export function gradeStep(finding: Finding, to: FindingSeverity, by: GradeChange
  */
 export function asGuardedWarning(finding: Finding, by: GradeChange, reason: string): Finding {
   const { cell, tags = [], ...rest } = finding;
-  const kept = [...tags.filter(tag => tag !== PRE_EXISTING_TAG), ...(isGuardedFinding(tags, finding.reviewers) ? [] : [DISPROVED_TAG])];
-  return { ...rest, ...gradeStep(finding, 'warning', by, reason), ...(cell && { judgeCell: cell }), ...(kept.length > 0 && { tags: kept }) };
+  const kept = tags.filter(tag => tag !== PRE_EXISTING_TAG && tag !== DISPROVED_TAG);
+  return { ...rest, ...gradeStep(finding, 'warning', by, reason), ...(cell && { judgeCell: cell }), tags: [...kept, DISPROVED_TAG] };
 }
 
 /** Returns the highest grade a finder gave `finding` or a duplicate merged into it, or the lowest one with `lowest`. */

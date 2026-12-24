@@ -4748,8 +4748,8 @@ describe('runReview', () => {
       return { result, asked, grades: Object.fromEntries([...result.findings.map(f => [f.title, f.severity]), ...leftOut.map(f => [f.title, 'left out'])]) };
     };
     const config = (trigger: number) => makeConfig({ review: { min_warning_trigger: trigger } });
-    /** A dedup model that answers every pair of findings it is asked about with `same`, or fails with it. */
-    const dedupSaying = (same: boolean | Error) => ({ sendMessage: jest.fn(async (system: string, message: string) => {
+    /** A dedup model that answers every pair of findings it is asked about with `same`, which `undefined` leaves out, or fails with it. */
+    const dedupSaying = (same: boolean | Error | undefined) => ({ sendMessage: jest.fn(async (system: string, message: string) => {
       if (!system.startsWith('You are deduplicating code review findings')) return { content: '[]' };
       if (same instanceof Error) throw same;
       return { content: JSON.stringify([...message.matchAll(/^(\d+)\.$/gm)].map(([, pair]) => ({ pair: Number(pair), sameDefect: same }))) };
@@ -4975,7 +4975,7 @@ describe('runReview', () => {
         expect([title, found.severity, found.importance]).toEqual([title, reason ? 'warning' : 'blocker', given && { trigger, matters, introduced, overall, reason: reason ?? 'Few callers get there.' }]);
         expect([title, found.gradePath?.map(step => step.by), found.judgeCell?.row]).toEqual([title, reason ? [given ? 'rating' : 'outside_code'] : undefined, reason && 'severe']);
         // Each lowered one holds the approval, also on old code, where a pre-existing warning would not.
-        expect([title, holdsApproval(found), !!found.tags?.includes(DISPROVED_TAG)]).toEqual([title, !!reason, !!reason && tags.length === 0]);
+        expect([title, holdsApproval(found), found.tags?.filter(tag => tag === DISPROVED_TAG || tag === 'security') ?? []]).toEqual([title, !!reason, [...tags, ...(reason ? [DISPROVED_TAG] : [])]]);
         // The judge's log shows the grade the round posts.
         expect(result.allJudgedFindings?.find(f => f.title === title)?.severity).toBe(found.severity);
       }
@@ -5015,23 +5015,28 @@ describe('runReview', () => {
       expect([again.asked.length, again.grades, again.result.findings[0].threadId]).toEqual([1, { Small: 'warning' }, 'T1']);
       const worse = await run([small], message => reply(message, { Small: high }), next);
       expect([worse.asked.length, worse.grades, worse.result.outcome]).toEqual([1, { Small: 'blocker' }, 'ADDRESS_FIRST']);
-      // Once a round posted it as a blocker, no later rating lowers it. Neither does one when the threads could not be read.
+      // Once a round posted it as a blocker, no later rating lowers it. Neither does one when an earlier thread or record could not be read.
       const raised = postedRecord(worse.result);
       raised.findings.entries[0].threadId = 'T1';
       const blocking = { ...next, priorRounds: [record, raised], openThreads: [{ ...thread, recordedGrade: 'blocker' as const }] };
-      for (const options of [blocking, { ...next, openThreads: null }]) {
+      for (const options of [blocking, { ...next, openThreads: null }, { ...next, priorRoundsIncomplete: true }]) {
         const kept = await run([{ ...small, ...unshown }], message => reply(message, { Small: low }), options);
         expect([kept.asked, kept.grades]).toEqual([[], { Small: 'blocker' }]);
       }
 
       // One that names the earlier blocker's problem in other words stays too, unless the dedup model tells the two apart.
-      for (const [dedup, grade, threadId] of [[dedupSaying(true), 'blocker', 'T1'], [dedupSaying(false), 'warning'], [dedupSaying(new Error('timeout')), 'blocker'], [undefined, 'blocker']] as const) {
+      for (const [dedup, grade, threadId] of [[dedupSaying(true), 'blocker', 'T1'], [dedupSaying(false), 'warning'], [dedupSaying(undefined), 'blocker'], [dedupSaying(new Error('timeout')), 'blocker'], [undefined, 'blocker']] as const) {
         const reworded = await run([blocker('Worded anew', 12)], message => reply(message, { 'Worded anew': low }), blocking, undefined, undefined, { dedup });
         expect([reworded.grades, reworded.result.findings[0].threadId]).toEqual([{ 'Worded anew': grade }, threadId]);
       }
       // One far from it is no question for the model.
       const far = await run([blocker('Far away', 60)], message => reply(message, { 'Far away': low }), blocking);
       expect(far.grades).toEqual({ 'Far away': 'warning' });
+      // One dedup ties to a settled thread came back, so it stays. An open thread holds the approval for a warning in it.
+      const answeredIn = (threadId: string): Partial<Finding> => ({ answeredIn: { threadId, answer: 'Agreed.', grade: { severity: 'warning' } } });
+      for (const [link, grade] of [[{ resemblesFixed: { title: 'Fixed', file: 'src/a.ts', line: 60 } }, 'blocker'], [answeredIn('T2'), 'blocker'], [answeredIn('T1'), 'warning']] as const) {
+        expect((await run([blocker('Found again', 60, link)], message => reply(message, { 'Found again': low }), next)).grades).toEqual({ 'Found again': grade });
+      }
 
       // No step says whether a problem only the reader found is a security one, so no score lowers it.
       const read = await run([], () => 'no', {}, undefined, readerNaming('Named late', 90));
@@ -5049,9 +5054,11 @@ describe('runReview', () => {
       const small = blocker('Little harm', 24);
       const serious = warning('A token leaks', 25, { tags: ['security'] });
       // The scores are those of the reader's blocker, and the last column is the step that lowers it.
-      const rows: Array<[outcome: string, findings: Finding[], scores: Scores, step?: 'outside_code' | 'rating', options?: Parameters<typeof run>[2]]> = [
+      const rows: Array<[outcome: string, findings: Finding[], scores: Scores, step?: 'outside_code' | 'rating' | 'refutation', options?: Parameters<typeof run>[2]]> = [
         // It asks a question no code can settle again, until its own check confirms the defect.
         ['unsettled', [open], high, 'outside_code'], ['unsettled', [judged], high, 'outside_code'], ['confirmed', [open], high],
+        // Once its own check disproved it, that answer stands.
+        ['disproved', [judged], high, 'refutation'],
         // It is rated in its own words, and the security tag of any finding it repeats keeps it.
         ['confirmed', [small], low, 'rating'], ['confirmed', [small], high], ['unsettled', [warning('Plain warning', 24)], low, 'rating'],
         ['unsettled', [small, serious], low], ['unsettled', [serious, small], low], ['unsettled', [], low],
@@ -5065,7 +5072,17 @@ describe('runReview', () => {
         expect([row, result.outcome, grades, found.gradePath?.map(({ by }) => by)]).toEqual([row, step ? 'READY' : 'ADDRESS_FIRST', { 'Named again': step ? 'warning' : 'blocker' }, step && [step]]);
         expect(found.description).toBe(['It goes wrong.', ...findings.map(f => `Also reported as: ${f.title}`)].join('\n\n'));
         // A lowered one holds the approval, and only an open question replaces the answer of its own check.
-        expect([row, outsideCodePremise(found), holdsApproval(found), found.refutation?.outcome]).toEqual([row, step === 'outside_code' ? 'The runner keeps its disk' : undefined, !!step, outcome]);
+        const asks = outcome === 'unsettled' && findings.some(f => f.refutation);
+        expect([row, outsideCodePremise(found), holdsApproval(found), found.refutation?.outcome]).toEqual([row, asks ? 'The runner keeps its disk' : undefined, !!step, outcome]);
+      }
+
+      // The question lowers no blocker that may restate one an earlier round raised, until the dedup model tells the two apart.
+      const before = postedRecord((await run([blocker('Raised earlier', 28)], () => 'no')).result);
+      before.findings.entries[0].threadId = 'T1';
+      const earlier = { priorRounds: [before], openThreads: [], previousFindings: [], interRoundDiff: '' };
+      for (const [answer, grade] of [[new Error('timeout'), 'blocker'], [false, 'warning']] as const) {
+        const { grades } = await run([{ ...judged, title: 'Named again' }], () => 'no', earlier, undefined, undefined, { judge: judge('unsettled', high), dedup: dedupSaying(answer) });
+        expect(grades).toEqual({ 'Named again': grade });
       }
     });
   });
