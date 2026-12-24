@@ -9,7 +9,7 @@ import { fenceText } from './github';
 import { LLMClient, NotStartedError, TimeoutError } from './providers';
 import { changeSection, citedChanges, locationFile, locationLines, MAX_PARALLEL_REFUTATIONS } from './refute';
 import { modelIdentity } from './routing';
-import { bySecondReadsOnly, cellGrade, countedReporters, DISPROVED_TAG, Finding, FindingSeverity, gradedByRule, gradeStep, isDisprovedBlocker, isGradeCell, isSecurityFinding, OtherFinderVote, ParsedDiff, pendingGrade, RoundSecondRead, RulesMode, VoteCitation } from './types';
+import { asGuardedWarning, bySecondReadsOnly, cellGrade, countedReporters, DISPROVED_TAG, Finding, gradedByRule, gradeStep, isDisprovedBlocker, isGradeCell, isSecurityFinding, OtherFinderVote, ParsedDiff, pendingGrade, RoundSecondRead, RulesMode, VoteCitation } from './types';
 import { mapWithConcurrency, safeTruncate, sendWithParseRetry } from './utils';
 import { RESULT_MEANING, TRIGGER_MEANING } from './writing-rules';
 
@@ -19,7 +19,7 @@ const MAX_ANSWER_CHARS = 300;
 const MAX_CITED_LINES = 40;
 // How far from the line the answer names its quote may sit, since a model often names a line next to the one it quotes.
 const QUOTE_SLACK_LINES = 3;
-const DECLINED_REASON: Partial<Record<FindingSeverity, string>> = {
+const DECLINED_REASON = {
   blocker: 'the other finder would not block on it',
   warning: 'the other finder cited no trigger and result in normal use',
 };
@@ -236,10 +236,7 @@ export function withVote(finding: Finding, vote: OtherFinderVote | undefined, ru
   if (!vote || isDisprovedBlocker(finding) || finding.tags?.includes(DISPROVED_TAG) || gradedByRule(finding, rules)) return finding;
   const voted = { ...finding, otherFinderVote: vote };
   if (vote.answer !== 'declines') return voted;
-  if (finding.severity === 'blocker') {
-    const { cell, ...rest } = voted;
-    return { ...rest, ...gradeStep(finding, 'warning', 'other_finder', DECLINED_REASON.blocker), ...(cell && { judgeCell: cell }), tags: [...(finding.tags ?? []), DISPROVED_TAG] };
-  }
+  if (finding.severity === 'blocker') return asGuardedWarning(voted, 'other_finder', DECLINED_REASON.blocker);
   if (finding.severity !== 'warning') return voted;
   const { cell, ...rest } = voted;
   const held = isGradeCell(cell) && cellGrade(cell.row, cell.column) === 'blocker';

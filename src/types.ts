@@ -1059,6 +1059,18 @@ export function gradeStep(finding: Finding, to: FindingSeverity, by: GradeChange
   return { severity: to, gradePath: [...(finding.gradePath ?? []), step] };
 }
 
+/**
+ * Returns the blocker `finding` as a guarded warning (`isGuardedFinding`), which holds the approval until a fix or someone
+ * allowed to clear it clears it. Its cell moves to `judgeCell`, so a later round does not restate the blocker from it.
+ */
+export function asGuardedWarning(finding: Finding, by: GradeChange, reason: string): Finding {
+  const { cell, ...rest } = finding;
+  return {
+    ...rest, ...gradeStep(finding, 'warning', by, reason), ...(cell && { judgeCell: cell }),
+    ...(!isGuardedFinding(finding.tags, finding.reviewers) && { tags: [...(finding.tags ?? []), DISPROVED_TAG] }),
+  };
+}
+
 /** Returns the highest grade a finder gave `finding` or a duplicate merged into it, or the lowest one with `lowest`. */
 export function finderGrade(finding: Pick<Finding, 'reviewerSeverity' | 'lowestReviewerSeverity' | 'gradePath' | 'severity'>, which: 'highest' | 'lowest' = 'highest'): FindingSeverity {
   const highest = finding.reviewerSeverity ?? finding.gradePath?.[0]?.from ?? finding.severity;
