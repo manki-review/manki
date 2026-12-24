@@ -1429,7 +1429,7 @@ function failsOnBase(answer: OriginAnswer): boolean {
 /**
  * Returns the origin answer that shows the code at the PR's base fails the same way as `finding`, when two answers on
  * different known models do so (`failsOnBase`) and none says otherwise. One model's answer, read from files the PR
- * author controls, never lowers a blocker, so one answer alone, or two on one model, keep the finding as it is.
+ * author controls, never makes a blocker pre-existing, so one answer alone, or two on one model, return nothing.
  */
 export function sameOnBase(finding: Pick<Finding, 'originCheck'>): OriginAnswer | undefined {
   const answers = finding.originCheck?.answers ?? [];
