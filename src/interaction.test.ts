@@ -1289,6 +1289,15 @@ describe('handleReviewCommentReply', () => {
     const reply = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
     expect(reply.split('\n\n<!-- manki -->')[0]).toBe(text);
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual(settles ? [[octokit, 'PRRT_this', 'ADDRESSED']] : []);
+    // The model hears that code checks the split, and never what that check found.
+    const section = jest.mocked(client.sendMessage).mock.calls[0][1].split('## Changes That Can Show a Fix\n\n')[1];
+    const usual = /^(?:None\.|Unknown, so no line shows a fix\.)/;
+    if (doubt || closed) {
+      expect(section).toMatch(usual);
+    } else {
+      expect(section).toMatch(/^This finding proposes to split the PR, so no single line shows the fix/);
+      expect(section).not.toMatch(/None\.|Unknown, so no line shows a fix\.|of the proposed PR/);
+    }
   });
 
   // The statements of the developer's reply are listed below the answer. No status of one reaches a thread.
