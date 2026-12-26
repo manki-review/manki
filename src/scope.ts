@@ -4,7 +4,7 @@ import { addedLines, countChangedLines, hunkHas, removedOldLines } from './diff'
 import { LinkedIssue, splitDescription, titleToSlug } from './github';
 import { extractJSON } from './json';
 import { LLMClient, SendMessageOptions } from './providers';
-import { codeDigest, isDiffLocation, restsOnSameCode, shownLines } from './refute';
+import { codeDigest, isDiffLocation, locationFile, restsOnSameCode, shownLines } from './refute';
 import { PreviousFinding, RecapState } from './recap';
 import { repoTools } from './related-repos';
 import { buildReviewerUserMessage, parseLocation, parseProof } from './review';
@@ -394,7 +394,7 @@ export function checkSplit({ priorRounds, priorRoundsIncomplete }: Pick<RecapSta
   if (priorRoundsIncomplete || !split || !diff) return { done: false, says: 'I could not compare this PR with the proposed split.' };
   const changed = new Set([...diff.files.flatMap(f => (f.oldPath ? [f.path, f.oldPath] : [f.path])), ...bareFiles(diff)]);
   // The range is cut without `namedPart`, which knows only files that are still in the diff.
-  const isLeft = (part: ScopeTopic) => part.files.some(f => changed.has(f) || changed.has(f.replace(/:\d+(?:-\d+)?$/, '')));
+  const isLeft = (part: ScopeTopic) => part.files.some(f => changed.has(f) || changed.has(locationFile(f)));
   const numbers = (left: boolean) => split.flatMap((part, i) => (isLeft(part) === left ? [`PR ${i + 1}`] : []));
   const left = numbers(true);
   if (left.length === 1) return { done: true, says: `This PR no longer changes any file of the proposed ${numbers(false).join(' or ')}.` };
