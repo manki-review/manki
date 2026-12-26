@@ -229,7 +229,7 @@ describe('checkReply', () => {
     // A fix in another pull request waits for that pull request's own check, whatever lines of this one are cited.
     ['FixedElsewhere', 'becomes Unverified until another check confirms it', ['src/ledger.rs:3'], `${DECIDE} ${NO_FIXING_PR}\n\nThe exporter writes CSV.`],
     ['Resolved', 'is no outcome', ['src/ledger.rs:3'], `${DECIDE} I could not check this reply.`],
-  ])('lets the proof only ever turn an outcome into Unverified: %s %s', (outcome, _name, proof, text) => {
+  ])('lets the proof only ever turn an outcome into Unverified, except on a proposed split: %s %s', (outcome, _name, proof, text) => {
     // Every statement is confirmed, by a line and by the PR description, which changes nothing.
     const statements = [
       { quote: csv, status: 'confirmed', places: ['src/ledger.rs:3'] },
@@ -243,6 +243,12 @@ describe('checkReply', () => {
     });
     const reworded = outcome === 'Fixed' && text.startsWith(DECIDE);
     expect(posted(rebased)).toBe(reworded ? `${DECIDE} ${REBASED}\n\nThe exporter writes CSV.` : text);
+    // On the thread of a proposed split the diff alone decides whether it is made, whatever the cited lines. No other outcome reads it.
+    const claimsSplit = outcome === 'Fixed' || outcome === 'FixedElsewhere';
+    const onSplit = (done: boolean) => posted(checkReply(JSON.stringify({ outcome, answer: 'The exporter writes CSV.', proof, statements }), REPLY, { ...sources, split: { done, says: 'The diff says so.' } }), 'open');
+    const elsewhere = posted(checkReply(JSON.stringify({ outcome, answer: 'The exporter writes CSV.', proof, statements }), REPLY, sources), 'open');
+    expect(onSplit(true)).toBe(claimsSplit ? 'Fixed. The diff says so. The exporter writes CSV.' : elsewhere);
+    expect(onSplit(false)).toBe(claimsSplit ? '**Not settled yet: the next review checks the split.** The diff says so.\n\nThe exporter writes CSV.' : elsewhere);
     // When what changed since the thread was posted could not be read, no line shows a fix.
     if (outcome === 'Fixed') {
       const unread = checkReply(JSON.stringify({ outcome, answer: 'The guard runs first.', proof: ['src/ledger.rs:3'] }), REPLY, { ...sources, changedSincePosted: undefined });
@@ -304,6 +310,8 @@ describe('checkReply', () => {
     expect(fixedIn(42, sources).fixedIn).toBeUndefined();
     // The PR's own number never fixes its finding elsewhere.
     expect(fixedIn(42, { ...sources, repo, pr: 42 }).fixedIn).toBeUndefined();
+    // The thread of a proposed split is decided by the diff, so the other pull request is not looked up.
+    for (const done of [true, false]) expect(fixedIn(42, { ...sources, repo, split: { done, says: 'The diff says so.' } }).fixedIn).toBeUndefined();
     // Any other outcome names none, whatever `fixed_in` says.
     expect(checkReply(JSON.stringify({ outcome: 'Fixed', answer: 'Done.', fixed_in: 42 }), reply, { ...sources, repo }).fixedIn).toBeUndefined();
   });

@@ -206,6 +206,11 @@ export function isScopeThread(file: string | undefined, reviewers: readonly stri
 export function isScopeSplit(finding: Pick<Finding, 'title' | 'reviewers'>): boolean {
   return finding.reviewers.includes(SCOPE_READER_NAME) && finding.title === SCOPE_SPLIT_TITLE;
 }
+/** Whether a PR's diff shows that a proposed split was made, and the sentence that says what the diff shows. */
+export interface SplitCheck {
+  done: boolean;
+  says: string;
+}
 /** Returns the reviewer name of a round's sweep number `n`, which the findings of that sweep carry. */
 export const sweepName = (n: number): string => `Sweep ${n}`;
 /** Whether `reviewer` is the name of a sweep. */

@@ -73,6 +73,7 @@ jest.mock('./github', () => ({
   isBotUser: jest.requireActual('./github').isBotUser,
   isAutoApproval: jest.requireActual('./github').isAutoApproval,
   titleToSlug: jest.requireActual('./github').titleToSlug,
+  splitDescription: jest.requireActual('./github').splitDescription,
   reactToIssueComment: jest.fn().mockResolvedValue(undefined),
   reactToReviewComment: jest.fn().mockResolvedValue(undefined),
   TooManyFilesError: jest.requireActual('./github').TooManyFilesError,
@@ -1254,6 +1255,40 @@ describe('handleReviewCommentReply', () => {
 
     expect(jest.mocked(client.sendMessage).mock.calls[0][1]).toContain(doubt.title);
     expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual([[octokit, 'PRRT_this', 'INVALID']]);
+  });
+
+  const SPLIT_GONE = 'Fixed. This PR no longer changes any file of the proposed PR 2.';
+  const STILL_MIXED = '**Not settled yet: the next review checks the split.** This PR still changes files of the proposed PR 1 and PR 2.';
+  it.each<[string, string, Record<string, unknown>, string[], { doubt?: true; closed?: true; closedPath?: true }, string, boolean]>([
+    ['settles it once one part is left', 'Fixed. The key path is gone.', {}, ['src/tree.ts'], {}, `${SPLIT_GONE} The key path is gone.`, true],
+    ['settles it when the reply names the other pull request', 'FixedElsewhere. You name #42.', { fixed_in: 42 }, ['src/tree.ts'], {}, `${SPLIT_GONE} You name #42.`, true],
+    ['leaves it to the next review while both parts are left', 'FixedElsewhere. You name #42.', { fixed_in: 42 }, ['src/tree.ts', 'src/keys.ts'], {}, `${STILL_MIXED}\n\nYou name #42.`, false],
+    ['counts a file `closed_paths` closes as left', 'Fixed. The key path is gone.', {}, ['src/tree.ts', 'src/keys.ts'], { closedPath: true }, `${STILL_MIXED}\n\nThe key path is gone.`, false],
+    ['keeps the usefulness doubt on its own rule', 'Fixed. The key path is gone.', {}, ['src/tree.ts'], { doubt: true }, '**Not settled yet: a maintainer should decide and resolve this thread.** This finding is not tied to a file, so a reply cannot show a fix.\n\nThe key path is gone.', false],
+    ['settles nothing on a closed PR', 'Fixed. The key path is gone.', {}, ['src/tree.ts'], { closed: true }, '**Not settled yet: a maintainer should decide.** This finding is not tied to a file, so a reply cannot show a fix.\n\nThe key path is gone.', false],
+  ])('reads a reply that a proposed split is made against the PR\'s diff: %s', async (_name, answer, more, changed, { doubt, closed, closedPath }, text, settles) => {
+    setContext({
+      comment: { id: 1, body: 'Split as proposed, the rest is in #42.', user: { type: 'User' }, in_reply_to_id: 99, author_association: 'NONE' },
+      pull_request: { number: 1, user: { login: 'pr-author' }, head: { sha: 'a'.repeat(40) }, ...(closed && { state: 'closed' }) },
+      sender: { login: 'pr-author' },
+    });
+    const split = [{ name: 'Script tree', files: ['src/tree.ts'] }, { name: 'Key path', files: ['src/keys.ts'] }];
+    const [finding] = scopeWarnings(doubt ? { doubt: 'Nothing calls it.', proof: ['src/tree.ts:1'] } : { split });
+    const octokit = createMockOctokit();
+    const body = jest.requireActual('./github').formatFindingComment(doubt ? { ...finding, evidence: undefined } : finding, TEST_LINKS, 'detached');
+    octokit.rest.pulls.getReviewComment.mockResolvedValue({ data: { original_commit_id: POSTED_ON, user: MANKI_USER, body, path: 'src/tree.ts', line: 1 } });
+    octokit.paginate = jest.fn().mockResolvedValue([{ id: 7, body: formatReviewRecord(makeRoundContext(1, { scope: { split, warned: true } })), user: { login: 'manki-review[bot]' } }]);
+    jest.mocked(ghUtils.fetchPRDiff).mockResolvedValueOnce(changed.map(p => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -1,1 +1,1 @@\n-a\n+b\n`).join(''));
+    const client = createMockClient();
+    jest.mocked(client.sendMessage).mockResolvedValue({ content: structured(answer, { proof: [], ...more }) });
+    jest.mocked(state.fetchBotReviewThreads).mockResolvedValue([{ id: 'PRRT_this', rootCommentId: 99, isResolved: false, isBlocking: false, findingTitle: finding.title }]);
+    jest.mocked(state.resolveReviewThread).mockClear();
+
+    await handleReviewCommentReply(octokit, TEST_BOT, client, 'test-owner', 'test-repo', 1, undefined, closedPath ? { ...CONFIG, closed_paths: ['src/keys.ts'] } : CONFIG);
+
+    const reply = jest.mocked(octokit.rest.pulls.createReplyForReviewComment).mock.calls.at(-1)![0].body as string;
+    expect(reply.split('\n\n<!-- manki -->')[0]).toBe(text);
+    expect(jest.mocked(state.resolveReviewThread).mock.calls).toEqual(settles ? [[octokit, 'PRRT_this', 'ADDRESSED']] : []);
   });
 
   // The statements of the developer's reply are listed below the answer. No status of one reaches a thread.

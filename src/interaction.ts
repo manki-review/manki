@@ -11,13 +11,14 @@ import { eventPrClosed } from './dispatch';
 import { codeTokensFromDiff, highlightCode } from './highlight';
 import { clearRecordMarker, SEEN_MARKERS, fetchPriorRoundContexts, recordedThreadGrades, threadSeverity, RecapState, fixClaimMarker, guardedKind, isDisprovedThread, isGuarded, isOverrideCandidate, isSecurityThread, mayClearSecurityThread, parseFindingData, UNSETTLED_ANSWER_MARKER, currentFindingLine, findingPlace, withoutCode, BOT_PREFIX_PATTERN, withoutStatementFold } from './recap';
 import { ResolutionReason, ReviewThread, announceSecurityOverrides, approveOrSayWhy, recordDismissal, reopenNoteOf, fixedMarker, fetchBotReviewThreads, reopenThread, resolveReviewThread, rolePhrase, unclearedThreads, warningHoldNote } from './state';
-import { AuthorClearRole, FindingFingerprintEntry, FindingSeverity, isGuardedFinding, partlyFixedEffect, ParsedDiff, PrContext, RelatedRepoTools, ReplyDecision, ReplyRecord, ReviewConfig, ThreadEvaluation, RoundContext } from './types';
+import { AuthorClearRole, FindingFingerprintEntry, FindingSeverity, isGuardedFinding, isScopeSplit, partlyFixedEffect, ParsedDiff, PrContext, RelatedRepoTools, ReplyDecision, ReplyRecord, ReviewConfig, ThreadEvaluation, RoundContext } from './types';
 import { relatedRepoOutcomes, relatedRepoTools, repoTools } from './related-repos';
 import { stringifyFindingFingerprint } from './finding-fingerprint';
 import { CheckedReply, MAX_REPLY_STATEMENTS, MAX_TERM_CHARS, MIN_TERM_CHARS, ThreadState, checkFixedElsewhere, checkReply, fixedElsewhereText, statementFold, statementRecords, unsettledLead, withoutOutcomeOpener } from './reply-check';
 import { forget, FORGET_USAGE, MemoryAccess, remember, RememberedAt, rememberedWords } from './memory-commands';
 import { formatReplyRecord } from './review-record';
 import { buildRoundUsage, withReads } from './round-context';
+import { checkSplit } from './scope';
 import { MessageBox } from './settings';
 import { MAX_QUOTED_RANGE, relatedCitations } from './static-signals';
 import { COMMENT_MARKER as BOT_MARKER, redactSecrets, safeTruncate, sanitizeTokens, withMarkers } from './utils';
@@ -701,12 +702,15 @@ export async function handleReviewCommentReply(
     let diffContext = '';
     let codeTokens = new Set<string>();
     let diff: ParsedDiff | undefined;
+    // Holds the closed files too, so closing a path never looks like a part of a split that left the PR.
+    let wholeDiff: ParsedDiff | undefined;
     const closedPaths = config?.closed_paths ?? [];
     // A file the PR renamed out of a closed path holds the closed file's text under its open name. Only the PR's diff
     // shows that rename, so without it no later change is known to be open.
     let closedSince = closedPaths.length > 0 ? undefined : closedPaths;
     try {
       const rawDiff = await fetchPRDiff(octokit, owner, repo, prNumber);
+      wholeDiff = parsePRDiff(rawDiff);
       closedSince = reviewableDiff(rawDiff, [], closedPaths).closedPaths;
       const fullDiff = closeRawDiff(rawDiff, closedPaths);
       diff = parsePRDiff(fullDiff);
@@ -762,6 +766,7 @@ export async function handleReviewCommentReply(
       workspace, related, relatedNames, diff, description: prText?.body, repo: `${owner}/${repo}`, pr: prNumber,
       fixScope: { files: fixFiles.filter(Boolean), reviewable: !!filePath && !findClosedPattern(filePath, closedSince ?? closedPaths), guarded: !!live && isGuarded(live), ...('unknown' in change && { unknown: change.unknown }), ...(live && 'unknown' in change && change.unknown === 'not_descendant' && { rebased: true as const }), ...(since && since !== root.comment.original_commit_id && { openOn: since }) },
       ...(sincePosted !== undefined && { changedSincePosted: parsePRDiff(sincePosted).files }),
+      ...(live && rounds && isScopeSplit({ title: findingData?.title ?? '', reviewers: findingData?.flaggedBy ?? [] }) && { split: checkSplit(rounds, wholeDiff) }),
     });
     const isSecurity = isSecurityThread(findingBody);
     const guard = { isSecurity, disprovedBlocker: isDisprovedThread(findingBody) };
