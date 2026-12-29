@@ -520,7 +520,7 @@ describe('listUsesOutsideDiff', () => {
       const helper = join(exported.root, 'worker.cjs');
       writeFileSync(helper, `
         process.on('message', ({ workspace, diff, options }) => {
-          if (process.env.GITHUB_TOKEN || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
+          if (process.env.GITHUB_TOKEN || !process.env.RUNNER_TEMP || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
             || options.fullDiff.files.length !== 2 || diff.files.length !== 1 || !workspace) process.exit(2);
           console.log('listed uses');
           console.error('skipped a file');
@@ -532,7 +532,7 @@ describe('listUsesOutsideDiff', () => {
         process.send('ready');
       `);
       const analysis = new SymbolAnalysis(helper);
-      const env = jest.replaceProperty(process, 'env', { ...process.env, GITHUB_TOKEN: 'never-forward', RUNNER_ENVIRONMENT: 'self-hosted', MANKI_SYMBOL_WORKER: '1' });
+      const env = jest.replaceProperty(process, 'env', { ...process.env, GITHUB_TOKEN: 'never-forward', RUNNER_ENVIRONMENT: 'self-hosted', RUNNER_TEMP: '', MANKI_SYMBOL_WORKER: '1' });
       const [out, err] = [process.stdout, process.stderr].map(stream => jest.spyOn(stream, 'write').mockReturnValue(true));
       try {
         analysis.start(exported.root, reviewed, { dependencyNames: true, excludePaths: ['gen/**'], fullDiff: exported.diff });

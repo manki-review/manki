@@ -6,8 +6,10 @@ import { createInterface } from 'readline';
 import * as core from '@actions/core';
 
 import { trackChildProcess } from './child-processes';
+import { processFolder } from './providers/cli-utils';
 import { recordAnalysis } from './run-diagnostics';
 import { listUsesOutsideDiff, UsesOptions, UsesOutsideDiff } from './symbol-uses';
+import { makeScratchDir } from './tool-install';
 import { ParsedDiff } from './types';
 import { workerEnv } from './worker-env';
 
@@ -18,6 +20,8 @@ export interface AnalysisRequest {
 }
 
 const STARTUP_MS = 15_000;
+// Without RUNNER_TEMP each worker would download the parser again. Setting it in this process would move its other caches.
+const workerTemp = processFolder(() => makeScratchDir('symbols'));
 
 interface Result {
   uses: UsesOutsideDiff;
@@ -36,7 +40,8 @@ function isResult(value: unknown): value is Result {
 function inChild(file: string, input: AnalysisRequest, signal: AbortSignal): Promise<Result | string> {
   return new Promise(resolve => {
     const child = fork(file, [], {
-      env: workerEnv(), execArgv: [], serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      env: { ...workerEnv(), RUNNER_TEMP: process.env.RUNNER_TEMP || workerTemp() },
+      execArgv: [], serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     const untrack = trackChildProcess(child.pid, 'symbols');
     let result: Result | undefined;
