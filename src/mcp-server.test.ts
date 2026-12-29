@@ -1,9 +1,9 @@
-import { execFileSync, fork } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import childProcess, { execFileSync, fork } from 'child_process';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { once } from 'events';
 import { createConnection } from 'net';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 
 import * as napi from '@ast-grep/napi';
 import go from '@ast-grep/lang-go';
@@ -17,6 +17,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createMcpServer, findLines, globRepo, grepRepo, McpServerOptions, readClosedCalls, runMcpServer } from './mcp-server';
 import { cratesIo } from './registries/crates';
 import * as searchWorker from './search-worker';
+import { toolSession, withReviewTools } from './shared-tools';
 import { astGrepSearch, scanPatterns, searchHandler, SearchPattern } from './structural-search';
 import * as relatedRepos from './related-repos';
 import { fakeRegistry, git, sha256Hex, tarGz } from './test-utils';
@@ -349,6 +350,67 @@ describe('Manki tool server', () => {
       rmSync(dir, { recursive: true, force: true });
     }
     expect(child.exitCode).toBe(0);
+
+    // Exercise the review's actual registration, fallback and cleanup with the source entry instead of a bundle.
+    const temp = realpathSync(mkdtempSync('/tmp/manki-ipc-'));
+    const command = { command: process.execPath, args: ['mcp-server.js', repo, '--file-tools'] };
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_SHARED_TOOLS: '1', MANKI_SEARCH_WORKER: '1', RUNNER_TEMP: temp });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const start = childProcess.fork;
+    const exists = fs.existsSync;
+    const files = jest.spyOn(fs, 'existsSync').mockImplementation(path =>
+      path === join(__dirname, 'tool-broker.js') || path === join(__dirname, 'search-worker.js') || exists(path));
+    const spawn = jest.spyOn(childProcess, 'fork').mockImplementation((file, args, options) => {
+      expect(file).toBe(join(__dirname, 'tool-broker.js'));
+      return start(join(__dirname, 'tool-broker-main.ts'), args, { ...options, execArgv: ['--require', require.resolve('tsx/cjs')] });
+    });
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      const sessionDir = await withReviewTools(async () => {
+        const invalid = { ...command, args: [...command.args, '--steps', 'many'] };
+        expect((await toolSession(invalid)).command).toBe(invalid);
+        const session = await toolSession(command);
+        expect(session.command).not.toBe(command);
+        const folder = dirname(session.command.command);
+        expect(dirname(folder)).toBe(temp);
+        const client = new Client({ name: 'client', version: '0' });
+        try {
+          await client.connect(new StdioClientTransport({ ...session.command, env: {} }));
+          expect((await call(client, 'read_file', { path: 'src/a.ts' })).text).toContain('const x = 2');
+        } finally {
+          await client.close();
+        }
+        expect(await session.close()).toBe(true);
+        expect(existsSync(session.command.args[0])).toBe(false);
+        return folder;
+      });
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(existsSync(sessionDir)).toBe(false);
+      expect((await toolSession(command)).command).toBe(command);
+
+      // Even short-looking names can exceed sun_path in bytes. A lost broker must invalidate an active session.
+      process.env.RUNNER_TEMP = join(temp, 'é'.repeat(30));
+      mkdirSync(process.env.RUNNER_TEMP);
+      const fallback = await withReviewTools(async () => {
+        const active = await toolSession(command);
+        expect(active.command.command).toMatch(/^\/tmp\/manki-tools-/);
+        const broker = spawn.mock.results[1].value;
+        const died = once(broker, 'exit');
+        broker.kill('SIGKILL');
+        await died;
+        expect(await active.close()).toBe(false);
+        expect((await toolSession(command)).command).toBe(command);
+        return dirname(active.command.command);
+      });
+      expect(existsSync(fallback)).toBe(false);
+      expect(fs.readdirSync(process.env.RUNNER_TEMP)).toEqual([]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      spawn.mockRestore();
+      files.mockRestore();
+      env.restore();
+      rmSync(temp, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it('keeps separate permissions, workspaces and steps on the broker and counts from the same step on reconnect', async () => {
