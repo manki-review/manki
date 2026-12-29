@@ -40,7 +40,7 @@ function inChild(file: string, input: AnalysisRequest, signal: AbortSignal): Pro
   return new Promise(resolve => {
     const child = fork(file, [], {
       env: { ...workerEnv(), RUNNER_TEMP: process.env.RUNNER_TEMP || workerTemp() },
-      execArgv: [], serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      execArgv: ['--max-semi-space-size=1', '--expose-gc'], serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     const untrack = trackChildProcess(child.pid, 'symbols');
     let result: Result | undefined;

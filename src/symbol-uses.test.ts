@@ -521,7 +521,7 @@ describe('listUsesOutsideDiff', () => {
       const helper = join(exported.root, 'worker.cjs');
       writeFileSync(helper, `
         process.on('message', ({ workspace, diff, options }) => {
-          if (process.env.GITHUB_TOKEN || !process.env.RUNNER_TEMP || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
+          if (typeof global.gc !== 'function' || process.env.GITHUB_TOKEN || !process.env.RUNNER_TEMP || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
             || options.fullDiff.files.length !== 2 || diff.files.length !== 1 || !workspace) process.exit(2);
           console.log('listed uses');
           console.log('::warning::a\\u2028::add-mask::x');
@@ -1355,6 +1355,29 @@ ${body}	return true
   it('parses at most 200 files a round and says how many it left unparsed', async () => {
     const handler = (i: number, value: number) => `package gen\n\nfunc Handle${i}() int { return ${value} }\n`;
     const files = (value: number) => Object.fromEntries(Array.from({ length: 210 }, (_, i) => [`gen/h${String(i).padStart(3, '0')}.go`, handler(i, value)]));
+    const padded = (owner: string, value: number) =>
+      `package p\n// ${'a'.repeat(512 * 1024)}\n\n\n\n\nfunc (s ${owner}) Area() int { return ${value} }\n`;
+    const wide = gitWorkspace({ 'p/a.go': padded('A', 1), 'p/b.go': padded('B', 2) }, { 'p/a.go': padded('A', 3) });
+    const rss = jest.spyOn(process.memoryUsage, 'rss').mockReturnValue(256 * 1024 * 1024);
+    try {
+      const collect = jest.fn(async () => {});
+      const large = await listUsesOutsideDiff(wide.root, wide.diff, { loadApi }, collect);
+      // The changed head, its base and the sibling each reach the batch size. Cache hits never use it twice.
+      expect(collect).toHaveBeenCalledTimes(3);
+      expect(large.siblings.implementations[0].members.map(m => m.file)).toEqual(['p/a.go', 'p/b.go']);
+      expect(collect).toHaveBeenCalledWith({ type: 'major', execution: 'async' });
+      expect(large).toEqual(await listUsesOutsideDiff(wide.root, wide.diff, { loadApi }));
+      collect.mockClear().mockRejectedValue(new Error('unavailable'));
+      rss.mockReturnValueOnce(256 * 1024 * 1024 - 1);
+      expect(await listUsesOutsideDiff(wide.root, wide.diff, { loadApi }, collect)).toEqual(large);
+      expect(rss).toHaveBeenCalledTimes(5);
+      expect(collect).toHaveBeenCalledTimes(1);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Continuing with automatic garbage collection'));
+    } finally {
+      rss.mockRestore();
+      rmSync(wide.root, { recursive: true, force: true });
+    }
+
     const { section } = await usesFor(files(1), files(2));
     expect(section).toContain('The limit of 200 parsed files or 16 MB per round left 10 more files unparsed, so types, fields and lookups in them are not listed.');
     expect(core.info).toHaveBeenCalledWith('Uses outside the diff: the parse limit left 10 files unparsed');

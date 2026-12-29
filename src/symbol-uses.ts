@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'fs';
 import { dirname, join } from 'path';
+import { setImmediate as nextTurn } from 'timers/promises';
 import { promisify } from 'util';
 
 import * as core from '@actions/core';
@@ -45,6 +46,10 @@ const MAX_HIDDEN_NAMES = 20;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_PARSED_FILES = 200;
 const MAX_PARSED_BYTES = 16 * 1024 * 1024;
+const PARSE_BATCH_BYTES = 512 * 1024;
+// Native nodes can outweigh the JS heap before V8 decides it needs a collection.
+const COLLECT_BYTES = 256 * 1024 * 1024;
+type CollectTrees = (options: { type: 'major'; execution: 'async' }) => Promise<void>;
 // The base versions read for moved names have their own budget, so they never take parses from the head lookups.
 const MAX_BASE_PARSED_FILES = 40;
 const MAX_BASE_PARSED_BYTES = 4 * 1024 * 1024;
@@ -662,7 +667,11 @@ export const NO_SECTION = { section: '', finderSection: '', readingSection: '' }
  * structure the change adds and the units of the change. The section is empty, with no record, when there is nothing
  * to list, and on any failure, which it logs and which also returns no comparisons, no pieces and no units.
  */
-export async function listUsesOutsideDiff(workspace: string | undefined, diff: ParsedDiff, { excludePaths = [], dependencyNames: forDependency = false, loadApi = loadAstGrep, fullDiff = diff }: UsesOptions = {}): Promise<UsesOutsideDiff> {
+export async function listUsesOutsideDiff(
+  workspace: string | undefined, diff: ParsedDiff,
+  { excludePaths = [], dependencyNames: forDependency = false, loadApi = loadAstGrep, fullDiff = diff }: UsesOptions = {},
+  collect?: CollectTrees,
+): Promise<UsesOutsideDiff> {
   if (!workspace || !existsSync(join(workspace, '.git'))) {
     core.info('No git checkout of the PR head, so the review runs without the list of uses outside the diff');
     return { ...NO_SECTION, siblings: NO_SIBLINGS };
@@ -671,7 +680,7 @@ export async function listUsesOutsideDiff(workspace: string | undefined, diff: P
   const built: Pick<UsesOutsideDiff, 'changes' | 'items' | 'removedTests'> = {};
   try {
     const started = Date.now();
-    const uses = await buildUsesSection(workspace, diff, excludePaths, loadApi, forDependency, fullDiff, built);
+    const uses = await buildUsesSection(workspace, diff, excludePaths, loadApi, forDependency, fullDiff, built, collect);
     const { fields, implementations } = uses.siblings;
     core.info(`Listed uses outside the diff in ${Date.now() - started} ms${uses.section ? '' : ': none found'}, with ${fields.length} sibling field and ${implementations.length} sibling implementation comparisons, ${uses.pieces?.length ?? 0} added pieces and ${uses.units?.length ?? 0} units`);
     return uses;
@@ -688,7 +697,7 @@ export function runSymbolWorker(): void {
   const disconnected = () => process.exit();
   process.once('disconnect', disconnected);
   process.once('message', async ({ workspace, diff, options }: AnalysisRequest) => {
-    const uses = await listUsesOutsideDiff(workspace, diff, options);
+    const uses = await listUsesOutsideDiff(workspace, diff, options, global.gc);
     if (process.connected) process.send!({ uses, peakBytes: peakResidentBytes() }, error => {
       process.off('disconnect', disconnected);
       if (error) process.exitCode = 1;
@@ -1024,13 +1033,13 @@ function formatRelatedUses(
 
 async function buildUsesSection(
   workspace: string, diff: ParsedDiff, excludePaths: string[], loadApi: () => Promise<AstGrepApi>, forDependency: boolean, fullDiff: ParsedDiff,
-  built: Pick<UsesOutsideDiff, 'changes' | 'items' | 'removedTests'>,
+  built: Pick<UsesOutsideDiff, 'changes' | 'items' | 'removedTests'>, collect?: CollectTrees,
 ): Promise<UsesOutsideDiff> {
   const files = diff.files.filter(f => f.changeType !== 'deleted');
   const touched = new Map(files.map(f => [f.path, touchedLines(f)]));
   const added = new Map(files.map(f => [f.path, new Set(addedLines(f).keys())]));
   const needsApi = files.some(f => languageOf(f.path));
-  const parser = new Parser(workspace, needsApi ? await loadApi() : undefined, forDependency);
+  const parser = new Parser(workspace, needsApi ? await loadApi() : undefined, forDependency, collect);
 
   const symbols = new Map<string, ChangedSymbol>();
   // A field or variant whose own lines change, its type or its doc, is redefined. A new one has no readers yet, only namesakes.
@@ -1047,6 +1056,7 @@ async function buildUsesSection(
   for (const file of files) {
     const lines = touched.get(file.path)!;
     const parsed = parser.parse(file.path, lines);
+    if (parser.batchFull) await parser.releaseBatch();
     if (parsed) {
       const changed = changedDeclarations(parsed.declarations, lines, file.path);
       for (const symbol of changed) declared.push(symbol);
@@ -1098,7 +1108,8 @@ async function buildUsesSection(
   const addsNothing = (file: string) => TEST_PATH.test(file) || DOC_FILE.test(file) || !!findExcludePattern(file, excludePaths) || generated.has(file);
   const reviewed = new Set(diff.files.map(f => f.path));
   // A file left out of `diff` adds no pieces, but a piece can move out of it, so its removed lines are read by keyword.
-  const pieces = addedPieces(diff, declared, movedNames(fullDiff, parser, file => addsNothing(file) || !reviewed.has(file)), addsNothing);
+  const moved = await movedNames(fullDiff, parser, file => addsNothing(file) || !reviewed.has(file));
+  const pieces = addedPieces(diff, declared, moved, addsNothing);
   const allUnits = changeUnits(diff.files, declared, addsNothing);
   const units = allUnits.slice(0, MAX_UNITS);
   if (allUnits.length > MAX_UNITS) core.info(`The change has ${allUnits.length} units, so the last ${allUnits.length - MAX_UNITS} are not listed`);
@@ -1116,7 +1127,8 @@ async function buildUsesSection(
   if (removedTests.length > 0) built.removedTests = removedTests;
   // A new namesake declared earlier in the diff must not take the place of the declaration whose readers can break.
   for (const [name, symbol] of redefined) symbols.set(name, symbol);
-  const implementations = siblingImplementations(workspace, parser, files, touched, added, excludePaths);
+  if (parser.batchFull) await parser.releaseBatch();
+  const implementations = await siblingImplementations(workspace, parser, files, touched, added, excludePaths);
 
   const searchable = [...symbols.values()].filter(s => isSearchable(s.name));
   const searched = searchable
@@ -1432,12 +1444,13 @@ function pieceKind(symbol: ChangedSymbol, text: string): AddedPiece['kind'] | un
  * on the base version of the file where there is one and its budget allows, and the keywords otherwise. A file `skip`
  * names adds no pieces, so its base version is read by keyword and takes no budget.
  */
-function movedNames(diff: ParsedDiff, parser: Parser, skip: (file: string) => boolean): Set<string> {
+async function movedNames(diff: ParsedDiff, parser: Parser, skip: (file: string) => boolean): Promise<Set<string>> {
   const names = new Set<string>();
   for (const file of diff.files) {
     const removed = removedOldLines(file);
     if (removed.size === 0) continue;
     const parsed = languageOf(file.path) && !skip(file.path) ? parser.parseBase(file) : undefined;
+    if (parser.batchFull) await parser.releaseBatch();
     const declared = parsed
       ? parsed.declarations.filter(d => removed.has(lineOf(d.node))).map(d => d.name)
       : keywordDeclarations(file, removed).map(s => s.name);
@@ -1730,6 +1743,7 @@ export function declaredNames(diff: ParsedDiff): string[] {
  */
 class Parser {
   private readonly cache = new Map<string, ParsedFile | undefined>();
+  private releasedAt = 0;
   private files = 0;
   private bytes = 0;
   skipped = 0;
@@ -1740,7 +1754,28 @@ class Parser {
   private readonly baseCache = new Map<string, ParsedFile | undefined>();
 
   /** `reliedOn` asks for the names each changed file calls or reads outside tests. */
-  constructor(private readonly workspace: string, private readonly api?: AstGrepApi, private readonly reliedOn = false) {}
+  constructor(
+    private readonly workspace: string, private readonly api?: AstGrepApi, private readonly reliedOn = false,
+    private collect?: CollectTrees,
+  ) {}
+
+  get batchFull(): boolean {
+    return this.bytes + this.baseBytes - this.releasedAt >= PARSE_BATCH_BYTES;
+  }
+
+  /** Let native finalizers run between files and before git grep starts its timeout. The parse budgets never reset. */
+  async releaseBatch(): Promise<void> {
+    this.releasedAt = this.bytes + this.baseBytes;
+    await nextTurn();
+    if (!this.collect || process.memoryUsage.rss() < COLLECT_BYTES) return;
+    try {
+      await this.collect({ type: 'major', execution: 'async' });
+      await nextTurn();
+    } catch {
+      this.collect = undefined;
+      core.warning('The symbol worker could not release temporary trees. Continuing with automatic garbage collection.');
+    }
+  }
 
   /** `touched` holds the head lines the diff changes, for a changed file, which must be parsed before any other use of it. */
   parse(path: string, touched?: Set<number>): ParsedFile | undefined {
@@ -2923,9 +2958,9 @@ function filesBeside(workspace: string, dir: string, path: string, excludePaths:
  * left out. Groups where the change touches more members come first, then trait methods, then more changed lines, then
  * more members.
  */
-function siblingImplementations(
+async function siblingImplementations(
   workspace: string, parser: Parser, files: DiffFile[], touched: Map<string, Set<number>>, added: Map<string, Set<number>>, excludePaths: string[],
-): SiblingImplementationQuestion[] {
+): Promise<SiblingImplementationQuestion[]> {
   const keysOf = (m: Method): string[] => {
     if (m.trait) return STANDARD_TRAITS.has(m.trait.split('::').at(-1)!) ? [] : [`${m.trait}::${m.name}`];
     if (!/^__\w+__$/.test(m.name) && !PROTOCOL_METHODS.has(m.name)) return [`::${m.name}`];
@@ -2949,6 +2984,7 @@ function siblingImplementations(
   const groups = new Map<string, Array<Method & { file: string; parsed: ParsedFile; changed: number }>>();
   for (const file of [...new Set([...code, ...beside])]) {
     const parsed = parser.parse(file);
+    if (parser.batchFull) await parser.releaseBatch();
     for (const m of parsed?.methods ?? []) {
       for (const key of keysOf(m).filter(k => wanted.has(k))) appendTo(groups, key, { ...m, file, parsed: parsed!, changed: changedLines(m, file) });
     }
