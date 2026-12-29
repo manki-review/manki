@@ -106,6 +106,7 @@ describe('offline RAM report', () => {
       } } } }),
       line(5, { runner: { memory: { ...fresh, cgroup: { ...fresh.cgroup, isolated: false }, profile: {
         analysis: { mode: 'inline', durationMs: 40, waitMs: 3, parentBytes: 700 }, proportional: { atMs: 15, bytes: 100, missing: 1 },
+        checkSchedule: { mode: 'guarded', eligible: 1, answered: 1, checks: [{ eligibleMs: 100, startMs: 5100 }] },
       } } } }),
     ]);
     expect(measured.builds[0]).toMatchObject({
@@ -116,13 +117,17 @@ describe('offline RAM report', () => {
         inline: { analysisMs: { n: 1, max: 40 }, analysisWaitMs: { max: 3 }, afterAnalysisBytes: { n: 1, max: 700 }, analysisWorkerPeakBytes: { n: 0, missing: 1 } },
         fallback: { analysisMs: { n: 0, missing: 0 } },
       },
+      schedules: {
+        shadow: { treeBytes: { n: 1 }, answeredSends: { n: 1, max: 2 }, maxCheckWaitMs: { n: 1, max: 1 } },
+        guarded: { treeBytes: { n: 1 }, answeredSends: { n: 1, max: 1 }, maxCheckWaitMs: { n: 1, max: 5000 } },
+      },
       metrics: {
         treeBytes: { n: 3 }, peakClis: { max: 5 }, isolatedPeakBytes: { n: 1, max: 420 }, maxGapMs: { max: 4100 },
         analysisMs: { max: 50 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { max: 800 }, analysisWorkerPeakBytes: { max: 400 },
         sharedSessions: { n: 1, max: 2 }, sessionFallbacks: { max: 0 }, registrationMs: { max: 15 },
         longestSearchQueueMs: { max: 7 }, longestSearchMs: { max: 60 }, searchWorkerPeakBytes: { max: 666 },
-        guardedSchedule: { n: 1, max: 0 }, questions: { max: 1 }, eligibleSends: { max: 2 }, answeredSends: { max: 2 },
-        maxCheckWaitMs: { n: 1, max: 1 }, maxGuardedWaitMs: { max: 700 }, maxClaimsFirstWaitMs: { max: 2000 },
+        guardedSchedule: { n: 2, max: 1 }, questions: { max: 1 }, eligibleSends: { max: 2 }, answeredSends: { max: 2 },
+        maxCheckWaitMs: { n: 2, max: 5000 }, maxGuardedWaitMs: { max: 700 }, maxClaimsFirstWaitMs: { max: 2000 },
         largestEverBytes: { max: 5 * GIB }, samplingMs: { max: 35 }, proportionalBytes: { n: 1, max: 12345 },
       },
     });

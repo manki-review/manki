@@ -93,6 +93,8 @@ without durations as missing. Calls without step telemetry supply no steps.
   Check the final records separately for valid answers. Compare the longest actual wait
   (`maxCheckWaitMs`) with the estimates `maxGuardedWaitMs` and `maxClaimsFirstWaitMs`.
   The wait metrics require the full trace. Each run contributes at most one maximum.
+  The `schedules` object of a build gives memory, review time, sends, waits and answered checks
+  per mode (`shadow`, `guarded`), so both modes of one build can be compared.
 - `peakClis` is the run maximum. `clisAtPeak` is the count at peak RSS.
   `callsAtPeak` counts attempts whose start through elapsed end includes that instant,
   including failures and fallbacks. It requires timings for every attempt.

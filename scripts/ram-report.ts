@@ -9,6 +9,7 @@ import { parseModelSpec } from '../src/providers/model-registry';
 const GIB = 1024 ** 3;
 const ROLES = ['main', 'cli', 'mcp', 'search', 'symbols', 'hook', 'git', 'analyzer', 'other'] as const;
 const ANALYSIS_MODES = ['worker', 'inline', 'fallback'] as const;
+const SCHEDULE_MODES = ['shadow', 'guarded'] as const;
 const sourceId = z.int().positive();
 
 // Counts the optional parts the current parse replaced with null, which reads as a missing measurement.
@@ -29,7 +30,7 @@ const memory = z.object({
     toolSessions: part(z.object({ shared: reading, fallback: reading, registrationMs: reading })),
     searches: part(z.array(z.object({ queueMs: reading, elapsedMs: reading, workerPeakBytes: reading })).max(128)),
     checkSchedule: part(z.object({
-      mode: z.enum(['shadow', 'guarded']), questions: reading, eligible: reading, started: reading, answered: reading,
+      mode: z.enum(SCHEDULE_MODES), questions: reading, eligible: reading, started: reading, answered: reading,
       failed: reading, cancelled: reading, peak: reading,
       checks: part(z.array(z.object({ eligibleMs: reading, startMs: reading, guardedMs: reading, claimsFirstMs: reading })).max(128)),
     })),
@@ -224,7 +225,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     summary: !!meta.runSummary, logReference: !!meta.runSummary?.runId && !!meta.runSummary.runAttempt,
     historical: group?.peakAtStartBytes != null && group.peakBytes != null && group.peakAtStartBytes >= group.peakBytes,
     roleByteSeconds: profile?.roleByteSeconds, timed: !!timed && timed.length === calls?.length,
-    analysisMode: profile?.analysis?.mode, roles: peak?.roles, largest: peak?.largest?.role, tools: steps?.map(s => s.durationMs) ?? [],
+    analysisMode: profile?.analysis?.mode, scheduleMode: schedule?.mode, roles: peak?.roles, largest: peak?.largest?.role, tools: steps?.map(s => s.durationMs) ?? [],
   };
 }
 
@@ -264,6 +265,14 @@ function summarize(rows: Observation[]) {
     analysis: Object.fromEntries(ANALYSIS_MODES.map(mode => {
       const ran = completed.filter(r => r.analysisMode === mode);
       const keys = ['analysisMs', 'analysisWaitMs', 'afterAnalysisBytes', 'analysisWorkerPeakBytes'] as const;
+      return [mode, Object.fromEntries(keys.map(key => [key, distribution(ran.map(r => r.metrics[key]))]))];
+    })),
+    schedules: Object.fromEntries(SCHEDULE_MODES.map(mode => {
+      const ran = completed.filter(r => r.scheduleMode === mode);
+      const keys = [
+        'treeBytes', 'averageRssBytes', 'wallClockMs', 'peakClis', 'eligibleSends', 'answeredSends', 'failedSends', 'cancelledSends',
+        'peakSideChecks', 'maxCheckWaitMs', 'siblingChecks', 'relatedChecks', 'patternChecks', 'claimChecks', 'fixChecks',
+      ] as const;
       return [mode, Object.fromEntries(keys.map(key => [key, distribution(ran.map(r => r.metrics[key]))]))];
     })),
   };
