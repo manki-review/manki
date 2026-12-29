@@ -10,6 +10,7 @@ import { cutLegacyCommands, isSecretName, registerSecret, safeJsonParse, sanitiz
 import { MAX_PACKAGES_PER_ROUND } from '../dependency-sources';
 import { CLOSED_FILE_FLAG, FILE_TOOLS_FLAG, INLINE_SEARCH_FLAG, PROFILE_SEARCH_FLAG, readClosedCalls, READS_FILE_FLAG, RELATED_REPOS_FLAG, searchProfileFile, SEPARATE_SEARCHES_FLAG, STEPS_DIR_FLAG, STEPS_FLAG } from '../mcp-server';
 import { collectSearchProfile, trackCliProcess } from '../run-diagnostics';
+import { toolSession } from '../shared-tools';
 import { makeScratchDir } from '../tool-install';
 import { LISTED_FILES_TO_OPEN, STALE_TIMEOUT_MS, WRAP_UP_STEPS } from '../tool-steps';
 import { RelatedRepoTools } from '../types';
@@ -346,15 +347,29 @@ export function registerAuthFileSecrets(path: string): void {
   }
 }
 
-/** Runs `run` with a new private directory for the files of one CLI call, and removes the directory afterwards. */
-export async function withPromptDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
+type StartTools = (command: MankiCommand, signal?: AbortSignal) => Promise<MankiCommand>;
+
+/**
+ * Keep a call's optional tool session and private directory alive across every resume. A lost server invalidates
+ * an answer. If the CLI returned an error for the caller to interpret, keep that error and its readings.
+ */
+export async function withPromptDir<T>(run: (dir: string, start: StartTools) => Promise<T>, hasAnswer: (result: T) => boolean = () => true): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'manki-prompt-'));
+  let session: Awaited<ReturnType<typeof toolSession>> | undefined;
+  let result: T;
+  let healthy: boolean | undefined;
   try {
-    return await run(dir);
+    result = await run(dir, async (command, signal) => {
+      session = await toolSession(command, signal);
+      return session.command;
+    });
   } finally {
+    healthy = await session?.close();
     collectSearchProfile(searchProfileFile(closedCallsFile(dir)));
     rmSync(dir, { recursive: true, force: true });
   }
+  if (healthy === false && hasAnswer(result)) throw new Error('The shared tool server did not complete the CLI session');
+  return result;
 }
 
 /** Returns a function that creates a folder with `create` on its first call, returns it on every call, and removes it when the process exits. */

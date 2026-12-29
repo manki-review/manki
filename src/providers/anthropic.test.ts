@@ -9,6 +9,7 @@ import { AnthropicClient, buildAnthropicAuth, CLAUDE_CLI_VERSION, extractAnthrop
 import { STEP_HOOK_FILE, TOOL_SERVER_FILE } from './cli-utils';
 import { parseJudgeResponse } from '../judge';
 import { runnerDiagnostics } from '../run-diagnostics';
+import * as sharedTools from '../shared-tools';
 import { installPinned } from '../tool-install';
 import { RelatedRepoTools } from '../types';
 import { LoginError, QuotaError, RefusalError, SendMessageOptions, TimeoutError } from './types';
@@ -638,6 +639,26 @@ describe('sendViaOAuth — error paths', () => {
     });
     const failure = await client.sendMessage('Review the diff.', 'the diff', { repoTools: { root: '/work/repo', steps: 15, related } }).catch((error: unknown) => error);
     expect(failure).toMatchObject({ relatedReads: { 'dashpay/platform': 2 }, closedCalls: 2 });
+
+    const command = { command: '/private/manki-stdio', args: ['/private/socket'] };
+    const close = jest.fn(async () => true);
+    const session = jest.spyOn(sharedTools, 'toolSession').mockResolvedValue({ command, close });
+    try {
+      setupSpawnMock({ stdout: 'ok' });
+      const start = mockSpawn.getMockImplementation()!;
+      mockSpawn.mockImplementationOnce((...args: Parameters<typeof start>) => {
+        const cliArgs = args[1] as string[];
+        const config = JSON.parse(readFileSync(cliArgs[cliArgs.indexOf('--mcp-config') + 1], 'utf-8'));
+        expect(config.mcpServers.manki).toMatchObject({ ...command, type: 'stdio' });
+        expect(cliArgs.join(' ')).toContain(STEP_HOOK_FILE);
+        return start(...args);
+      });
+      await client.sendMessage('sys', 'user', { repoTools: { root: '/work/repo', steps: 15, related } });
+      expect(session.mock.calls[0][0].args).toEqual(expect.arrayContaining(['/work/repo', '--related-repos', '--reads-file', '--closed-file']));
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      session.mockRestore();
+    }
   });
 
   it('fails when the CLI uses all its turns before it answers', async () => {

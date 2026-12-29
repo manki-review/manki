@@ -13,9 +13,10 @@ import { AST_GREP_FAMILIES, AstGrepApi, loadAstGrep } from './ast-grep';
 import { findClosedPattern, findExcludePattern } from './diff';
 import { dependencyLoader, DependencyLoaderOptions } from './dependency-sources';
 import { fenceText } from './fence';
+import { GlobFilter } from './glob-filter';
 import { relatedRepoLoader, RelatedRepoPending } from './related-repos';
 import { closeSearches, runSearch } from './search-worker';
-import { astGrepSearch, capOutput, listFiles, MAX_FILE_BYTES, MAX_FILES, MAX_MATCHES, MAX_OUTPUT_CHARS, resolveInRoot, SearchStats } from './structural-search';
+import { astGrepSearch, capOutput, inOneTurn, MAX_FILE_BYTES, MAX_FILES, MAX_MATCHES, MAX_OUTPUT_CHARS, resolveInRoot, SearchStats, walkFiles } from './structural-search';
 import { writableOnlyByUs } from './tool-install';
 import { claimStep, stepCheck } from './tool-steps';
 import { RelatedRepoTools } from './types';
@@ -222,17 +223,17 @@ const MAX_GLOB_CHARS = 200;
 const MAX_GLOB_ALTERNATIVES = 100;
 
 /**
- * Compiles a glob once for a whole search. Refuses a long glob, nested braces, a brace range such as `{1..9}`, and braces
+ * Validates a glob once for a whole search. Refuses a long glob, nested braces, a brace range such as `{1..9}`, and braces
  * that expand into more than `MAX_GLOB_ALTERNATIVES` patterns, since each of them can make a huge regular expression.
  */
-function compileGlob(pattern: string): Minimatch {
+function globOptions(pattern: string) {
   if (pattern.length > MAX_GLOB_CHARS) throw new Error(`the glob is longer than ${MAX_GLOB_CHARS} characters`);
   const alternatives = (pattern.match(/\{[^{}]*\}/g) ?? []).reduce((n, group) => n * group.split(',').length, 1);
   if (/\{[^}]*\{|\{[^}]*\.\.[^}]*\}/.test(pattern) || alternatives > MAX_GLOB_ALTERNATIVES) {
     throw new Error(`the glob expands into more than ${MAX_GLOB_ALTERNATIVES} patterns, nests braces or uses a brace range`);
   }
   // Extglobs such as `+(a|aa)+(a|aa)b` compile to nested quantifiers that backtrack for ages on a long file name.
-  return new Minimatch(pattern, { dot: true, matchBase: !pattern.includes('/'), noext: true });
+  return { dot: true, matchBase: !pattern.includes('/'), noext: true };
 }
 
 export interface GrepArgs {
@@ -255,15 +256,45 @@ export interface LineSearch {
 }
 
 /** Finds each line under `path` that contains `text`. Matches plain text, not a regular expression, and starts no process. */
-export function findLines(root: string, { text, path = '.', glob, ignoreCase = false, maxResults = 100 }: GrepArgs): LineSearch {
+export function findLines(root: string, args: GrepArgs): LineSearch {
+  const listed = inOneTurn(searchFiles(root, args.path));
+  return inOneTurn(searchLines(listed, args));
+}
+
+/** Let other calls read files and deliver cancellation while a large directory is being searched. */
+async function inTurns<T>(work: Generator<void, T>, signal?: AbortSignal): Promise<T> {
+  let until = performance.now() + 4;
+  for (;;) {
+    signal?.throwIfAborted();
+    const step = work.next();
+    if (step.done) return step.value;
+    if (performance.now() >= until) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      until = performance.now() + 4;
+    }
+  }
+}
+
+interface SearchFiles {
+  realRoot: string;
+  files: string[];
+  cut: boolean;
+}
+
+function* searchFiles(root: string, path = '.'): Generator<void, SearchFiles> {
   const realRoot = realpathSync(root);
-  const { files, cut } = listFiles(realRoot, resolveInRoot(root, path));
-  const filter = glob === undefined ? undefined : compileGlob(glob);
+  const listing = yield* walkFiles(realRoot, resolveInRoot(root, path));
+  return { realRoot, ...listing };
+}
+
+function* searchLines({ realRoot, files, cut }: SearchFiles, { text, glob, ignoreCase = false, maxResults = 100 }: GrepArgs): Generator<void, LineSearch> {
+  const filter = glob === undefined ? undefined : new Minimatch(glob, globOptions(glob));
   const needle = ignoreCase ? text.toLowerCase() : text;
   const limit = Math.min(maxResults, MAX_MATCHES);
   const matches: string[] = [];
   let skipped = 0;
   for (const file of files) {
+    yield;
     if (filter && !filter.match(file)) continue;
     const content = readText(join(realRoot, file));
     if (content === undefined) {
@@ -281,8 +312,13 @@ export function findLines(root: string, { text, path = '.', glob, ignoreCase = f
 }
 
 /** Returns each line under `path` that contains `text`, as `file:line: line`. Matches plain text, not a regular expression. */
-export async function grepRepo(root: string, args: GrepArgs): Promise<string> {
-  const { matches, stopped, cut, skipped } = findLines(root, args);
+export async function grepRepo(root: string, args: GrepArgs, signal?: AbortSignal, worker?: GlobFilter): Promise<string> {
+  const listed = await inTurns(searchFiles(root, args.path), signal);
+  if (worker && args.glob !== undefined) {
+    listed.files = await worker.filter({ pattern: args.glob, options: globOptions(args.glob), files: listed.files }, signal);
+    args = { ...args, glob: undefined };
+  }
+  const { matches, stopped, cut, skipped } = await inTurns(searchLines(listed, args), signal);
   if (stopped) return capOutput(`${matches.join('\n')}\n[stopped at ${matches.length} matches]`);
   const notes = [
     ...(cut ? [`[the search stopped after ${MAX_FILES} files, so later files were not searched]`] : []),
@@ -297,16 +333,27 @@ export interface GlobArgs {
 }
 
 /** Returns the files under `path` whose path relative to the repository root matches the glob `pattern`. */
-export async function globRepo(root: string, { pattern, path = '.' }: GlobArgs): Promise<string> {
-  const glob = compileGlob(pattern);
-  const { files, cut } = listFiles(realpathSync(root), resolveInRoot(root, path));
-  const matched = files.filter(file => glob.match(file));
+export async function globRepo(root: string, { pattern, path }: GlobArgs, signal?: AbortSignal, worker?: GlobFilter): Promise<string> {
+  signal?.throwIfAborted();
+  const options = globOptions(pattern);
+  const { files, cut } = await inTurns(searchFiles(root, path), signal);
+  const matched = worker ? await worker.filter({ pattern, options, files }, signal)
+    : await inTurns(matchingFiles(files, new Minimatch(pattern, options)), signal);
   const shown = matched.slice(0, MAX_GLOB_RESULTS);
   const notes = [
     ...(matched.length > shown.length ? [`[${matched.length - shown.length} more files]`] : []),
     ...(cut ? [`[the listing stopped after ${MAX_FILES} files]`] : []),
   ];
   return capOutput([shown.join('\n') || 'No files.', ...notes].join('\n'));
+}
+
+function* matchingFiles(files: string[], glob: Minimatch): Generator<void, string[]> {
+  const matched: string[] = [];
+  for (const file of files) {
+    yield;
+    if (glob.match(file)) matched.push(file);
+  }
+  return matched;
 }
 
 // GitHub's rules for an owner and a repository name.
@@ -476,6 +523,7 @@ export interface McpServerOptions {
   loadApi?: () => Promise<AstGrepApi>;
   inlineSearch?: boolean;
   separateSearches?: boolean;
+  sharedProcess?: boolean;
   searchProfile?: string;
   /** How the server reads a dependency when `related` offers them. Tests set it to reach a registry of their own. */
   dependencyOptions?: DependencyLoaderOptions;
@@ -489,9 +537,12 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
  * `repo_info`, which asks GitHub for a repository's public facts, and a `dependency` argument, which fetches a package
  * of the PR from its registry. A call that names a path of `root` that `closedPathsOf(root)` closes is refused and counted.
  */
-export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi, inlineSearch, separateSearches, searchProfile, dependencyOptions }: McpServerOptions = {}): McpServer {
+export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi, inlineSearch, separateSearches, sharedProcess, searchProfile, dependencyOptions }: McpServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'manki', version: MANKI_VERSION });
   const closedPaths = closedPathsOf(root);
+  const globFilter = sharedProcess ? new GlobFilter() : undefined;
+  // Each call checks its own paths, charges its own step and resolves its own repo before a scan can be shared.
+  const view = sharedProcess ? JSON.stringify([root, fileTools, related, closedPaths]) : server;
   let closedCalls = closedFile ? readClosedCalls(closedFile) : 0;
   let taken = 0;
   // `args` are the call's arguments: a `path` with no related `repo` and no `dependency` is a path of `root`.
@@ -604,7 +655,7 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
         ...repoArg(fileTools),
       },
       annotations: READ_ONLY,
-    }, (args) => readIn(args, dir => grepRepo(dir, args)));
+    }, (args, { signal }) => readIn(args, dir => grepRepo(dir, args, signal, globFilter)));
     server.registerTool('glob', {
       description: 'Lists the files of the repository whose path matches a glob, such as `**/*.rs` or `src/net/*`.',
       inputSchema: {
@@ -613,7 +664,7 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
         ...repoArg(fileTools),
       },
       annotations: READ_ONLY,
-    }, (args) => readIn(args, dir => globRepo(dir, args)));
+    }, (args, { signal }) => readIn(args, dir => globRepo(dir, args, signal, globFilter)));
   }
   server.registerTool('git_history', {
     description: 'Lists the commits that changed a file or directory of the repository, newest first. With startLine, it follows only those lines and shows how each commit changed them.',
@@ -640,7 +691,7 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
     const inline = async () => astGrepSearch(dir, await (loadApi ?? loadAstGrep)(), args, stats);
     const start = Date.now();
     try {
-      return await (inlineSearch || loadApi ? inline() : runSearch(dir, args, stats, signal, inline, separateSearches ? {} : server));
+      return await (inlineSearch || loadApi ? inline() : runSearch(dir, args, stats, signal, inline, separateSearches ? {} : view, server));
     } finally {
       if (searchProfile) {
         const numbers = [start, Math.max(0, Date.now() - start), stats.queueMs, stats.files, stats.bytes, stats.workerPeakBytes ?? 0];
@@ -661,35 +712,41 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
   return server;
 }
 
+// A resuming CLI connects again with a fresh protocol session and the original call's counters.
+export function toolServerFactory(args: string[], sharedProcess = false): () => McpServer {
+  const [root, ...flags] = args;
+  const stepsAt = flags.indexOf(STEPS_FLAG);
+  const steps = stepsAt === -1 ? undefined : Number(flags[stepsAt + 1]);
+  if (steps !== undefined && !(Number.isInteger(steps) && steps > 0)) throw new Error(`${STEPS_FLAG} needs a positive whole number`);
+  if (!root || !statSync(root).isDirectory()) throw new Error(`${root ?? 'no root'} is not a directory`);
+  const relatedAt = flags.indexOf(RELATED_REPOS_FLAG);
+  const related = relatedAt === -1 ? undefined : JSON.parse(flags[relatedAt + 1]) as RelatedRepoTools;
+  const readsAt = flags.indexOf(READS_FILE_FLAG);
+  const readsFile = readsAt === -1 ? undefined : flags[readsAt + 1];
+  const stepsDirAt = flags.indexOf(STEPS_DIR_FLAG);
+  const stepsDir = stepsDirAt === -1 ? undefined : flags[stepsDirAt + 1];
+  const closedAt = flags.indexOf(CLOSED_FILE_FLAG);
+  const closedFile = closedAt === -1 ? undefined : flags[closedAt + 1];
+  const searchProfile = closedFile && flags.includes(PROFILE_SEARCH_FLAG) ? searchProfileFile(closedFile) : undefined;
+  return () => createMcpServer(root, {
+    fileTools: flags.includes(FILE_TOOLS_FLAG), inlineSearch: flags.includes(INLINE_SEARCH_FLAG), searchProfile,
+    separateSearches: flags.includes(SEPARATE_SEARCHES_FLAG), sharedProcess,
+    steps, stepsDir, related, readsFile, closedFile,
+  });
+}
+
 /**
  * Serves Manki's tools over stdin and stdout until the client disconnects. `args` are the repository root, then
  * `FILE_TOOLS_FLAG` for the file tools, `STEPS_FLAG` with a number for a step budget, `STEPS_DIR_FLAG` with the folder
  * that counts the steps, `RELATED_REPOS_FLAG` with the JSON of the related repos, `READS_FILE_FLAG` with the file for
  * their read counts, `CLOSED_FILE_FLAG` with the file that counts the calls refused for a closed path,
- * `INLINE_SEARCH_FLAG` for structural searches without the worker and `PROFILE_SEARCH_FLAG` for their readings. Exits
+ * `INLINE_SEARCH_FLAG` for structural searches without the worker, `SEPARATE_SEARCHES_FLAG` for unbatched scans and
+ * `PROFILE_SEARCH_FLAG` for their readings. Exits
  * with an error on stderr when the arguments are wrong, the root is not a directory or the server cannot start.
  */
 export async function runMcpServer(args: string[]): Promise<void> {
   try {
-    const [root, ...flags] = args;
-    const stepsAt = flags.indexOf(STEPS_FLAG);
-    const steps = stepsAt === -1 ? undefined : Number(flags[stepsAt + 1]);
-    if (steps !== undefined && !(Number.isInteger(steps) && steps > 0)) throw new Error(`${STEPS_FLAG} needs a positive whole number`);
-    if (!root || !statSync(root).isDirectory()) throw new Error(`${root ?? 'no root'} is not a directory`);
-    const relatedAt = flags.indexOf(RELATED_REPOS_FLAG);
-    const related = relatedAt === -1 ? undefined : JSON.parse(flags[relatedAt + 1]) as RelatedRepoTools;
-    const readsAt = flags.indexOf(READS_FILE_FLAG);
-    const readsFile = readsAt === -1 ? undefined : flags[readsAt + 1];
-    const stepsDirAt = flags.indexOf(STEPS_DIR_FLAG);
-    const stepsDir = stepsDirAt === -1 ? undefined : flags[stepsDirAt + 1];
-    const closedAt = flags.indexOf(CLOSED_FILE_FLAG);
-    const closedFile = closedAt === -1 ? undefined : flags[closedAt + 1];
-    const searchProfile = closedFile && flags.includes(PROFILE_SEARCH_FLAG) ? searchProfileFile(closedFile) : undefined;
-    const server = createMcpServer(root, {
-      fileTools: flags.includes(FILE_TOOLS_FLAG), inlineSearch: flags.includes(INLINE_SEARCH_FLAG), searchProfile,
-      separateSearches: flags.includes(SEPARATE_SEARCHES_FLAG),
-      steps, stepsDir, related, readsFile, closedFile,
-    });
+    const server = toolServerFactory(args)();
     await server.connect(new StdioServerTransport());
     process.stdin.once('end', () => { void server.close().finally(closeSearches); });
   } catch (error) {

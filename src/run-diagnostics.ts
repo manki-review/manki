@@ -39,7 +39,7 @@ const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'search', 'symbols'
  * Manki's own helpers, by the script a CLI or the tool server starts them with, or by their subcommand of `index.js` or
  * of the script this process runs, which is the `manki` bin link in a local run.
  */
-const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'search-worker.js': 'search', 'symbol-worker.js': 'symbols', 'step-hook.js': 'hook' };
+const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'tool-broker.js': 'mcp', 'search-worker.js': 'search', 'symbol-worker.js': 'symbols', 'step-hook.js': 'hook' };
 const HELPER_SUBCOMMANDS: Readonly<Record<string, ProcessRole>> = { 'mcp-server': 'mcp', 'step-hook': 'hook' };
 const CGROUP_ROOT = '/sys/fs/cgroup';
 const CGROUP_FILES: readonly CgroupFile[] = ['memory.current', 'memory.max', 'memory.peak', 'memory.events'];
@@ -104,6 +104,7 @@ export function commandRole(argv: readonly string[]): ProcessRole {
   const [program = '', ...rest] = argv;
   // The search worker starts with a Node option before its script.
   const [script = '', subcommand = ''] = rest.slice(Math.max(0, rest.findIndex(arg => !arg.startsWith('-'))));
+  if (basename(program) === 'manki-stdio') return 'mcp';
   const viaManki = basename(script) === 'index.js' || script === process.argv[1];
   const helper = HELPER_SCRIPTS[basename(script)] ?? (viaManki ? HELPER_SUBCOMMANDS[subcommand] : undefined);
   if (helper) return helper;
@@ -413,6 +414,15 @@ export function profileCall<T>(send: (callId?: number) => T): T {
 /** Record how long the review had to wait for analysis after planning and setup. */
 export function recordAnalysis(analysis: MemoryProfile['analysis']): void {
   if (run.memory.profile) run.memory.profile.analysis = analysis;
+}
+
+/** A fallback can mean the runner lacks the relay or the broker failed to acknowledge a registration. */
+export function recordToolSession(shared: boolean, ms: number): void {
+  const profile = run.memory.profile;
+  if (!profile) return;
+  const counts = profile.toolSessions ??= { shared: 0, fallback: 0, registrationMs: 0 };
+  counts[shared ? 'shared' : 'fallback']++;
+  counts.registrationMs += Math.round(ms);
 }
 
 /** Collect the numeric search readings before the private call directory goes away. */

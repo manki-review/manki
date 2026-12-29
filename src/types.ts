@@ -2664,6 +2664,8 @@ export interface MemoryProfile {
   calls: { callId: number; atMs: number; bytes: number; processes: number }[];
   /** Time the planner and setup did not cover is waitMs. The worker has exited when parentBytes is read. */
   analysis?: { mode: 'worker' | 'inline' | 'fallback'; durationMs: number; waitMs: number; parentBytes: number; workerPeakBytes?: number };
+  /** CLI calls requesting shared tools, with the sum of time waiting for their registrations. */
+  toolSessions?: { shared: number; fallback: number; registrationMs: number };
   /** The first 128 structural searches to report in this run. Counts exclude closed paths and refused calls. */
   searches?: { callId: number; startMs: number; elapsedMs: number; queueMs: number; files: number; bytes: number; workerPeakBytes?: number; sharedScan?: number }[];
   /** Proportional memory from smaps_rollup at the tree peak. A partial reading is a lower bound. */

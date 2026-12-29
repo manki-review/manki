@@ -39,12 +39,14 @@ export function resolveInRoot(root: string, path: string): RepoPath {
  * Returns the files under `dir`, as paths relative to `root`, and whether the walk stopped at `MAX_FILES`.
  * Skips `.git` and symlinks.
  */
-export function listFiles(root: string, dir: RepoPath): { files: string[]; cut: boolean } {
+export function* walkFiles(root: string, dir: RepoPath): Generator<void, { files: string[]; cut: boolean }> {
   if (statSync(dir.absolute).isFile()) return { files: [dir.relative], cut: false };
   const files: string[] = [];
   let cut = false;
-  const walk = (absolute: string): void => {
+  let visited = 0;
+  function* walk(absolute: string): Generator<void, void> {
     for (const name of readdirSync(absolute).sort()) {
+      if (++visited % 64 === 0) yield;
       if (files.length >= MAX_FILES) {
         cut = true;
         return;
@@ -52,12 +54,19 @@ export function listFiles(root: string, dir: RepoPath): { files: string[]; cut: 
       const child = join(absolute, name);
       const stat = lstatSync(child);
       if (stat.isSymbolicLink() || (name === '.git' && absolute === root)) continue;
-      if (stat.isDirectory()) walk(child);
+      if (stat.isDirectory()) yield* walk(child);
       else if (stat.isFile()) files.push(relative(root, child).split(sep).join('/'));
     }
-  };
-  walk(dir.absolute);
+  }
+  yield* walk(dir.absolute);
   return { files, cut };
+}
+
+/** A dedicated parser process and synchronous callers can finish the same walk without yielding the event loop. */
+export function inOneTurn<T>(work: Generator<void, T>): T {
+  let step = work.next();
+  while (!step.done) step = work.next();
+  return step.value;
 }
 
 export function capOutput(text: string): string {
@@ -95,7 +104,7 @@ export async function scanPatterns(
   }]));
   if (pending.size === 0) return;
   const realRoot = realpathSync(root);
-  const { files, cut } = listFiles(realRoot, resolveInRoot(root, path));
+  const { files, cut } = inOneTurn(walkFiles(realRoot, resolveInRoot(root, path)));
   let tooLarge = 0;
   let batch = 0;
   for (const file of files) {

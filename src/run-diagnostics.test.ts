@@ -11,7 +11,7 @@ import { MCP_SERVER_COMMAND } from './mcp-server';
 import { peakResidentBytes, profileProcesses, proportionalMemory } from './memory-profile';
 import {
   addSample, cgroupOf, cgroupSummary, collectSearchProfile, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordAnalysis, recordQueueWait, roleSummary, runnerDiagnostics,
-  profileCall, startMemorySampler, trackCliProcess, treeMemoryBytes,
+  profileCall, recordToolSession, startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
 import { STEP_HOOK_COMMAND } from './tool-steps';
 import { MemoryProfile, ProcessRole, RoundRunner, RunMemory } from './types';
@@ -52,6 +52,9 @@ describe('process roles', () => {
   it('tells the helpers of Manki by their own script or by the subcommand of `index.js` or of its own script, and git by its program', () => {
     const node = '/usr/bin/node';
     expect(commandRole([node, '/opt/action/dist/mcp-server.js', '/work', '--file-tools'])).toBe('mcp');
+    expect(commandRole([node, '/opt/action/dist/tool-broker.js', '/tmp/session'])).toBe('mcp');
+    expect(commandRole(['/tmp/session/manki-stdio', '/tmp/session/id'])).toBe('mcp');
+    expect(commandRole([node, '--max-semi-space-size=1', '/opt/action/dist/search-worker.js'])).toBe('search');
     expect(commandRole([node, '/opt/action/dist/step-hook.js', '/tmp/steps', '30'])).toBe('hook');
     expect(commandRole([node, '--max-semi-space-size=1', '/opt/action/dist/search-worker.js'])).toBe('search');
     expect(commandRole([node, '/opt/action/dist/index.js', MCP_SERVER_COMMAND, '/work'])).toBe('mcp');
@@ -299,6 +302,9 @@ describe('run diagnostics', () => {
       const file = join(dist, 'profile');
       writeFileSync(file, secret + '\n' + Date.now() + ',20,2,3,94,1200,92\n' + (Date.now() + ',20,2,3,94,1200\n').repeat(150));
       profileCall(() => collectSearchProfile(file));
+      recordToolSession(true, 1.2);
+      recordToolSession(false, 4);
+      expect(runnerDiagnostics().memory?.profile?.toolSessions).toEqual({ shared: 1, fallback: 1, registrationMs: 5 });
       expect(runnerDiagnostics().memory?.profile?.searches).toHaveLength(128);
       expect(runnerDiagnostics().memory?.profile?.searches?.[0]).toMatchObject({ callId: 3, elapsedMs: 20, queueMs: 2, files: 3, bytes: 94, workerPeakBytes: 1200, sharedScan: 92 });
       expect(runnerDiagnostics().memory?.profile?.searches?.[1]).not.toHaveProperty('sharedScan');
