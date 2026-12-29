@@ -728,7 +728,7 @@ export class OpenAIClient implements LLMClient {
         });
       }
       return { ...exit, ...reads() };
-    });
+    }, exit => exit.events.answer !== undefined);
     const loginFile = this.auth.kind === 'oauthFile' ? this.auth.path : undefined;
     const { code, signal, stderr, lastStdoutChunk, events, relatedReads, closedCalls } = await (loginFile
       ? withLoginFile(loginFile, join(home, 'auth.json'), { limitMs, signal: options?.signal, runner: { cliPath, env } }, call)

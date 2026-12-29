@@ -802,7 +802,10 @@ describe('tool sessions', () => {
         expect((await call()).command).toBe(command);
         expect((await call()).command).toBe(command);
       });
-      expect(warning.mock.calls).toEqual([[expect.stringContaining('Using separate tool servers')]]);
+      expect(warning.mock.calls).toEqual([[expect.stringMatching(/search worker is disabled.*Using separate tool servers/)]]);
+      delete process.env.MANKI_SEARCH_WORKER;
+      expect((await sharedTools.withReviewTools(call)).command).toBe(command);
+      expect(warning).toHaveBeenLastCalledWith(expect.stringContaining(process.platform === 'linux' ? 'missing tool-broker.js' : 'require Linux'));
     } finally {
       process.env = env;
       warning.mockRestore();

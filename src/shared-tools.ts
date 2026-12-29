@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { ChildProcess, execFile, fork } from 'child_process';
 import { randomUUID } from 'crypto';
 import { existsSync, mkdtempSync, rmSync } from 'fs';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { promisify } from 'util';
 
 import * as core from '@actions/core';
@@ -18,7 +18,10 @@ const BROKER = join(__dirname, 'tool-broker.js');
 const SOURCE = join(__dirname, 'tool-relay.c');
 const current = new AsyncLocalStorage<Promise<ReviewTools | undefined>>();
 const START_MS = 5000;
-const SETUP_WARNING = 'Shared review tools are unavailable. Using separate tool servers for this review.';
+
+function unavailable(reason: string): void {
+  core.warning(`Shared review tools are unavailable (${reason}). Using separate tool servers for this review.`);
+}
 
 interface Session {
   command: MankiCommand;
@@ -106,16 +109,20 @@ class ReviewTools {
 /** Only compile the relay shipped beside this bundle, from a fresh directory outside the review workspace. */
 async function prepare(): Promise<ReviewTools | undefined> {
   let dir: string | undefined;
+  let step = 'could not create a private directory in /tmp';
   try {
+    // Linux socket paths must fit in 108 bytes including the session id and terminator. RUNNER_TEMP can be longer.
     dir = mkdtempSync('/tmp/manki-tools-');
     const relay = join(dir, 'manki-stdio');
     const options = { cwd: dir, env: { PATH: '/usr/bin:/bin', TMPDIR: dir, LC_ALL: 'C' }, timeout: START_MS, killSignal: 'SIGKILL' as const };
+    step = 'could not build the relay with /usr/bin/cc';
     await promisify(execFile)('/usr/bin/cc', ['-std=c11', '-O2', '-o', relay, SOURCE], options);
+    step = 'could not run the relay in /tmp';
     await promisify(execFile)(relay, ['--check'], options);
     return new ReviewTools(dir, relay);
   } catch {
     if (dir) rmSync(dir, { recursive: true, force: true });
-    core.warning(SETUP_WARNING);
+    unavailable(step);
     return undefined;
   }
 }
@@ -123,9 +130,17 @@ async function prepare(): Promise<ReviewTools | undefined> {
 /** One broker per review. The parser stays in its own worker even when multiple clients share the broker. */
 export async function withReviewTools<T>(run: () => Promise<T>): Promise<T> {
   if (process.env.MANKI_SHARED_TOOLS !== '1') return run();
-  if (process.env.MANKI_SEARCH_WORKER === '0' ||
-      process.platform !== 'linux' || !existsSync(BROKER) || !existsSync(SOURCE) || !existsSync(join(__dirname, 'search-worker.js'))) {
-    core.warning(SETUP_WARNING);
+  if (process.env.MANKI_SEARCH_WORKER === '0') {
+    unavailable('the search worker is disabled');
+    return run();
+  }
+  if (process.platform !== 'linux') {
+    unavailable('shared tools require Linux');
+    return run();
+  }
+  const missing = [BROKER, SOURCE, join(__dirname, 'search-worker.js')].find(file => !existsSync(file));
+  if (missing) {
+    unavailable(`missing ${basename(missing)}`);
     return run();
   }
   const tools = prepare();

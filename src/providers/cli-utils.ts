@@ -349,8 +349,11 @@ export function registerAuthFileSecrets(path: string): void {
 
 type StartTools = (command: MankiCommand, signal?: AbortSignal) => Promise<MankiCommand>;
 
-/** Keep a call's optional tool session and private directory alive across every resume. */
-export async function withPromptDir<T>(run: (dir: string, start: StartTools) => Promise<T>): Promise<T> {
+/**
+ * Keep a call's optional tool session and private directory alive across every resume. A lost server invalidates
+ * an answer. If the CLI returned an error for the caller to interpret, keep that error and its readings.
+ */
+export async function withPromptDir<T>(run: (dir: string, start: StartTools) => Promise<T>, hasAnswer: (result: T) => boolean = () => true): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'manki-prompt-'));
   let session: Awaited<ReturnType<typeof toolSession>> | undefined;
   let result: T;
@@ -365,7 +368,7 @@ export async function withPromptDir<T>(run: (dir: string, start: StartTools) => 
     collectSearchProfile(searchProfileFile(closedCallsFile(dir)));
     rmSync(dir, { recursive: true, force: true });
   }
-  if (healthy === false) throw new Error('The shared tool server did not complete the CLI session');
+  if (healthy === false && hasAnswer(result)) throw new Error('The shared tool server did not complete the CLI session');
   return result;
 }
 

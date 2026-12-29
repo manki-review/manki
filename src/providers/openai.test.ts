@@ -631,6 +631,21 @@ describe('sendViaCLI (Codex CLI path)', () => {
       expect(args).toContain('mcp_servers.manki.args=["/private/socket"]');
       expect(args).toContain('mcp_servers.manki.required=true');
       expect(close).toHaveBeenCalledTimes(1);
+
+      // A simultaneous tool shutdown failure invalidates an answer and preserves a provider error.
+      close.mockResolvedValue(false);
+      const run = () => client.sendMessage('sys', 'user', { repoTools: { root: '/work/repo', steps: 15, related: undefined } });
+      const login = 'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.';
+      const { starts } = setupSpawnMock(answered('[]'), {},
+        { exitCode: 1, stdout: failedTurn('You’ve hit your usage limit. Please try again later.') },
+        { exitCode: 1, stdout: failedTurn(login) },
+        { exitCode: 1, stdout: failedTurn('network unavailable') });
+      await expect(run()).rejects.toThrow('shared tool server');
+      await expect(run()).rejects.toBeInstanceOf(QuotaError);
+      await expect(run()).rejects.toBeInstanceOf(LoginError);
+      await expect(run()).rejects.toThrow('Codex CLI invocation failed');
+      expect(starts).toHaveLength(4);
+      expect(close).toHaveBeenCalledTimes(5);
     } finally {
       session.mockRestore();
       sharing.mockRestore();
