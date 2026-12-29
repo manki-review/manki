@@ -11,6 +11,7 @@ import rust from '@ast-grep/lang-rust';
 
 import * as astGrep from './ast-grep';
 import { parsePRDiff } from './diff';
+import * as diagnostics from './run-diagnostics';
 import { SymbolAnalysis } from './symbol-worker';
 import { declarationPattern, listClaimLines, listRelatedUses, listUsesOutsideDiff, relatedQuestions, runSymbolWorker, TEST_PATH, UsesOutsideDiff } from './symbol-uses';
 import { expectLinearTime, GIT_TEST_TIMEOUT_MS, gitWorkspace } from './test-utils';
@@ -534,18 +535,40 @@ describe('listUsesOutsideDiff', () => {
         process.send('ready');
       `);
       const analysis = new SymbolAnalysis(helper);
+      const record = jest.spyOn(diagnostics, 'recordAnalysis');
       const env = jest.replaceProperty(process, 'env', { ...process.env, GITHUB_TOKEN: 'never-forward', RUNNER_ENVIRONMENT: 'self-hosted', RUNNER_TEMP: '', MANKI_SYMBOL_WORKER: '1' });
       const [out, err] = [process.stdout, process.stderr].map(stream => jest.spyOn(stream, 'write').mockReturnValue(true));
       try {
-        analysis.start(exported.root, reviewed, { dependencyNames: true, excludePaths: ['gen/**'], fullDiff: exported.diff });
+        const inputs = {
+          workspace: exported.root, diff: reviewed, fullDiff: exported.diff,
+          config: { exclude_paths: ['gen/**'], related_repos: [{ repo: 'o/lib', kind: 'dependency' as const }] },
+        };
+        const start = jest.spyOn(analysis, 'start');
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(25);
+        try {
+          analysis.startReview(inputs, true);
+          expect(start).toHaveBeenCalledTimes(1);
+          clock.mockReturnValue(62);
+          analysis.startReview(inputs);
+        } finally {
+          clock.mockRestore();
+        }
+        expect(start).toHaveBeenCalledTimes(1);
+        const stopped = new SymbolAnalysis(helper);
+        const lateStart = jest.spyOn(stopped, 'start');
+        await stopped.close();
+        stopped.startReview(inputs, true);
+        expect(lateStart).not.toHaveBeenCalled();
         expect(await analysis.read()).toMatchObject({
           record: { failed: 'partial search' }, changes: [], items: [], removedTests: [{ file: 'gen/api.ts', start: 1, end: 4 }],
         });
         for (const line of ['listed uses\n', '::warning::a\u2028::add-mask::x\n', 'no newline\n']) expect(out).toHaveBeenCalledWith(line);
         expect(err).toHaveBeenCalledWith('skipped a file\n');
+        expect(record).toHaveBeenCalledWith(expect.objectContaining({ mode: 'worker', leadMs: 37 }));
       } finally {
         out.mockRestore();
         err.mockRestore();
+        record.mockRestore();
         env.restore();
         await analysis.close();
       }

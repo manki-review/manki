@@ -37,6 +37,7 @@ import { buildRoundContext, mergedDuplicateCount, RoundRecordInput } from './rou
 import { formatRunner, recordQueueWait, runnerDiagnostics, startMemorySampler } from './run-diagnostics';
 import { collectStaticSignals, fetchLockfiles } from './static-signals';
 import { runStepHook, STEP_HOOK_COMMAND } from './tool-steps';
+import { SymbolAnalysis } from './symbol-worker';
 import { fetchWorkspace } from './workspace';
 import { messageBox, tickedIssueBoxes, tickedMessageBoxes, withMessageBoxes } from './issue-box';
 import { handleIssueBoxTick, handleReviewBoxTick, settleTickedBox, TickedMessage } from './issue-tick';
@@ -2406,6 +2407,7 @@ async function runFullReview(
   let check: ReviewCheck | undefined;
   // Stays unset when the run is cancelled, so the post step reports the check cancelled.
   let checkReport: CheckReport | undefined;
+  const symbols = new SymbolAnalysis();
 
   try {
     const { config: loaded, reviewSource, brokenHead, closedUnknown } = await loadRunConfig(target);
@@ -2501,9 +2503,6 @@ async function runFullReview(
     // Placed after the diff-size and empty-files guards so cold installs are skipped on paths that never invoke an LLM.
     await warmUpClients(clients);
 
-    const repoContext = await fetchRepoContext(target.octokit, target.owner, target.repo, target.baseRef, diff.files.map(f => f.path), config.closed_paths);
-    const { memoryLoadStatus, memoryLoadError, memorySkip, fixRates, store } = await loadRunMemory(octokit, config, owner, repo, prNumber);
-
     const priorRoundCount = recap.priorRounds.length;
     const maxAutoRounds = config.max_auto_rounds ?? 0;
     const pause = pauseState(recap, config);
@@ -2512,13 +2511,23 @@ async function runFullReview(
       checkReport = await postPauseNotice(target, progress, pause, maxAutoRounds, recap.previousFindings, recap.priorRounds.at(-1)?.meta.timestamp);
       return;
     }
+    // The checkout needs only the head and the final path policy. Overlap it and the worker with the API reads.
+    // Count from action startup, including this setup, as for the model calls.
+    const deadline = Date.now() - process.uptime() * 1000 + ROUND_TIME_MS;
+    const checkout = () => fetchToolWorkspace(target, [clients.reviewer, clients.judge, ...(clients.reviewerByModel?.values() ?? [])], config.exclude_paths, config.closed_paths);
+    const early = process.env.MANKI_SYMBOL_WORKER === '0' ? undefined : checkout().then(workspace => {
+      symbols.startReview({ workspace, config, diff, fullDiff, signal: stop.signal, deadline }, true);
+      return workspace;
+    });
+    const repoContext = await fetchRepoContext(target.octokit, target.owner, target.repo, target.baseRef, diff.files.map(f => f.path), config.closed_paths);
+    const { memoryLoadStatus, memoryLoadError, memorySkip, fixRates, store } = await loadRunMemory(octokit, config, owner, repo, prNumber);
     const digest = changeDigest(fullDiff);
     const countsTowardCap = !options.draft && isNewChange({ commitSha, changeDigest: digest }, recap.priorRounds.at(-1));
 
     const { openThreads, fileContents, leftOutFiles } = await collectOpenThreads(target, recap, diff, lockfiles, prAuthorLogin, config.closed_paths);
     const [{ interRoundDiff, priorChange, linkedIssues, relatedWork, staticSignals, staticAnalysis }, workspace] = await Promise.all([
       collectRoundSignals(target, config, recap, diff, fullDiff, lockfiles, prContext),
-      fetchToolWorkspace(target, [clients.reviewer, clients.judge, ...(clients.reviewerByModel?.values() ?? [])], config.exclude_paths, config.closed_paths),
+      early ?? checkout(),
     ]);
 
     const run: ReviewRun = {
@@ -2529,9 +2538,8 @@ async function runFullReview(
     };
 
     if (failed) await markFailedProgressSuperseded(octokit, owner, repo, failed, commitSha);
-    // Counted from the start of the action, which is as close to the job's start as a step can see.
-    const deadline = Date.now() - process.uptime() * 1000 + ROUND_TIME_MS;
     const stage = await reviewRound(run, clients, {
+      symbols,
       checkpoint: async () => {
         stop.signal.throwIfAborted();
         await assertHeadUnchanged(octokit, owner, repo, prNumber, commitSha, target.closedAtStart);
@@ -2673,6 +2681,7 @@ async function runFullReview(
   } finally {
     progress.stopHeadWatch();
     stop.release();
+    await symbols.close();
     if (checkReport) await completeReviewCheck(check, checkReport);
   }
 }

@@ -2694,7 +2694,7 @@ export interface MemoryProfile {
   /** Largest 128 calls by the simultaneous memory of their CLI process trees, including per-call tools. */
   calls: { callId: number; atMs: number; bytes: number; processes: number }[];
   /** Time the planner and setup did not cover is waitMs. The worker has exited when parentBytes is read. */
-  analysis?: { mode: 'worker' | 'inline' | 'fallback'; durationMs: number; waitMs: number; parentBytes: number; workerPeakBytes?: number };
+  analysis?: { mode: 'worker' | 'inline' | 'fallback'; durationMs: number; leadMs?: number; waitMs: number; parentBytes: number; workerPeakBytes?: number };
   checkSchedule?: CheckScheduleProfile;
   /** CLI calls requesting shared tools, with the sum of time waiting for their registrations. */
   toolSessions?: { shared: number; fallback: number; registrationMs: number };

@@ -79,7 +79,8 @@ without durations as missing. Calls without step telemetry supply no steps.
   `cgroupAnonBytes` and `cgroupFileBytes` refer to the sampled peak.
 - For profiles, compare `maxGapMs`, `samplingMs`, role `byteSeconds` and `largestEverBytes`.
   `proportionalBytes` counts only complete readings at the sampled tree peak.
-  `analysisMs` is the total time to list uses, and `analysisWaitMs` the time still spent
+  `analysisMs` is the total time to list uses, `analysisLeadMs` the time from launch until the review pipeline starts,
+  and `analysisWaitMs` the time still spent
   waiting for them when setup has finished. The `analysis` object of a
   build gives these readings per mode (`worker`, `inline`, `fallback`). Compare its
   `afterAnalysisBytes` across modes and the separate `analysisWorkerPeakBytes` with the
