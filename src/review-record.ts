@@ -16,7 +16,12 @@ export function formatReviewRecord(context: RoundContext, room: number = Infinit
   const json = reviewRecordJson(context);
   const plain = `<!-- manki-context: ${sanitizeHtmlCommentJson(json)} -->`;
   if (plain.length <= room) return plain;
-  return `<!-- manki-context-gzip: ${gzipSync(json).toString('base64')} -->`;
+  const wrap = (bytes: Buffer) => `<!-- manki-context-gzip: ${bytes.toString('base64')} -->`;
+  const normal = wrap(gzipSync(json));
+  if (normal.length <= room || room <= 0) return normal;
+  // Spend more time on compression only when it can save a cut to the record.
+  const tighter = wrap(gzipSync(json, { level: 8 }));
+  return tighter.length <= room ? tighter : normal;
 }
 
 /** Returns the round context gzip compressed and base64 encoded, as a compressed round record holds it. */

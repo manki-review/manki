@@ -74,6 +74,16 @@ describe('formatReviewRecord', () => {
     expect(record.length).toBeLessThan(plain.length / 10);
     expect(formatReviewRecord(ctx, plain.length)).toBe(plain);
     expect(extractReviewRecords(`Review text.\n\n${record}\n\nReviewed.`).records.map(r => JSON.parse(r))).toEqual([ctx]);
+
+    const summary = Array.from({ length: 2000 }, (_, i) => `Review ${i % 43} at src/file-${i % 29}.ts:${i}`).join('\n');
+    const large = makeRoundContext(2, { judge: { summary } });
+    const [json] = extractReviewRecords(formatReviewRecord(large)).records;
+    const normal = `<!-- manki-context-gzip: ${gzipSync(json).toString('base64')} -->`;
+    const tighter = `<!-- manki-context-gzip: ${gzipSync(json, { level: 8 }).toString('base64')} -->`;
+    expect(tighter.length).toBeLessThan(normal.length);
+    expect(formatReviewRecord(large, normal.length)).toBe(normal);
+    expect(formatReviewRecord(large, tighter.length)).toBe(tighter);
+    expect(formatReviewRecord(large, tighter.length - 1)).toBe(normal);
   });
 
   it('redacts registered secrets, also ones JSON would escape, and GitHub tokens before compressing', () => {
