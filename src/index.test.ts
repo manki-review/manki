@@ -3370,6 +3370,22 @@ describe('runFullReview orchestration', () => {
         expect(start).toHaveBeenCalledTimes(2);
         expect(close.mock.contexts).toContain(start.mock.contexts[1]);
         expect(reviewModule.runReview).toHaveBeenCalledTimes(1);
+
+        // The off switch fetches the checkout only once the context is read, and leaves the analysis to the review.
+        process.env.MANKI_SYMBOL_WORKER = '0';
+        jest.mocked(fetchWorkspace).mockClear();
+        jest.mocked(fetchWorkspace).mockResolvedValueOnce('/work/later');
+        let fetchedDuringContext: number | undefined;
+        jest.mocked(ghUtils.fetchRepoContext).mockImplementationOnce(async () => {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          fetchedDuringContext = jest.mocked(fetchWorkspace).mock.calls.length;
+          return { text: '', files: [] };
+        });
+        await callRunFullReview();
+        expect(fetchedDuringContext).toBe(0);
+        expect(fetchWorkspace).toHaveBeenCalledTimes(1);
+        expect(start).toHaveBeenCalledTimes(2);
+        expect(jest.mocked(reviewModule.runReview).mock.calls[1][1].workspace).toBe('/work/later');
       } finally {
         env.restore();
         start.mockRestore();
