@@ -5,6 +5,7 @@ import { createConnection } from 'net';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
+import * as core from '@actions/core';
 import * as napi from '@ast-grep/napi';
 import go from '@ast-grep/lang-go';
 import python from '@ast-grep/lang-python';
@@ -430,6 +431,18 @@ describe('Manki tool server', () => {
       expect(spawn).toHaveBeenCalledTimes(1);
       expect(existsSync(sessionDir)).toBe(false);
       expect((await toolSession(command)).command).toBe(command);
+
+      const warning = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      const compile = jest.spyOn(childProcess, 'execFile').mockImplementation(((_file: string, _args: string[], _options: object, done: (error: Error) => void) =>
+        done(Object.assign(new Error('failed'), { code: 1 }))) as never);
+      try {
+        expect((await withReviewTools(() => toolSession(command))).command).toBe(command);
+        expect(warning.mock.calls).toEqual([[expect.stringContaining('could not build the relay with /usr/bin/cc, code 1')]]);
+        expect(fs.readdirSync(temp)).toEqual([]);
+      } finally {
+        compile.mockRestore();
+        warning.mockRestore();
+      }
 
       // Even short-looking names can exceed sun_path in bytes. A lost broker must invalidate an active session.
       process.env.RUNNER_TEMP = join(temp, 'é'.repeat(30));

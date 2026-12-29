@@ -791,6 +791,7 @@ describe('tool sessions', () => {
     expect((await sharedTools.toolSession(command)).command).toBe(command);
 
     const env = process.env;
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     const warning = jest.spyOn(core, 'warning').mockImplementation(() => {});
     try {
       process.env = { ...env, MANKI_SHARED_TOOLS: '0', MANKI_SEARCH_WORKER: '0' };
@@ -804,9 +805,13 @@ describe('tool sessions', () => {
       });
       expect(warning.mock.calls).toEqual([[expect.stringMatching(/search worker is disabled.*Using separate tool servers/)]]);
       delete process.env.MANKI_SEARCH_WORKER;
-      expect((await sharedTools.withReviewTools(call)).command).toBe(command);
-      expect(warning).toHaveBeenLastCalledWith(expect.stringContaining(process.platform === 'linux' ? 'missing tool-broker.js' : 'require Linux'));
+      for (const [value, reason] of [['linux', 'missing tool-broker.js'], ['darwin', 'require Linux']]) {
+        Object.defineProperty(process, 'platform', { ...platform, value });
+        expect((await sharedTools.withReviewTools(call)).command).toBe(command);
+        expect(warning).toHaveBeenLastCalledWith(expect.stringContaining(reason));
+      }
     } finally {
+      Object.defineProperty(process, 'platform', platform);
       process.env = env;
       warning.mockRestore();
     }
