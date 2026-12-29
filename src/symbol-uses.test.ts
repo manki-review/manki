@@ -523,6 +523,8 @@ describe('listUsesOutsideDiff', () => {
           if (process.env.GITHUB_TOKEN || !process.env.RUNNER_TEMP || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
             || options.fullDiff.files.length !== 2 || diff.files.length !== 1 || !workspace) process.exit(2);
           console.log('listed uses');
+          console.log('::warning::a\\u2028::add-mask::x');
+          process.stdout.write('no newline');
           console.error('skipped a file');
           process.send({ uses: {
             section: '', finderSection: '', readingSection: '', siblings: { fields: [], implementations: [] },
@@ -539,7 +541,7 @@ describe('listUsesOutsideDiff', () => {
         expect(await analysis.read()).toMatchObject({
           record: { failed: 'partial search' }, changes: [], items: [], removedTests: [{ file: 'gen/api.ts', start: 1, end: 4 }],
         });
-        expect(out).toHaveBeenCalledWith('listed uses\n');
+        for (const line of ['listed uses\n', '::warning::a\u2028::add-mask::x\n', 'no newline\n']) expect(out).toHaveBeenCalledWith(line);
         expect(err).toHaveBeenCalledWith('skipped a file\n');
       } finally {
         out.mockRestore();

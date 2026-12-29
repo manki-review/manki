@@ -1,7 +1,6 @@
 import { fork } from 'child_process';
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { createInterface } from 'readline';
 
 import * as core from '@actions/core';
 
@@ -59,7 +58,13 @@ function inChild(file: string, input: AnalysisRequest, signal: AbortSignal): Pro
     child.on('error', () => fail(child.pid === undefined ? 'could not start' : 'worker communication failed'));
     // An inherited stream would bypass the writers that keep the output of `--json` clean and silence hold-out cases.
     for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
-      if (input) createInterface({ input }).on('line', line => { output.write(`${line}\n`); });
+      let rest = '';
+      // `readline` also splits at U+2028 and U+2029, which would let text inside one command start a line of its own.
+      input?.setEncoding('utf8').on('data', (chunk: string) => {
+        const lines = (rest + chunk).split('\n');
+        rest = lines.pop()!;
+        for (const line of lines) output.write(`${line}\n`);
+      }).on('end', () => { if (rest) output.write(`${rest}\n`); });
     }
     child.on('message', value => {
       if (signal.aborted || child.killed) return;
