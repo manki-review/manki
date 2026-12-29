@@ -12,7 +12,7 @@ import { isDiffLocation, locationFile, locationLines, shownLines } from './refut
 import { fetchedRelatedRepos } from './related-repos';
 import { parseProof } from './review';
 import { leadingRelatedCitation, MAX_QUOTED_RANGE } from './static-signals';
-import { DiffFile, ParsedDiff, RelatedRepoTools, ReplyStatementRecord, UncheckedReason } from './types';
+import { DiffFile, ParsedDiff, RelatedRepoTools, ReplyStatementRecord, SplitCheck, UncheckedReason } from './types';
 import { redactSecrets, safeTruncate, sanitizeTokens } from './utils';
 
 type Octokit = ReturnType<typeof getOctokit>;
@@ -66,6 +66,11 @@ function unsettledAnswer(scope: FixScope, thread: ThreadState): string {
   const why = unprovenFix(scope, thread);
   if (thread === 'open' && reviewable) return `**Not settled yet: the next review ${rebased ? '' : 'after a push '}checks the fix.** ${why}`;
   return guarded && thread === 'open' ? `**Not settled yet.** ${why}` : unsettledLead(thread, why);
+}
+
+/** Returns the line that leads a reply that `says` shows no finished split: the bold state, then `says`. A review can still settle an open split thread. */
+function unsettledSplit(says: string, thread: ThreadState): string {
+  return thread === 'open' ? `**Not settled yet: the next review checks the split.** ${says}` : unsettledLead(thread, says);
 }
 
 /** How many raw proof entries of the model the reply record keeps, and how much of each. */
@@ -130,6 +135,8 @@ export interface ReplySources {
    * A "Fixed" counts only when its proof cites a line one of these adds. Unset when that change could not be read.
    */
   changedSincePosted?: readonly DiffFile[];
+  /** Set on the thread of a proposed split, which is tied to no file. It decides a "Fixed" or "FixedElsewhere" there in place of a cited line. */
+  split?: SplitCheck;
 }
 
 /** What Manki's own look at the PR description showed: the text it holds, or the text it does not hold in any letter case. */
@@ -328,10 +335,11 @@ function checkStatement(entry: Record<string, unknown>, quote: string, sources: 
  * "Outcome. text", or for an "Unverified." the model's text with the line that leads it, and the statements whose quote
  * is in `developerReply`.
  *
- * An outcome can only become "Unverified.", never anything else: when the answer is not the JSON asked for, when a
+ * An outcome can only become "Unverified.": when the answer is not the JSON asked for, when a
  * "Withdrawn" has no line of the PR's own repository in `proof`, and when a "Fixed" cites no line there that
  * `changedSincePosted` adds. A "FixedElsewhere" is "Unverified." too, with `fixedIn` set when `developerReply` names that
- * pull request, for `checkFixedElsewhere` to confirm. No statement's status changes the outcome.
+ * pull request, for `checkFixedElsewhere` to confirm. The one exception is the thread of a proposed split, where `sources.split` alone
+ * turns either of these two into "Fixed." or "Unverified.". No statement's status changes the outcome.
  */
 export function checkReply(content: string, developerReply: string, sources: ReplySources): CheckedReply {
   const unreadable: CheckedReply = { text: '', unsettled: thread => unsettledLead(thread, UNREADABLE_ANSWER), outcome: 'Unverified', needsAnswer: true, cited: [], answer: '', proof: [], statements: [], unchecked: 0, dropped: 0 };
@@ -355,19 +363,20 @@ export function checkReply(content: string, developerReply: string, sources: Rep
   const statements = [...quoted].slice(0, MAX_REPLY_STATEMENTS).map(([quote, entry]) => checkStatement(entry, quote, sources));
 
   const { own } = shownPlaces(parsed.proof, sources);
+  const split = outcome === 'Fixed' || outcome === 'FixedElsewhere' ? sources.split : undefined;
   // A fix is a change, so only a line the PR changed since the thread was posted can show one.
-  const unproven = outcome === 'Withdrawn' ? own.length === 0 : outcome === 'Fixed' && !own.some(at => citesChangedLine(at, sources.changedSincePosted));
+  const unproven = split ? !split.done : outcome === 'Withdrawn' ? own.length === 0 : outcome === 'Fixed' && !own.some(at => citesChangedLine(at, sources.changedSincePosted));
   // Only a pull request the developer's own words name is checked, so the model cannot pick one.
-  const fixedIn = outcome === 'FixedElsewhere' && sources.repo && typeof parsed.fixed_in === 'number' && parsed.fixed_in !== sources.pr && namedPullRequests(developerReply, sources.repo).includes(parsed.fixed_in)
+  const fixedIn = !split && outcome === 'FixedElsewhere' && sources.repo && typeof parsed.fixed_in === 'number' && parsed.fixed_in !== sources.pr && namedPullRequests(developerReply, sources.repo).includes(parsed.fixed_in)
     ? parsed.fixed_in : undefined;
   // A fix in another pull request stays unconfirmed until `checkFixedElsewhere` confirms it.
-  const settled: AnswerOutcome = unproven || outcome === 'FixedElsewhere' ? 'Unverified' : outcome;
+  const settled: AnswerOutcome = split?.done ? 'Fixed' : unproven || outcome === 'FixedElsewhere' ? 'Unverified' : outcome;
   const why = unproven ? `I could not point to a line of this repository that shows ${outcome === 'Fixed' ? 'the fix' : 'the finding is wrong'}.`
     : outcome === 'FixedElsewhere' ? NO_FIXING_PR : '';
   const fixScope = unproven && outcome === 'Fixed' ? sources.fixScope : undefined;
   return {
-    text: settled === 'Unverified' ? answer : `${settled}. ${answer}`,
-    ...(settled === 'Unverified' && { unsettled: (thread: ThreadState) => fixScope ? unsettledAnswer(fixScope, thread) : unsettledLead(thread, why) }),
+    text: settled === 'Unverified' ? answer : `${settled}. ${split ? `${split.says} ` : ''}${answer}`,
+    ...(settled === 'Unverified' && { unsettled: (thread: ThreadState) => split ? unsettledSplit(split.says, thread) : fixScope ? unsettledAnswer(fixScope, thread) : unsettledLead(thread, why) }),
     outcome: settled,
     modelOutcome: outcome,
     needsAnswer: parsed.needs_answer !== false,

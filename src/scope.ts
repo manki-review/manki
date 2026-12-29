@@ -4,12 +4,12 @@ import { addedLines, countChangedLines, hunkHas, removedOldLines } from './diff'
 import { LinkedIssue, splitDescription, titleToSlug } from './github';
 import { extractJSON } from './json';
 import { LLMClient, SendMessageOptions } from './providers';
-import { codeDigest, isDiffLocation, restsOnSameCode, shownLines } from './refute';
-import { PreviousFinding } from './recap';
+import { codeDigest, isDiffLocation, locationFile, restsOnSameCode, shownLines } from './refute';
+import { PreviousFinding, RecapState } from './recap';
 import { repoTools } from './related-repos';
 import { buildReviewerUserMessage, parseLocation, parseProof } from './review';
 import { ChangedItem, firstAtOrAfter, TEST_PATH, touchedLines, UsesOutsideDiff } from './symbol-uses';
-import { agreedOutcome, confirmsAll, DiffFile, DiffHunk, Finding, ParsedDiff, PrContext, Refutation, RoundContext, RoundScope, SCOPE_DOUBT_TITLE, SCOPE_READER_NAME, SCOPE_SPLIT_TITLE, ScopeTopic, SplitFile } from './types';
+import { agreedOutcome, confirmsAll, DiffFile, DiffHunk, Finding, ParsedDiff, PrContext, Refutation, RoundContext, RoundScope, SCOPE_DOUBT_TITLE, SCOPE_READER_NAME, SCOPE_SPLIT_TITLE, ScopeTopic, SplitCheck, SplitFile } from './types';
 import { digestOf, jsonOnlyReply, safeTruncate, sendWithParseRetry } from './utils';
 import { UNTRUSTED_CONTENT_RULE, WRITING_RULES } from './writing-rules';
 
@@ -382,6 +382,23 @@ export function placeScopeWarning(warning: Finding, purpose: string | undefined,
   if (!purpose || !raised?.scope?.purpose || raised.scope.purpose === purpose) return undefined;
   const { severity, recordedGrade, peakGrade, gradeUnknown } = settled;
   return { ...warning, answeredIn: { threadId: settled.threadId!, answer: settled.answer ?? '', grade: { severity, ...(recordedGrade && { recordedGrade }), ...(peakGrade && { peakGrade }), ...(gradeUnknown && { gradeUnknown }) } } };
+}
+
+/**
+ * Returns whether `diff`, the PR's whole diff, shows that the author made the split the latest round proposed: files of
+ * exactly one proposed PR are left in it. The scope reader reads the PR text, which can talk it out of a split, so its
+ * later silence shows nothing. Two proposed PRs that share a file both count as left while the PR changes that file.
+ */
+export function checkSplit({ priorRounds, priorRoundsIncomplete }: Pick<RecapState, 'priorRounds' | 'priorRoundsIncomplete'>, diff: ParsedDiff | undefined): SplitCheck {
+  const split = [...priorRounds].sort((a, b) => b.meta.round - a.meta.round).find(r => r.scope?.split)?.scope?.split;
+  if (priorRoundsIncomplete || !split || !diff) return { done: false, says: 'I could not compare this PR with the proposed split.' };
+  const changed = new Set([...diff.files.flatMap(f => (f.oldPath ? [f.path, f.oldPath] : [f.path])), ...bareFiles(diff)]);
+  // The range is cut without `namedPart`, which knows only files that are still in the diff.
+  const isLeft = (part: ScopeTopic) => part.files.some(f => changed.has(f) || changed.has(locationFile(f)));
+  const numbers = (left: boolean) => split.flatMap((part, i) => (isLeft(part) === left ? [`PR ${i + 1}`] : []));
+  const left = numbers(true);
+  if (left.length === 1) return { done: true, says: `This PR no longer changes any file of the proposed ${numbers(false).join(' or ')}.` };
+  return { done: false, says: left.length > 0 ? `This PR still changes files of the proposed ${left.join(' and ')}.` : 'This PR changes no file of the proposed split.' };
 }
 
 export interface DoubtCheck {

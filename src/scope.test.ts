@@ -6,7 +6,7 @@ import * as core from '@actions/core';
 
 import { parsePRDiff } from './diff';
 import { LLMClient } from './providers';
-import { confirmDoubt, runScopeReader, scopeWarnings } from './scope';
+import { checkSplit, confirmDoubt, runScopeReader, scopeWarnings } from './scope';
 import { makeRoundContext } from './test-utils';
 import { Finding, Refutation, SCOPE_DOUBT_TITLE, SCOPE_SPLIT_TITLE, SplitFile } from './types';
 
@@ -420,6 +420,34 @@ describe('scopeWarnings', () => {
       'And 2 more files.',
     ].join('\n'));
     expect(byItem.split).toHaveLength(2);
+  });
+});
+
+describe('checkSplit', () => {
+  const pathsDiff = (...paths: string[]) => parsePRDiff(paths.map(p => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -1,1 +1,1 @@\n-a\n+b\n`).join(''));
+  const raised = makeRoundContext(1, { scope: { split: SPLIT, warned: true } });
+  // What a later round reads never counts, since the PR text can talk the reader out of a split.
+  const silent = makeRoundContext(2, { scope: { topics: [SPLIT[0]] } });
+  const shared = makeRoundContext(1, { scope: { split: [{ name: 'A', files: ['src/dates.ts:1-9', 'src/a.ts'] }, { name: 'B', files: ['src/dates.ts:40-60'] }] } });
+  const three = makeRoundContext(3, { scope: { split: [...SPLIT, { name: 'Docs', files: ['docs/x.md'] }] } });
+  const renamed = parsePRDiff('diff --git a/src/cli.ts b/src/flags.ts\nsimilarity index 90%\nrename from src/cli.ts\nrename to src/flags.ts\n--- a/src/cli.ts\n+++ b/src/flags.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n');
+  const bare = { files: [], binarySkipped: [{ path: 'src/cli.ts', changeType: 'modified' as const }] } as unknown as ReturnType<typeof parsePRDiff>;
+  const UNREAD = 'I could not compare this PR with the proposed split.';
+
+  it.each<[string, Parameters<typeof checkSplit>[0], Parameters<typeof checkSplit>[1], boolean, string]>([
+    ['one part left, next to a new file', { priorRounds: [raised, silent] }, pathsDiff('src/dates.ts', 'src/new.ts'), true, 'This PR no longer changes any file of the proposed PR 2.'],
+    ['the other part left, by a file without lines', { priorRounds: [raised] }, bare, true, 'This PR no longer changes any file of the proposed PR 1.'],
+    ['the other part left, under a new name', { priorRounds: [raised] }, renamed, true, 'This PR no longer changes any file of the proposed PR 1.'],
+    ['one of three parts left', { priorRounds: [raised, three] }, pathsDiff('src/cli.ts'), true, 'This PR no longer changes any file of the proposed PR 1 or PR 3.'],
+    ['both parts left, though a later round proposed no split', { priorRounds: [raised, silent] }, pathsDiff('src/dates.ts', 'src/cli.ts'), false, 'This PR still changes files of the proposed PR 1 and PR 2.'],
+    ['two parts left of the latest split', { priorRounds: [raised, three] }, pathsDiff('src/dates.ts', 'docs/x.md'), false, 'This PR still changes files of the proposed PR 1 and PR 3.'],
+    ['a file two parts share', { priorRounds: [shared] }, pathsDiff('src/dates.ts'), false, 'This PR still changes files of the proposed PR 1 and PR 2.'],
+    ['no part left', { priorRounds: [raised] }, pathsDiff('src/new.ts'), false, 'This PR changes no file of the proposed split.'],
+    ['no recorded split', { priorRounds: [silent] }, pathsDiff('src/dates.ts'), false, UNREAD],
+    ['a round record that could not be read', { priorRounds: [raised], priorRoundsIncomplete: true }, pathsDiff('src/dates.ts'), false, UNREAD],
+    ['no diff', { priorRounds: [raised] }, undefined, false, UNREAD],
+  ])('compares the PR with the latest proposed split: %s', (_name, rounds, prDiff, done, says) => {
+    expect(checkSplit(rounds, prDiff)).toEqual({ done, says });
   });
 });
 

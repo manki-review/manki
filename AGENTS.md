@@ -65,7 +65,7 @@ At run time, `runReview` in `src/review.ts` calls dedup before the judge:
 - `src/compare.ts`: sibling comparisons (`runComparisons`) on the questions `listUsesOutsideDiff` (`src/symbol-uses.ts`) finds, related repo checks (`runRelatedChecks`) on the counterparts `listRelatedUses` finds, and pattern checks (`runPatternChecks`) on the added structure `listUsesOutsideDiff` lists.
 - `src/pr-claims.ts`: the claims of the PR text (`extractPrClaims`) and the check of each one (`runClaimChecks`), on the loop of checks with repository tools (`checkEach`).
 - `src/fixes.ts`: the fixes of the diff (`listFixes`) and the root cause check of each one (`runFixChecks`).
-- `src/scope.ts`: the scope reader (`runScopeReader`), the code checks of its answer and the warnings `review.scope_blocks` posts (`scopeWarnings`).
+- `src/scope.ts`: the scope reader (`runScopeReader`), the code checks of its answer, the warnings `review.scope_blocks` posts (`scopeWarnings`) and the check that the PR was split (`checkSplit`).
 - `src/dependency-sources.ts`: reading a dependency's published source at the version the PR uses (`dependencyLoader`), with one module per registry in `src/registries/` and unpacking with node-tar in `src/archive.ts`.
 - `src/sweep.ts`: with `review.sweep`, one search of the diff per kept finding the setting names (`startsSweep`) for other instances of its defect class (`runSweeps`).
 - `src/memory.ts`: the memory store (`openMemoryStore`), through the token service or a repo's own `memory.repo`. `src/memory-entries.ts`: the hash of an entry's cited lines (`hashCitedLines`) and the write-time check of a new entry (`saveMemory`).
