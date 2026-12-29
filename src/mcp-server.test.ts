@@ -14,6 +14,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
+import { GlobFilter } from './glob-filter';
 import { createMcpServer, findLines, globRepo, grepRepo, McpServerOptions, readClosedCalls, runMcpServer } from './mcp-server';
 import { cratesIo } from './registries/crates';
 import * as searchWorker from './search-worker';
@@ -169,6 +170,46 @@ describe('Manki tool server', () => {
     const abort = AbortSignal.abort(new Error('session closed'));
     await expect(grepRepo(repo, { text: 'unwrap' }, abort)).rejects.toThrow('session closed');
     await expect(globRepo(repo, { pattern: '*.rs' }, abort)).rejects.toThrow('session closed');
+
+    const helper = join(base, 'match.cjs');
+    writeFileSync(helper, [
+      "const { parentPort, workerData } = require('worker_threads');",
+      "if (workerData.pattern === 'wait') setInterval(() => {}, 1000);",
+      "else if (workerData.pattern === 'exit') process.exit(2);",
+      'else parentPort.postMessage(workerData.files);',
+    ].join('\n'));
+    const matcher = new GlobFilter(helper);
+    const active = new AbortController();
+    const queued = new AbortController();
+    const request = { pattern: 'wait', options: {}, files: ['a.ts'] };
+    await expect(matcher.filter(request, abort)).rejects.toThrow('session closed');
+    const first = matcher.filter(request, active.signal);
+    const second = matcher.filter(request, queued.signal);
+    const third = matcher.filter({ ...request, pattern: 'exit' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    queued.abort(new Error('cancel queued'));
+    await expect(second).rejects.toThrow('cancel queued');
+    active.abort(new Error('cancel active'));
+    await expect(first).rejects.toThrow('cancel active');
+    await expect(third).rejects.toThrow('stopped without a result');
+    await expect(matcher.filter({ ...request, pattern: '*.ts' })).resolves.toEqual(request.files);
+
+    const shared = await connect(repo, { fileTools: true, sharedProcess: true });
+    try {
+      const searches: [string, Record<string, unknown>][] = [
+        ['glob', { pattern: '**/*.{ts,rs}' }],
+        ['glob', { pattern: '*.ts', path: 'src' }],
+        ['grep', { text: 'unwrap', glob: '*.rs' }],
+        ['grep', { text: 'console.log', glob: '**/*.ts' }],
+        ['grep', { text: 'no match', glob: 'a'.repeat(201) }],
+      ];
+      await Promise.all(searches.map(async ([name, args]) => {
+        expect(await call(shared, name, args)).toEqual(await call(fileClient, name, args));
+      }));
+    } finally {
+      await shared.close();
+    }
+
     expect(await call(fileClient, 'read_file', { path: 'src/a.ts' })).toEqual({ text: '1\tconst x = 2;\n2\tconsole.log(x);\n3\t', isError: false });
     expect((await call(fileClient, 'read_file', { path: 'src/a.ts', offset: 2, limit: 1 })).text).toBe('2\tconsole.log(x);\n[1 more lines, read on with offset 3]');
     // A read longer than the output cap stops early and still says where to read on.
@@ -359,7 +400,7 @@ describe('Manki tool server', () => {
     const start = childProcess.fork;
     const exists = fs.existsSync;
     const files = jest.spyOn(fs, 'existsSync').mockImplementation(path =>
-      path === join(__dirname, 'tool-broker.js') || path === join(__dirname, 'search-worker.js') || exists(path));
+      path === join(__dirname, 'tool-broker.js') || path === join(__dirname, 'search-worker.js') || path === join(__dirname, 'glob-filter.js') || exists(path));
     const spawn = jest.spyOn(childProcess, 'fork').mockImplementation((file, args, options) => {
       expect(file).toBe(join(__dirname, 'tool-broker.js'));
       return start(join(__dirname, 'tool-broker-main.ts'), args, { ...options, execArgv: ['--require', require.resolve('tsx/cjs')] });
@@ -377,6 +418,8 @@ describe('Manki tool server', () => {
         try {
           await client.connect(new StdioClientTransport({ ...session.command, env: {} }));
           expect((await call(client, 'read_file', { path: 'src/a.ts' })).text).toContain('const x = 2');
+          expect((await call(client, 'glob', { pattern: '*.rs' })).text).toBe('src/b.rs');
+          expect((await call(client, 'grep', { text: 'unwrap', glob: '*.rs' })).text).toContain('src/b.rs:2:');
         } finally {
           await client.close();
         }

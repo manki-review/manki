@@ -13,6 +13,7 @@ import { AST_GREP_FAMILIES, AstGrepApi, loadAstGrep } from './ast-grep';
 import { findClosedPattern, findExcludePattern } from './diff';
 import { dependencyLoader, DependencyLoaderOptions } from './dependency-sources';
 import { fenceText } from './fence';
+import { GlobFilter } from './glob-filter';
 import { relatedRepoLoader, RelatedRepoPending } from './related-repos';
 import { closeSearches, runSearch } from './search-worker';
 import { astGrepSearch, capOutput, inOneTurn, MAX_FILE_BYTES, MAX_FILES, MAX_MATCHES, MAX_OUTPUT_CHARS, resolveInRoot, SearchStats, walkFiles } from './structural-search';
@@ -222,17 +223,17 @@ const MAX_GLOB_CHARS = 200;
 const MAX_GLOB_ALTERNATIVES = 100;
 
 /**
- * Compiles a glob once for a whole search. Refuses a long glob, nested braces, a brace range such as `{1..9}`, and braces
+ * Validates a glob once for a whole search. Refuses a long glob, nested braces, a brace range such as `{1..9}`, and braces
  * that expand into more than `MAX_GLOB_ALTERNATIVES` patterns, since each of them can make a huge regular expression.
  */
-function compileGlob(pattern: string): Minimatch {
+function globOptions(pattern: string) {
   if (pattern.length > MAX_GLOB_CHARS) throw new Error(`the glob is longer than ${MAX_GLOB_CHARS} characters`);
   const alternatives = (pattern.match(/\{[^{}]*\}/g) ?? []).reduce((n, group) => n * group.split(',').length, 1);
   if (/\{[^}]*\{|\{[^}]*\.\.[^}]*\}/.test(pattern) || alternatives > MAX_GLOB_ALTERNATIVES) {
     throw new Error(`the glob expands into more than ${MAX_GLOB_ALTERNATIVES} patterns, nests braces or uses a brace range`);
   }
   // Extglobs such as `+(a|aa)+(a|aa)b` compile to nested quantifiers that backtrack for ages on a long file name.
-  return new Minimatch(pattern, { dot: true, matchBase: !pattern.includes('/'), noext: true });
+  return { dot: true, matchBase: !pattern.includes('/'), noext: true };
 }
 
 export interface GrepArgs {
@@ -256,7 +257,8 @@ export interface LineSearch {
 
 /** Finds each line under `path` that contains `text`. Matches plain text, not a regular expression, and starts no process. */
 export function findLines(root: string, args: GrepArgs): LineSearch {
-  return inOneTurn(searchLines(root, args));
+  const listed = inOneTurn(searchFiles(root, args.path));
+  return inOneTurn(searchLines(listed, args));
 }
 
 /** Let other calls read files and deliver cancellation while a large directory is being searched. */
@@ -273,10 +275,20 @@ async function inTurns<T>(work: Generator<void, T>, signal?: AbortSignal): Promi
   }
 }
 
-function* searchLines(root: string, { text, path = '.', glob, ignoreCase = false, maxResults = 100 }: GrepArgs): Generator<void, LineSearch> {
+interface SearchFiles {
+  realRoot: string;
+  files: string[];
+  cut: boolean;
+}
+
+function* searchFiles(root: string, path = '.'): Generator<void, SearchFiles> {
   const realRoot = realpathSync(root);
-  const { files, cut } = yield* walkFiles(realRoot, resolveInRoot(root, path));
-  const filter = glob === undefined ? undefined : compileGlob(glob);
+  const listing = yield* walkFiles(realRoot, resolveInRoot(root, path));
+  return { realRoot, ...listing };
+}
+
+function* searchLines({ realRoot, files, cut }: SearchFiles, { text, glob, ignoreCase = false, maxResults = 100 }: GrepArgs): Generator<void, LineSearch> {
+  const filter = glob === undefined ? undefined : new Minimatch(glob, globOptions(glob));
   const needle = ignoreCase ? text.toLowerCase() : text;
   const limit = Math.min(maxResults, MAX_MATCHES);
   const matches: string[] = [];
@@ -300,8 +312,13 @@ function* searchLines(root: string, { text, path = '.', glob, ignoreCase = false
 }
 
 /** Returns each line under `path` that contains `text`, as `file:line: line`. Matches plain text, not a regular expression. */
-export async function grepRepo(root: string, args: GrepArgs, signal?: AbortSignal): Promise<string> {
-  const { matches, stopped, cut, skipped } = await inTurns(searchLines(root, args), signal);
+export async function grepRepo(root: string, args: GrepArgs, signal?: AbortSignal, worker?: GlobFilter): Promise<string> {
+  const listed = await inTurns(searchFiles(root, args.path), signal);
+  if (worker && args.glob !== undefined) {
+    listed.files = await worker.filter({ pattern: args.glob, options: globOptions(args.glob), files: listed.files }, signal);
+    args = { ...args, glob: undefined };
+  }
+  const { matches, stopped, cut, skipped } = await inTurns(searchLines(listed, args), signal);
   if (stopped) return capOutput(`${matches.join('\n')}\n[stopped at ${matches.length} matches]`);
   const notes = [
     ...(cut ? [`[the search stopped after ${MAX_FILES} files, so later files were not searched]`] : []),
@@ -316,24 +333,27 @@ export interface GlobArgs {
 }
 
 /** Returns the files under `path` whose path relative to the repository root matches the glob `pattern`. */
-export async function globRepo(root: string, args: GlobArgs, signal?: AbortSignal): Promise<string> {
-  return inTurns(matchingFiles(root, args), signal);
-}
-
-function* matchingFiles(root: string, { pattern, path = '.' }: GlobArgs): Generator<void, string> {
-  const glob = compileGlob(pattern);
-  const { files, cut } = yield* walkFiles(realpathSync(root), resolveInRoot(root, path));
-  const matched: string[] = [];
-  for (const file of files) {
-    yield;
-    if (glob.match(file)) matched.push(file);
-  }
+export async function globRepo(root: string, { pattern, path }: GlobArgs, signal?: AbortSignal, worker?: GlobFilter): Promise<string> {
+  signal?.throwIfAborted();
+  const options = globOptions(pattern);
+  const { files, cut } = await inTurns(searchFiles(root, path), signal);
+  const matched = worker ? await worker.filter({ pattern, options, files }, signal)
+    : await inTurns(matchingFiles(files, new Minimatch(pattern, options)), signal);
   const shown = matched.slice(0, MAX_GLOB_RESULTS);
   const notes = [
     ...(matched.length > shown.length ? [`[${matched.length - shown.length} more files]`] : []),
     ...(cut ? [`[the listing stopped after ${MAX_FILES} files]`] : []),
   ];
   return capOutput([shown.join('\n') || 'No files.', ...notes].join('\n'));
+}
+
+function* matchingFiles(files: string[], glob: Minimatch): Generator<void, string[]> {
+  const matched: string[] = [];
+  for (const file of files) {
+    yield;
+    if (glob.match(file)) matched.push(file);
+  }
+  return matched;
 }
 
 // GitHub's rules for an owner and a repository name.
@@ -520,6 +540,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
 export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi, inlineSearch, separateSearches, sharedProcess, searchProfile, dependencyOptions }: McpServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'manki', version: MANKI_VERSION });
   const closedPaths = closedPathsOf(root);
+  const globFilter = sharedProcess && fileTools ? new GlobFilter() : undefined;
   // Each call checks its own paths, charges its own step and resolves its own repo before a scan can be shared.
   const view = sharedProcess ? JSON.stringify([root, fileTools, related, closedPaths]) : server;
   let closedCalls = closedFile ? readClosedCalls(closedFile) : 0;
@@ -634,7 +655,7 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
         ...repoArg(fileTools),
       },
       annotations: READ_ONLY,
-    }, (args, { signal }) => readIn(args, dir => grepRepo(dir, args, signal)));
+    }, (args, { signal }) => readIn(args, dir => grepRepo(dir, args, signal, globFilter)));
     server.registerTool('glob', {
       description: 'Lists the files of the repository whose path matches a glob, such as `**/*.rs` or `src/net/*`.',
       inputSchema: {
@@ -643,7 +664,7 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
         ...repoArg(fileTools),
       },
       annotations: READ_ONLY,
-    }, (args, { signal }) => readIn(args, dir => globRepo(dir, args, signal)));
+    }, (args, { signal }) => readIn(args, dir => globRepo(dir, args, signal, globFilter)));
   }
   server.registerTool('git_history', {
     description: 'Lists the commits that changed a file or directory of the repository, newest first. With startLine, it follows only those lines and shows how each commit changed them.',

@@ -148,7 +148,7 @@ export async function withReviewTools<T>(run: () => Promise<T>): Promise<T> {
     unavailable('shared tools require Linux');
     return run();
   }
-  const missing = [BROKER, SOURCE, join(__dirname, 'search-worker.js')].find(file => !existsSync(file));
+  const missing = [BROKER, SOURCE, join(__dirname, 'search-worker.js'), join(__dirname, 'glob-filter.js')].find(file => !existsSync(file));
   if (missing) {
     unavailable(`missing ${basename(missing)}`);
     return run();

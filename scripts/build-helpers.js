@@ -20,6 +20,7 @@ const HELPERS = {
   'search-worker.js': 'src/search-worker-main.ts',
   'symbol-worker.js': 'src/symbol-worker-main.ts',
   'tool-broker.js': 'src/tool-broker-main.ts',
+  'glob-filter.js': 'src/glob-filter-main.ts',
 };
 
 /** Writes `source` to `file`, and refuses to replace a different file another bundle wrote there. */
