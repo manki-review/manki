@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import { createHash } from 'crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'path';
 import { promisify } from 'util';
 
@@ -9,17 +9,21 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Minimatch } from 'minimatch';
 import { z } from 'zod';
 
-import { AST_GREP_FAMILIES, AstGrepApi, languageOf, loadAstGrep } from './ast-grep';
+import { AST_GREP_FAMILIES, AstGrepApi, loadAstGrep } from './ast-grep';
 import { findClosedPattern, findExcludePattern } from './diff';
 import { dependencyLoader, DependencyLoaderOptions } from './dependency-sources';
 import { fenceText } from './fence';
 import { relatedRepoLoader, RelatedRepoPending } from './related-repos';
+import { closeSearches, runSearch } from './search-worker';
+import { astGrepSearch, capOutput, listFiles, MAX_FILE_BYTES, MAX_FILES, MAX_MATCHES, MAX_OUTPUT_CHARS, resolveInRoot, SearchStats } from './structural-search';
 import { writableOnlyByUs } from './tool-install';
 import { claimStep, stepCheck } from './tool-steps';
 import { RelatedRepoTools } from './types';
 import { safeJsonParse } from './utils';
 import { MANKI_VERSION } from './version';
 import { BASE_REF, baseReadsOf, closedPathsOf, gitEnv, WORKSPACE_DEPTH } from './workspace';
+
+export { resolveInRoot } from './structural-search';
 
 const execFileAsync = promisify(execFile);
 
@@ -44,39 +48,20 @@ export const READS_FILE_FLAG = '--reads-file';
 /** The argument before the file where the tool server counts the calls it refused because they named a closed path. */
 export const CLOSED_FILE_FLAG = '--closed-file';
 
+/** The argument that makes the tool server run structural searches in its own process instead of the search worker. */
+export const INLINE_SEARCH_FLAG = '--inline-search';
+
+/** The argument that makes the tool server write the readings of each structural search to `searchProfileFile`. It needs `CLOSED_FILE_FLAG`. */
+export const PROFILE_SEARCH_FLAG = '--profile-search';
+
+/** Returns the file beside `closedFile` where the tool server writes the readings of its structural searches. */
+export function searchProfileFile(closedFile: string): string {
+  return closedFile + '.search';
+}
+
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 1024 * 1024;
-const MAX_OUTPUT_CHARS = 20_000;
-const MAX_FILE_BYTES = 1024 * 1024;
-const MAX_FILES = 20_000;
 const MAX_COMMITS = 50;
-const MAX_MATCHES = 200;
-
-/** A file or directory inside the repository, as its real path and its path relative to the repository root. */
-interface RepoPath {
-  absolute: string;
-  relative: string;
-}
-
-/**
- * Resolves `path`, relative to `root` or absolute, to its real path. Refuses a path that does not exist, resolves
- * outside `root`, also through a symlink, or lies in `.git`.
- */
-export function resolveInRoot(root: string, path: string): RepoPath {
-  if (path.includes('\0')) throw new Error('the path holds a NUL character');
-  const realRoot = realpathSync(root);
-  let absolute: string;
-  try {
-    absolute = realpathSync(resolve(realRoot, path));
-  } catch {
-    throw new Error(`${path} does not exist in the repository`);
-  }
-  const rel = relative(realRoot, absolute);
-  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`${path} is outside the repository`);
-  if (rel === '.git' || rel.startsWith(`.git${sep}`)) throw new Error(`${path} is in .git, which the tools do not read`);
-  return { absolute, relative: rel === '' ? '.' : rel.split(sep).join('/') };
-}
-
 /** A file's text and its lines. The empty text after a final line break is no line. */
 export interface FileText {
   text: string;
@@ -98,35 +83,6 @@ export function readFileInRoot(root: string, path: string): FileText | 'too larg
   } catch {
     return undefined;
   }
-}
-
-/**
- * Returns the files under `dir`, as paths relative to `root`, and whether the walk stopped at `MAX_FILES`.
- * Skips `.git` and symlinks.
- */
-function listFiles(root: string, dir: RepoPath): { files: string[]; cut: boolean } {
-  if (statSync(dir.absolute).isFile()) return { files: [dir.relative], cut: false };
-  const files: string[] = [];
-  let cut = false;
-  const walk = (absolute: string): void => {
-    for (const name of readdirSync(absolute).sort()) {
-      if (files.length >= MAX_FILES) {
-        cut = true;
-        return;
-      }
-      const child = join(absolute, name);
-      const stat = lstatSync(child);
-      if (stat.isSymbolicLink() || (name === '.git' && absolute === root)) continue;
-      if (stat.isDirectory()) walk(child);
-      else if (stat.isFile()) files.push(relative(root, child).split(sep).join('/'));
-    }
-  };
-  walk(dir.absolute);
-  return { files, cut };
-}
-
-function capOutput(text: string): string {
-  return text.length <= MAX_OUTPUT_CHARS ? text : `${text.slice(0, MAX_OUTPUT_CHARS)}\n[output cut at ${MAX_OUTPUT_CHARS} characters]`;
 }
 
 /** Returns each path the file at `path` had in the history of the checkout at `root`, as git's rename detection follows it. */
@@ -172,53 +128,6 @@ export async function gitHistory(root: string, { path, startLine, endLine, maxCo
     ? `\n[The repository holds only the last ${WORKSPACE_DEPTH} commits of the PR head, so older history is missing.]`
     : '';
   return capOutput(stdout.trim() || 'No commits changed it.') + shallow;
-}
-
-export interface AstGrepArgs {
-  pattern: string;
-  language?: typeof AST_GREP_FAMILIES[number];
-  path?: string;
-  maxResults?: number;
-}
-
-/**
- * Returns each match of the structural `pattern` under `path` as `file:line: first line of the match`, with a note when
- * files were left out. A file the pattern does not parse for is skipped, and the search fails only when it fails on every file.
- */
-export async function astGrepSearch(root: string, api: AstGrepApi, { pattern, language, path = '.', maxResults = 50 }: AstGrepArgs): Promise<string> {
-  const realRoot = realpathSync(root);
-  const limit = Math.min(maxResults, MAX_MATCHES);
-  const { files, cut } = listFiles(realRoot, resolveInRoot(root, path));
-  const matches: string[] = [];
-  const notes: string[] = [];
-  let searched = 0;
-  let tooLarge = 0;
-  let firstError: unknown;
-  for (const file of files) {
-    const lang = languageOf(file);
-    if (!lang || (language && lang.family !== language)) continue;
-    const absolute = join(realRoot, file);
-    if (statSync(absolute).size > MAX_FILE_BYTES) {
-      tooLarge++;
-      continue;
-    }
-    let nodes;
-    try {
-      nodes = api.parse(lang.lang, readFileSync(absolute, 'utf-8')).root().findAll(pattern);
-    } catch (error) {
-      firstError ??= error;
-      continue;
-    }
-    searched++;
-    for (const node of nodes) {
-      matches.push(`${file}:${node.range().start.line + 1}: ${node.text().split('\n')[0].slice(0, 200)}`);
-      if (matches.length >= limit) return capOutput(`${matches.join('\n')}\n[stopped at ${limit} matches]`);
-    }
-  }
-  if (searched === 0 && firstError !== undefined) throw firstError;
-  if (cut) notes.push(`[the search stopped after ${MAX_FILES} files, so later files were not searched]`);
-  if (tooLarge > 0) notes.push(`[${tooLarge} files over ${MAX_FILE_BYTES / 1024} KB were not searched]`);
-  return capOutput([matches.join('\n') || 'No matches.', ...notes].join('\n'));
 }
 
 const MAX_READ_LINES = 2000;
@@ -562,6 +471,8 @@ export interface McpServerOptions {
   /** Where to count the calls refused because they named a path `closedPathsOf(root)` closes. A server adds to the count it finds. */
   closedFile?: string;
   loadApi?: () => Promise<AstGrepApi>;
+  inlineSearch?: boolean;
+  searchProfile?: string;
   /** How the server reads a dependency when `related` offers them. Tests set it to reach a registry of their own. */
   dependencyOptions?: DependencyLoaderOptions;
 }
@@ -574,7 +485,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
  * `repo_info`, which asks GitHub for a repository's public facts, and a `dependency` argument, which fetches a package
  * of the PR from its registry. A call that names a path of `root` that `closedPathsOf(root)` closes is refused and counted.
  */
-export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi = loadAstGrep, dependencyOptions }: McpServerOptions = {}): McpServer {
+export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi, inlineSearch, searchProfile, dependencyOptions }: McpServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'manki', version: MANKI_VERSION });
   const closedPaths = closedPathsOf(root);
   let closedCalls = closedFile ? readClosedCalls(closedFile) : 0;
@@ -720,7 +631,21 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
       ...repoArg(true),
     },
     annotations: READ_ONLY,
-  }, (args) => readIn(args, async dir => astGrepSearch(dir, await loadApi(), args)));
+  }, (args, { signal }) => readIn(args, async dir => {
+    const stats: SearchStats = { files: 0, bytes: 0, queueMs: 0 };
+    const inline = async () => astGrepSearch(dir, await (loadApi ?? loadAstGrep)(), args, stats);
+    const start = Date.now();
+    try {
+      return await (inlineSearch || loadApi ? inline() : runSearch(dir, args, stats, signal, inline));
+    } finally {
+      if (searchProfile) {
+        const numbers = [start, Math.max(0, Date.now() - start), stats.queueMs, stats.files, stats.bytes, stats.workerPeakBytes ?? 0];
+        try {
+          appendFileSync(searchProfile, numbers.join(',') + '\n');
+        } catch { /* an unreadable profile must not change the search */ }
+      }
+    }
+  }));
   server.registerTool('repo_info', {
     description: 'Tells whether a GitHub repository exists and is public, archived or a fork, and names its default branch. Reads no contents.',
     inputSchema: {
@@ -735,8 +660,9 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
  * Serves Manki's tools over stdin and stdout until the client disconnects. `args` are the repository root, then
  * `FILE_TOOLS_FLAG` for the file tools, `STEPS_FLAG` with a number for a step budget, `STEPS_DIR_FLAG` with the folder
  * that counts the steps, `RELATED_REPOS_FLAG` with the JSON of the related repos, `READS_FILE_FLAG` with the file for
- * their read counts and `CLOSED_FILE_FLAG` with the file that counts the calls refused for a closed path. Exits with an error on stderr when the arguments are wrong, the root is not a directory or the
- * server cannot start.
+ * their read counts, `CLOSED_FILE_FLAG` with the file that counts the calls refused for a closed path,
+ * `INLINE_SEARCH_FLAG` for structural searches without the worker and `PROFILE_SEARCH_FLAG` for their readings. Exits
+ * with an error on stderr when the arguments are wrong, the root is not a directory or the server cannot start.
  */
 export async function runMcpServer(args: string[]): Promise<void> {
   try {
@@ -753,7 +679,13 @@ export async function runMcpServer(args: string[]): Promise<void> {
     const stepsDir = stepsDirAt === -1 ? undefined : flags[stepsDirAt + 1];
     const closedAt = flags.indexOf(CLOSED_FILE_FLAG);
     const closedFile = closedAt === -1 ? undefined : flags[closedAt + 1];
-    await createMcpServer(root, { fileTools: flags.includes(FILE_TOOLS_FLAG), steps, stepsDir, related, readsFile, closedFile }).connect(new StdioServerTransport());
+    const searchProfile = closedFile && flags.includes(PROFILE_SEARCH_FLAG) ? searchProfileFile(closedFile) : undefined;
+    const server = createMcpServer(root, {
+      fileTools: flags.includes(FILE_TOOLS_FLAG), inlineSearch: flags.includes(INLINE_SEARCH_FLAG), searchProfile,
+      steps, stepsDir, related, readsFile, closedFile,
+    });
+    await server.connect(new StdioServerTransport());
+    process.stdin.once('end', () => { void server.close().finally(closeSearches); });
   } catch (error) {
     process.stderr.write(`Manki tool server: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

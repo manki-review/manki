@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { parseModelSpec } from '../src/providers/model-registry';
 
 const GIB = 1024 ** 3;
-const ROLES = ['main', 'cli', 'mcp', 'hook', 'git', 'analyzer', 'other'] as const;
+const ROLES = ['main', 'cli', 'mcp', 'search', 'hook', 'git', 'analyzer', 'other'] as const;
 const sourceId = z.int().positive();
 
 // Counts the optional parts the current parse replaced with null, which reads as a missing measurement.

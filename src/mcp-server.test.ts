@@ -13,6 +13,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer, McpServerOptions, readClosedCalls, runMcpServer } from './mcp-server';
 import { cratesIo } from './registries/crates';
 import * as relatedRepos from './related-repos';
+import { runSearch } from './search-worker';
+import { answerSearch, astGrepSearch } from './structural-search';
 import { fakeRegistry, git, sha256Hex, tarGz } from './test-utils';
 import { RelatedRepoTools } from './types';
 import { BASE_READS_FILE, BASE_REF, fetchWorkspace } from './workspace';
@@ -197,8 +199,32 @@ describe('Manki tool server', () => {
   });
 
   it('finds code by syntax, with file and line, and skips symlinks', async () => {
+    const profile = join(base, 'profile');
+    const measured = await connect(repo, { steps: 1, searchProfile: profile });
+    try {
+      expect((await call(measured, 'ast_grep', { pattern: '$V.unwrap()', path: 'src/b.rs' })).text).toContain('src/b.rs:2');
+      expect((await call(measured, 'ast_grep', { pattern: 'secret-search' })).isError).toBe(true);
+      expect(readFileSync(profile, 'utf8')).toMatch(/^\d+,\d+,0,1,\d+,0\n$/);
+    } finally {
+      await measured.close();
+    }
+    const stats = { files: 1, bytes: expect.any(Number), queueMs: 0, workerPeakBytes: expect.any(Number) };
+    const answer = (pattern: string, path: string) => answerSearch({ root: repo, args: { pattern, path } }, async () => napi);
+    expect(await answer('$V.unwrap()', 'src/b.rs')).toEqual({ text: 'src/b.rs:2: v.unwrap()', stats, rssBytes: expect.any(Number) });
+    expect(await answer('fn $F($$$) -> u8 { $$$ }', 'src/a.ts')).toEqual({ error: expect.stringContaining('Multiple AST nodes'), stats, rssBytes: expect.any(Number) });
     expect(await call(client, 'ast_grep', { pattern: 'console.log($A)', path: 'src' })).toEqual({ text: 'src/a.ts:2: console.log(x)', isError: false });
     expect(await call(client, 'ast_grep', { pattern: '$V.unwrap()', language: 'rust' })).toEqual({ text: 'src/b.rs:2: v.unwrap()', isError: false });
+
+    let turned = false;
+    setImmediate(() => { turned = true; });
+    const readings = { files: 0, bytes: 0, queueMs: 0 };
+    const search = (yieldBytes?: number) => astGrepSearch(repo, napi, { pattern: 'console.log($A)', path: 'src' }, readings, yieldBytes);
+    await search();
+    expect(turned).toBe(false);
+    await search(1);
+    expect(turned).toBe(true);
+    // No `search-worker.js` lies beside the source files, so the search runs inline.
+    expect(await runSearch(repo, { pattern: 'x' }, readings, new AbortController().signal, async () => 'inline')).toBe('inline');
   });
 
   it('skips files a pattern does not parse for, and says which files it left out', async () => {

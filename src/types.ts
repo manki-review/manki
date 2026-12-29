@@ -2631,7 +2631,7 @@ export interface RoundRunner {
  * What a process in Manki's tree is: Manki itself, a model CLI, Manki's tool server or step hook, git, a static analyzer,
  * or anything else. Only kinds are kept, never a pid, path or argument.
  */
-export type ProcessRole = 'main' | 'cli' | 'mcp' | 'hook' | 'git' | 'analyzer' | 'other';
+export type ProcessRole = 'main' | 'cli' | 'mcp' | 'search' | 'hook' | 'git' | 'analyzer' | 'other';
 
 /** The memory samples of one run. Times are in ms on the run's clock, which `LLMCall.startMs` shares. */
 export interface RunMemory {
@@ -2662,6 +2662,8 @@ export interface MemoryProfile {
   largest?: { atMs: number; role: ProcessRole; bytes: number; callId?: number };
   /** Largest 128 calls by the simultaneous memory of their CLI process trees, including per-call tools. */
   calls: { callId: number; atMs: number; bytes: number; processes: number }[];
+  /** The first 128 structural searches to report in this run. Counts exclude closed paths and refused calls. */
+  searches?: { callId: number; startMs: number; elapsedMs: number; queueMs: number; files: number; bytes: number; workerPeakBytes?: number }[];
   /** Proportional memory from smaps_rollup at the tree peak. A partial reading is a lower bound. */
   proportional?: { atMs: number; bytes: number; read: number; missing: number };
 }

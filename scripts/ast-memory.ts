@@ -1,6 +1,5 @@
 /**
- * Compares the memory and latency of the MCP structural search with two variants that start a parser process per
- * search, on a generated Rust repository.
+ * Compares the inline parser and the bundled worker on a generated Rust repository.
  *
  * Usage:
  *   npm run --silent ast-memory -- [--files <n>] [--lines <n>] [--servers <n>] [--bursts <n>] [--pairs <n>]
@@ -19,12 +18,13 @@ import { parseArgs } from 'util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
+import { INLINE_SEARCH_FLAG } from '../src/mcp-server';
 import { STALE_TIMEOUT_MS } from '../src/tool-steps';
 import { build, entries, prepareParser } from './ast-memory-build';
 import { measure } from './ast-memory-samples';
 
 const mib = 1024 ** 2;
-const variants = { baseline: 0, search: 0, batch: 2 * mib };
+const variants = { baseline: [INLINE_SEARCH_FLAG], worker: [] };
 type Variant = keyof typeof variants;
 
 const scan = { pattern: 'missing_call($A)', language: 'rust', path: 'scan' };
@@ -75,8 +75,9 @@ function launch(temp: string, args: string[], variant: Variant, steps: number) {
   const client = new Client({ name: 'ast-memory', version: '1' });
   const transport = new StdioClientTransport({
     command: process.execPath, cwd: temp,
-    args: ['--require', join(temp, 'offline.cjs'), ...args, join(temp, 'repo'), '--file-tools', '--steps', String(steps)],
-    env: { RUNNER_TEMP: temp, AST_WORKER: join(temp, 'worker/index.js'), AST_BATCH_BYTES: String(variants[variant]) },
+    args: ['--require', join(temp, 'offline.cjs'), ...args, join(temp, 'repo'), ...variants[variant], '--file-tools', '--steps', String(steps)],
+    // The search worker takes no preload flag, so a dead proxy blocks its downloads.
+    env: { RUNNER_TEMP: temp, NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:9' },
   });
   return { client, transport };
 }
@@ -84,12 +85,17 @@ function launch(temp: string, args: string[], variant: Variant, steps: number) {
 async function burst(client: Client) {
   const search = () => call(client, scan, 'No matches.');
   const first = await search();
-  return [first, ...await Promise.all(Array.from({ length: 5 }, search))];
+  const parallel = Promise.all(Array.from({ length: 5 }, search));
+  const started = performance.now();
+  const read = await client.callTool({ name: 'read_file', arguments: { path: 'mixed/a.ts' } });
+  const readMs = performance.now() - started;
+  assert(!read.isError && JSON.stringify(read).includes('hit(1)'));
+  return { searches: [first, ...await parallel], readMs, read: JSON.stringify(read) };
 }
 
 async function trial(temp: string, args: string[], label: { variant: Variant; entry: string; pair: number }, servers: number, bursts: number) {
   const { variant } = label;
-  const steps = bursts * 6 + probes.length;
+  const steps = bursts * 7 + probes.length;
   const group = Array.from({ length: servers }, () => launch(temp, args, variant, steps));
   const start = performance.now();
   const digest = createHash('sha256');
@@ -102,8 +108,11 @@ async function trial(temp: string, args: string[], label: { variant: Variant; en
     const roots = group.map(({ transport }) => transport.pid!);
     for (let i = 0; i < bursts; i++) {
       const { result, ...memory } = await measure(roots, () => Promise.all(group.map(({ client }) => burst(client))));
-      for (const { json } of result.flat()) digest.update(json);
-      rounds.push({ ...memory, latencyMs: result.map(calls => calls.map(c => c.ms)) });
+      for (const { searches, read } of result) {
+        for (const { json } of searches) digest.update(json);
+        digest.update(read);
+      }
+      rounds.push({ ...memory, latencyMs: result.map(r => r.searches.map(c => c.ms)), readMs: result.map(r => r.readMs) });
       console.log(JSON.stringify({ ...label, burst: i + 1, ...rounds[i] }));
     }
     // Check edge cases after measuring so the first burst includes the first use of the loader.
@@ -121,7 +130,8 @@ async function trial(temp: string, args: string[], label: { variant: Variant; en
     peakGrowthBytes: rounds.at(-1)!.peakBytes - rounds[0].peakBytes,
     retainedGrowthBytes: rounds.at(-1)!.endBytes - rounds[0].endBytes,
     elapsedMs: stats(rounds.map(r => r.elapsedMs)), latencyMs: stats(rounds.flatMap(r => r.latencyMs.flat())),
-    peakBytes: stats(rounds.map(r => r.peakBytes)),
+    peakBytes: stats(rounds.map(r => r.peakBytes)), workerPeakBytes: stats(rounds.map(r => r.workerPeakBytes)),
+    readMs: stats(rounds.flatMap(r => r.readMs)),
   };
 }
 
@@ -134,12 +144,10 @@ export function stats(values: number[]) {
 async function run(temp: string, files: number, lines: number, servers: number, bursts: number, pairs: number) {
   const bytes = fixture(join(temp, 'repo'), files, lines);
   console.log(JSON.stringify({ platform: process.platform, arch: process.arch, node: process.version,
-    files, lines, bytes, servers, bursts, pairs, batchBytes: variants.batch, timeoutMs: STALE_TIMEOUT_MS }));
-  const baseline = entries(join(temp, 'baseline/dist'));
+    files, lines, bytes, servers, bursts, pairs, timeoutMs: STALE_TIMEOUT_MS }));
   const candidate = entries(join(temp, 'candidate/dist'));
-  assert.equal(candidate.length, baseline.length);
   let reference: string | undefined;
-  for (const [i, entry] of baseline.entries()) {
+  for (const entry of candidate) {
     for (let pair = 1; pair <= pairs; pair++) {
       const order = Object.keys(variants) as Variant[];
       if (pair % 2 === 0) order.reverse();
@@ -148,7 +156,7 @@ async function run(temp: string, files: number, lines: number, servers: number, 
         console.log(JSON.stringify(label));
         const start = performance.now();
         try {
-          const result = await trial(temp, variant === 'baseline' ? entry : candidate[i], label, servers, bursts);
+          const result = await trial(temp, entry, label, servers, bursts);
           reference ??= result.digest;
           assert.equal(result.digest, reference, 'MCP responses differ');
           console.log(JSON.stringify({ ...label, ...result, equal: true }));

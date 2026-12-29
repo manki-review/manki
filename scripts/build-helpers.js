@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /*
- * Builds the tool server and the Claude step hook as bundles of their own beside `dist/index.js`, so the processes a
+ * Builds the review helpers as bundles of their own beside `dist/index.js`, so the processes a
  * model call starts load only the code they run. Runs after `ncc build src/index.ts`, which deletes the JavaScript in
  * `dist/` first. The bundles sit in `dist/` itself, so `../package.json` and `../rules` resolve as they do for
- * `dist/index.js`. `dist/index.js` runs both helpers too, so its `licenses.txt` already covers their dependencies.
+ * `dist/index.js`. The main build includes the dependencies these helpers use and their licenses.
  */
 
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const ncc = require('@vercel/ncc');
@@ -16,6 +17,7 @@ const repoRoot = path.resolve(__dirname, '..');
 const HELPERS = {
   'mcp-server.js': 'src/mcp-server-main.ts',
   'step-hook.js': 'src/step-hook-main.ts',
+  'search-worker.js': 'src/search-worker-main.ts',
 };
 
 /** Writes `source` to `file`, and refuses to replace a different file another bundle wrote there. */
@@ -27,17 +29,23 @@ function writeShared(file, source) {
   fs.writeFileSync(file, source);
 }
 
-async function buildHelpers(dist) {
-  for (const [filename, entry] of Object.entries(HELPERS)) {
-    const { code, map, assets } = await ncc(path.join(repoRoot, entry), { filename, sourceMap: true, quiet: true });
-    fs.writeFileSync(path.join(dist, filename), code);
-    fs.writeFileSync(path.join(dist, `${filename}.map`), map);
-    for (const [name, asset] of Object.entries(assets)) writeShared(path.join(dist, name), asset.source);
-    console.log(`${Math.round(code.length / 1024)}kB  dist/${filename}`);
-  }
+async function buildHelper(filename) {
+  const dist = path.join(repoRoot, 'dist');
+  const entry = HELPERS[filename];
+  // The main build type-checks the project. Each helper needs only its own emit.
+  const { code, map, assets } = await ncc(path.join(repoRoot, entry), { filename, sourceMap: true, quiet: true, transpileOnly: true });
+  fs.writeFileSync(path.join(dist, filename), code);
+  fs.writeFileSync(path.join(dist, `${filename}.map`), map);
+  for (const [name, asset] of Object.entries(assets)) writeShared(path.join(dist, name), asset.source);
+  console.log(`${Math.round(code.length / 1024)}kB  dist/${filename}`);
 }
 
-buildHelpers(path.join(repoRoot, 'dist')).catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (Object.hasOwn(HELPERS, process.argv[2])) {
+  buildHelper(process.argv[2]).catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+} else {
+  // ncc retains the compiler between builds. Release it before starting the next helper.
+  for (const filename of Object.keys(HELPERS)) execFileSync(process.execPath, [__filename, filename], { stdio: 'inherit' });
+}

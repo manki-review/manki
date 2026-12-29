@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { AsyncLocalStorage } from 'async_hooks';
 import { execFile } from 'child_process';
-import { readFileSync } from 'fs';
+import { readFileSync, statSync } from 'fs';
 import { readdir, readFile } from 'fs/promises';
 import * as os from 'os';
 import { basename, join } from 'path';
@@ -32,12 +32,14 @@ const MIB = 1024 ** 2;
 const LOG_GROWTH_RATIO = 1.25;
 const LOG_GROWTH_BYTES = 256 * MIB;
 const LOG_INTERVAL_MS = 10_000;
-const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'hook', 'git', 'analyzer', 'other'];
+const MAX_SEARCH_PROFILE_BYTES = 64 * 1024;
+const MAX_PROFILED_SEARCHES = 128;
+const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'search', 'hook', 'git', 'analyzer', 'other'];
 /**
- * Manki's own helpers, by the script a CLI starts them with, or by their subcommand of `index.js` or of the script this
- * process runs, which is the `manki` bin link in a local run.
+ * Manki's own helpers, by the script a CLI or the tool server starts them with, or by their subcommand of `index.js` or
+ * of the script this process runs, which is the `manki` bin link in a local run.
  */
-const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'step-hook.js': 'hook' };
+const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'search-worker.js': 'search', 'step-hook.js': 'hook' };
 const HELPER_SUBCOMMANDS: Readonly<Record<string, ProcessRole>> = { 'mcp-server': 'mcp', 'step-hook': 'hook' };
 const CGROUP_ROOT = '/sys/fs/cgroup';
 const CGROUP_FILES: readonly CgroupFile[] = ['memory.current', 'memory.max', 'memory.peak', 'memory.events'];
@@ -99,7 +101,9 @@ export function treeMemoryBytes(rows: readonly ProcessRow[], root: number): numb
 
 /** Returns the role of a process Manki did not start itself, by its `argv`. A command it cannot tell is `other`. */
 export function commandRole(argv: readonly string[]): ProcessRole {
-  const [program = '', script = '', subcommand = ''] = argv;
+  const [program = '', ...rest] = argv;
+  // The search worker starts with a Node option before its script.
+  const [script = '', subcommand = ''] = rest.slice(Math.max(0, rest.findIndex(arg => !arg.startsWith('-'))));
   const viaManki = basename(script) === 'index.js' || script === process.argv[1];
   const helper = HELPER_SCRIPTS[basename(script)] ?? (viaManki ? HELPER_SUBCOMMANDS[subcommand] : undefined);
   if (helper) return helper;
@@ -404,6 +408,29 @@ export function profileCall<T>(send: (callId?: number) => T): T {
   if (run.nextCallId === undefined) return send();
   const id = run.nextCallId++;
   return currentCall.run(id, () => send(id));
+}
+
+/** Collect the numeric search readings before the private call directory goes away. */
+export function collectSearchProfile(file: string): void {
+  const profile = run.memory.profile;
+  const callId = currentCall.getStore();
+  if (!profile || !callId) return;
+  try {
+    if (statSync(file).size > MAX_SEARCH_PROFILE_BYTES) return;
+    const origin = performance.timeOrigin + run.originMs;
+    const searches = profile.searches ??= [];
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (searches.length >= MAX_PROFILED_SEARCHES) break;
+      if (!/^\d+(,\d+){5}$/.test(line)) continue;
+      const numbers = line.split(',').map(Number);
+      if (!numbers.every(Number.isSafeInteger)) continue;
+      const [start, elapsedMs, queueMs, files, bytes, workerPeakBytes] = numbers;
+      searches.push({ callId, startMs: Math.max(0, Math.round(start - origin)), elapsedMs, queueMs, files, bytes,
+        ...(workerPeakBytes && { workerPeakBytes }) });
+    }
+  } catch {
+    // Calls without a structural search write no file.
+  }
 }
 
 /** Counts one model CLI process as running, and returns the function that counts it as ended. Calling that twice counts once. */

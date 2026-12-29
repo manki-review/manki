@@ -5,7 +5,8 @@ export function snapshot(rows: ProcessRow[], roots: number[]) {
   const sizes = roots.map(pid => rows.find(row => row.pid === pid)?.rssBytes);
   if (sizes.some(size => !size)) return undefined;
   const bytes = roots.reduce((sum, pid) => sum + treeMemoryBytes(rows, pid), 0);
-  return { at: performance.now(), bytes, servers: sizes.reduce<number>((sum, size) => sum + size!, 0) };
+  const largestWorker = Math.max(0, ...rows.filter(row => roots.includes(row.ppid)).map(row => row.rssBytes));
+  return { at: performance.now(), bytes, servers: sizes.reduce<number>((sum, size) => sum + size!, 0), largestWorker };
 }
 
 type Sample = NonNullable<ReturnType<typeof snapshot>>;
@@ -26,6 +27,7 @@ export function summarize(samples: Sample[]) {
   return {
     startBytes: samples[0].bytes, endBytes: end.bytes, peakBytes: peak.bytes,
     descendantsAtPeakBytes: peak.bytes - peak.servers, samples: samples.length, maxGapMs,
+    workerPeakBytes: Math.max(...samples.map(s => s.largestWorker)),
     childSamples: samples.filter(s => s.bytes > s.servers).length,
     averageBytes: Math.round(byteMs / (end.at - samples[0].at)), gibSeconds: byteMs / 1000 / 1024 ** 3,
   };

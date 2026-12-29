@@ -10,7 +10,7 @@ import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
 import { profileProcesses, proportionalMemory } from './memory-profile';
 import {
-  addSample, cgroupOf, cgroupSummary, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
+  addSample, cgroupOf, cgroupSummary, collectSearchProfile, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
   profileCall, startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
 import { STEP_HOOK_COMMAND } from './tool-steps';
@@ -53,6 +53,7 @@ describe('process roles', () => {
     const node = '/usr/bin/node';
     expect(commandRole([node, '/opt/action/dist/mcp-server.js', '/work', '--file-tools'])).toBe('mcp');
     expect(commandRole([node, '/opt/action/dist/step-hook.js', '/tmp/steps', '30'])).toBe('hook');
+    expect(commandRole([node, '--max-semi-space-size=1', '/opt/action/dist/search-worker.js'])).toBe('search');
     expect(commandRole([node, '/opt/action/dist/index.js', MCP_SERVER_COMMAND, '/work'])).toBe('mcp');
     expect(commandRole([node, '/opt/action/dist/index.js', STEP_HOOK_COMMAND, '/tmp/steps', '30'])).toBe('hook');
     // Manki starts its helpers with its own script, which is the `manki` bin link in a local run.
@@ -67,13 +68,13 @@ describe('process roles', () => {
 
   it('gives a process without a role of its own the role of its nearest ancestor that has one', () => {
     const node = '/usr/bin/node';
-    // A CLI's Node wrapper started the native binary, which started an MCP server, which started a search.
-    const [cli, native, mcp, search, git, stray] = [900_001, 900_002, 900_003, 900_004, 900_005, 900_006];
-    const parents = new Map([[cli, process.pid], [native, cli], [mcp, native], [search, mcp], [git, native], [stray, process.pid]]);
-    const commands = new Map([[native, ['/opt/codex/codex', 'exec']], [mcp, [node, '/opt/action/dist/mcp-server.js', '/work']], [search, ['rg', 'needle']], [git, ['git', 'status']], [stray, ['ps']]]);
+    // A CLI's Node wrapper started the native binary, which started an MCP server, which started a search and a search worker.
+    const [cli, native, mcp, search, git, stray, worker] = [900_001, 900_002, 900_003, 900_004, 900_005, 900_006, 900_007];
+    const parents = new Map([[cli, process.pid], [native, cli], [mcp, native], [search, mcp], [git, native], [stray, process.pid], [worker, mcp]]);
+    const commands = new Map([[native, ['/opt/codex/codex', 'exec']], [mcp, [node, '/opt/action/dist/mcp-server.js', '/work']], [search, ['rg', 'needle']], [git, ['git', 'status']], [stray, ['ps']], [worker, [node, '--max-semi-space-size=1', '/opt/action/dist/search-worker.js']]]);
     const endCli = trackChildProcess(cli, 'cli');
     try {
-      expect([process.pid, cli, native, mcp, search, git, stray].map(pid => processRole(pid, commands, parents))).toEqual(['main', 'cli', 'cli', 'mcp', 'mcp', 'git', 'other']);
+      expect([process.pid, cli, native, mcp, search, git, stray, worker].map(pid => processRole(pid, commands, parents))).toEqual(['main', 'cli', 'cli', 'mcp', 'mcp', 'git', 'other', 'search']);
     } finally {
       endCli();
     }
@@ -286,6 +287,11 @@ describe('run diagnostics', () => {
     const stop = startMemorySampler();
     try {
       expect([profileCall(id => id), profileCall(id => id)]).toEqual([1, 2]);
+      const file = join(dist, 'profile');
+      writeFileSync(file, secret + '\n' + (Date.now() + ',20,2,3,94,1200\n').repeat(150));
+      profileCall(() => collectSearchProfile(file));
+      expect(runnerDiagnostics().memory?.profile?.searches).toHaveLength(128);
+      expect(runnerDiagnostics().memory?.profile?.searches?.[0]).toMatchObject({ callId: 3, elapsedMs: 20, queueMs: 2, files: 3, bytes: 94, workerPeakBytes: 1200 });
       for (let i = 0; i < 100 && !runnerDiagnostics().memory?.peak; i++) await new Promise(resolve => setTimeout(resolve, 50));
     } finally {
       stop();
