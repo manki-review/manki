@@ -13,7 +13,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer, McpServerOptions, readClosedCalls, runMcpServer } from './mcp-server';
 import { cratesIo } from './registries/crates';
 import * as relatedRepos from './related-repos';
-import { answerSearch } from './structural-search';
+import { runSearch } from './search-worker';
+import { answerSearch, astGrepSearch } from './structural-search';
 import { fakeRegistry, git, sha256Hex, tarGz } from './test-utils';
 import { RelatedRepoTools } from './types';
 import { BASE_READS_FILE, BASE_REF, fetchWorkspace } from './workspace';
@@ -213,6 +214,17 @@ describe('Manki tool server', () => {
     expect(await answer('fn $F($$$) -> u8 { $$$ }', 'src/a.ts')).toEqual({ error: expect.stringContaining('Multiple AST nodes'), stats, rssBytes: expect.any(Number) });
     expect(await call(client, 'ast_grep', { pattern: 'console.log($A)', path: 'src' })).toEqual({ text: 'src/a.ts:2: console.log(x)', isError: false });
     expect(await call(client, 'ast_grep', { pattern: '$V.unwrap()', language: 'rust' })).toEqual({ text: 'src/b.rs:2: v.unwrap()', isError: false });
+
+    let turned = false;
+    setImmediate(() => { turned = true; });
+    const readings = { files: 0, bytes: 0, queueMs: 0 };
+    const search = (yieldBytes?: number) => astGrepSearch(repo, napi, { pattern: 'console.log($A)', path: 'src' }, readings, yieldBytes);
+    await search();
+    expect(turned).toBe(false);
+    await search(1);
+    expect(turned).toBe(true);
+    // No `search-worker.js` lies beside the source files, so the search runs inline.
+    expect(await runSearch(repo, { pattern: 'x' }, readings, new AbortController().signal, async () => 'inline')).toBe('inline');
   });
 
   it('skips files a pattern does not parse for, and says which files it left out', async () => {
