@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 
-import { AST_GREP_FAMILIES, AstGrepApi, languageOf } from './ast-grep';
+import { AST_GREP_FAMILIES, AstGrepApi, languageOf, loadAstGrep } from './ast-grep';
 
 export const MAX_OUTPUT_CHARS = 20_000;
 export const MAX_FILE_BYTES = 1024 * 1024;
@@ -124,4 +124,39 @@ export async function astGrepSearch(root: string, api: AstGrepApi, { pattern, la
   if (cut) notes.push(`[the search stopped after ${MAX_FILES} files, so later files were not searched]`);
   if (tooLarge > 0) notes.push(`[${tooLarge} files over ${MAX_FILE_BYTES / 1024} KB were not searched]`);
   return capOutput([matches.join('\n') || 'No matches.', ...notes].join('\n'));
+}
+
+export interface SearchRequest {
+  root: string;
+  args: AstGrepArgs;
+}
+
+/** What the search worker answers. One of `text` and `error` is set. */
+export interface SearchReply {
+  text?: string;
+  error?: string;
+  stats: SearchStats;
+  rssBytes: number;
+}
+
+/** Runs one search in the search worker. A search that fails gives a reply with `error`. */
+export async function answerSearch({ root, args }: SearchRequest, loadApi = loadAstGrep): Promise<SearchReply> {
+  const stats: SearchStats = { files: 0, bytes: 0, queueMs: 0 };
+  let result: Pick<SearchReply, 'text' | 'error'>;
+  try {
+    result = { text: await astGrepSearch(root, await loadApi(), args, stats, 512 * 1024) };
+  } catch (error) {
+    result = { error: error instanceof Error ? error.message : String(error) };
+  }
+  stats.workerPeakBytes = process.resourceUsage().maxRSS * 1024;
+  return { ...result, stats, rssBytes: process.memoryUsage.rss() };
+}
+
+/** Answers the searches the parent process sends, until it disconnects. */
+export function runSearchWorker(): void {
+  process.on('disconnect', () => process.exit());
+  process.on('message', async (request: SearchRequest) => {
+    const reply = await answerSearch(request);
+    if (process.connected) process.send!(reply);
+  });
 }

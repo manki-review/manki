@@ -2,6 +2,7 @@ describe('helper bundle entry points', () => {
   it.each([
     { entry: './mcp-server-main', module: './mcp-server', run: 'runMcpServer', argv: ['/work/repo', '--file-tools', '--steps', '15'], called: [['/work/repo', '--file-tools', '--steps', '15']] },
     { entry: './step-hook-main', module: './tool-steps', run: 'runStepHook', argv: ['/work/steps', '15'], called: ['/work/steps', '15'] },
+    { entry: './search-worker-main', module: './structural-search', run: 'runSearchWorker', argv: [], called: [] },
   ])('$entry passes the arguments after its own script to $run', async ({ entry, module, run, argv, called }) => {
     const saved = process.argv;
     process.argv = [process.execPath, `/action/dist/${entry.slice(2)}.js`, ...argv];

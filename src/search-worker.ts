@@ -2,20 +2,13 @@ import { ChildProcess, fork } from 'child_process';
 import { existsSync, rmSync } from 'fs';
 import { join } from 'path';
 
-import type { AstGrepArgs, SearchStats } from './structural-search';
+import type { AstGrepArgs, SearchReply, SearchRequest, SearchStats } from './structural-search';
 import { makeScratchDir } from './tool-install';
 import { workerEnv } from './worker-env';
 
 const WORKER = join(__dirname, 'search-worker.js');
 const RECYCLE_BYTES = 220 * 1024 * 1024;
 const IDLE_MS = 2000;
-
-interface Reply {
-  text?: string;
-  error?: string;
-  stats: SearchStats;
-  rssBytes: number;
-}
 
 interface Worker {
   child: ChildProcess;
@@ -100,15 +93,15 @@ export class SearchQueue {
     return { child, exited };
   }
 
-  private request({ child }: Worker, message: { root: string; args: AstGrepArgs }, signal: AbortSignal): Promise<Reply> {
-    return new Promise<Reply>((resolve, reject) => {
+  private request({ child }: Worker, message: SearchRequest, signal: AbortSignal): Promise<SearchReply> {
+    return new Promise<SearchReply>((resolve, reject) => {
       function cleanup() {
         signal.removeEventListener('abort', abort);
         child.off('message', reply);
         child.off('close', closed);
         child.off('error', failed);
       }
-      function reply(value: Reply) {
+      function reply(value: SearchReply) {
         cleanup();
         resolve(value);
       }
