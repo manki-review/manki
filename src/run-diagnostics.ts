@@ -32,6 +32,8 @@ const MIB = 1024 ** 2;
 const LOG_GROWTH_RATIO = 1.25;
 const LOG_GROWTH_BYTES = 256 * MIB;
 const LOG_INTERVAL_MS = 10_000;
+const MAX_SEARCH_PROFILE_BYTES = 64 * 1024;
+const MAX_PROFILED_SEARCHES = 128;
 const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'search', 'hook', 'git', 'analyzer', 'other'];
 /**
  * Manki's own helpers, by the script a CLI or the tool server starts them with, or by their subcommand of `index.js` or
@@ -414,11 +416,11 @@ export function collectSearchProfile(file: string): void {
   const callId = currentCall.getStore();
   if (!profile || !callId) return;
   try {
-    if (statSync(file).size > 64 * 1024) return;
+    if (statSync(file).size > MAX_SEARCH_PROFILE_BYTES) return;
     const origin = performance.timeOrigin + run.originMs;
     const searches = profile.searches ??= [];
     for (const line of readFileSync(file, 'utf8').split('\n')) {
-      if (searches.length >= 128) break;
+      if (searches.length >= MAX_PROFILED_SEARCHES) break;
       if (!/^\d+(,\d+){5}$/.test(line)) continue;
       const numbers = line.split(',').map(Number);
       if (!numbers.every(Number.isSafeInteger)) continue;
