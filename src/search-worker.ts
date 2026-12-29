@@ -1,8 +1,9 @@
 import { ChildProcess, fork } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, rmSync } from 'fs';
 import { join } from 'path';
 
 import type { AstGrepArgs, SearchStats } from './structural-search';
+import { makeScratchDir } from './tool-install';
 import { workerEnv } from './worker-env';
 
 const WORKER = join(__dirname, 'search-worker.js');
@@ -25,6 +26,7 @@ interface Worker {
 export class SearchQueue {
   private worker?: Worker;
   private idle?: NodeJS.Timeout;
+  private scratch?: string;
   private tail: Promise<void> = Promise.resolve();
 
   constructor(private readonly file: string) {}
@@ -73,9 +75,18 @@ export class SearchQueue {
     await worker.exited;
   }
 
+  /** Stops the worker and removes the folder the workers shared. */
+  async close(): Promise<void> {
+    await this.stop();
+    if (this.scratch) rmSync(this.scratch, { recursive: true, force: true });
+    this.scratch = undefined;
+  }
+
   private launch(): Worker {
+    // Without RUNNER_TEMP each worker would download the parser again. Setting it in this process would move its other caches.
+    const temp = process.env.RUNNER_TEMP || (this.scratch ??= makeScratchDir('search'));
     const child = fork(this.file, [], {
-      execArgv: ['--max-semi-space-size=1'], env: workerEnv(),
+      execArgv: ['--max-semi-space-size=1'], env: { ...workerEnv(), RUNNER_TEMP: temp },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced',
     });
     // An IPC write may finish after its request has been cancelled and its listener removed.
@@ -126,5 +137,5 @@ export function runSearch(root: string, args: AstGrepArgs, stats: SearchStats, s
 
 /** The stdio connection owns this process's queue. */
 export function closeSearches(): Promise<void> {
-  return searches.stop();
+  return searches.close();
 }

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -41,7 +41,8 @@ describe('ast-memory', () => {
     expect(stats([4, 1, 3, 2])).toEqual({ median: 2, p95: 4, max: 4 });
   });
 
-  it('reaps workers on rotation, failure and cancellation and lets the next search proceed', async () => {
+  it('reaps workers on rotation, failure and cancellation, lets the next search proceed and shares one folder until closed', async () => {
+    delete process.env.RUNNER_TEMP;
     const script = join(temp, 'worker.cjs');
     writeFileSync(script, `
       let count = 0;
@@ -49,7 +50,7 @@ describe('ast-memory', () => {
         if (pattern === 'fail') process.exit(1);
         if (pattern === 'block') return;
         const stats = { files: 2, bytes: 1024, queueMs: 0 };
-        const text = process.pid + '-' + (++count);
+        const text = pattern === 'temp' ? process.env.RUNNER_TEMP : process.pid + '-' + (++count);
         if (pattern === 'bad') process.send({ error: 'pattern error', stats, rssBytes: 100 });
         else process.send({ text, stats, rssBytes: pattern === 'rotate' ? 300 * 1024 ** 2 : 100 });
       });
@@ -74,8 +75,14 @@ describe('ast-memory', () => {
       active.abort();
       await expect(blocked).rejects.toThrow();
       await expect(next).resolves.toMatch(/-1$/);
+      const shared = await scan('temp');
+      await scan('rotate');
+      expect(await scan('temp')).toBe(shared);
+      expect(existsSync(shared)).toBe(true);
+      await queue.close();
+      expect(existsSync(shared)).toBe(false);
     } finally {
-      await queue.stop();
+      await queue.close();
     }
   }, 15_000);
 });
