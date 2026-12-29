@@ -9,6 +9,7 @@ import { parseModelSpec } from '../src/providers/model-registry';
 const GIB = 1024 ** 3;
 const ROLES = ['main', 'cli', 'mcp', 'search', 'symbols', 'hook', 'git', 'analyzer', 'other'] as const;
 const ANALYSIS_MODES = ['worker', 'inline', 'fallback'] as const;
+const SCHEDULE_MODES = ['shadow', 'guarded'] as const;
 const sourceId = z.int().positive();
 
 // Counts the optional parts the current parse replaced with null, which reads as a missing measurement.
@@ -25,6 +26,13 @@ const memory = z.object({
   profile: part(z.object({
     analysis: part(z.object({
       mode: part(z.enum(ANALYSIS_MODES)), durationMs: reading, waitMs: reading, parentBytes: reading, workerPeakBytes: reading,
+    })),
+    toolSessions: part(z.object({ shared: reading, fallback: reading, registrationMs: reading })),
+    searches: part(z.array(z.object({ queueMs: reading, elapsedMs: reading, workerPeakBytes: reading })).max(128)),
+    checkSchedule: part(z.object({
+      mode: z.enum(SCHEDULE_MODES), questions: reading, eligible: reading, started: reading, answered: reading,
+      failed: reading, cancelled: reading, peak: reading,
+      checks: part(z.array(z.object({ eligibleMs: reading, startMs: reading, guardedMs: reading, claimsFirstMs: reading })).max(128)),
     })),
     samplingMs: reading, roleByteSeconds: part(z.partialRecord(z.enum(ROLES), reading)),
     largest: part(z.object({ bytes: reading })),
@@ -134,6 +142,9 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const mem = runner?.memory ?? meta.runSummary;
   const peakClis = runner?.peakCliProcesses ?? meta.runSummary?.peakCliProcesses;
   const profile = mem?.profile;
+  const schedule = profile?.checkSchedule;
+  const checks = schedule?.checks;
+  const complete = checks && checks.length === schedule?.eligible ? checks : undefined;
   const peak = mem?.peak;
   const group = mem?.cgroup;
   const calls = usage?.llmCalls;
@@ -179,6 +190,19 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     isolatedPeakBytes: group?.isolated && group.scope !== 'none' && group.peakBytes != null && group.peakAtStartBytes != null
       && group.peakBytes > group.peakAtStartBytes ? group.peakBytes : undefined,
     analysisMs: profile?.analysis?.durationMs, analysisWaitMs: profile?.analysis?.waitMs,
+    sharedSessions: profile?.toolSessions?.shared, sessionFallbacks: profile?.toolSessions?.fallback,
+    registrationMs: profile?.toolSessions?.registrationMs,
+    longestSearchQueueMs: distribution(profile?.searches?.map(s => s.queueMs) ?? [])?.max,
+    longestSearchMs: distribution(profile?.searches?.map(s => s.elapsedMs) ?? [])?.max,
+    searchWorkerPeakBytes: distribution(profile?.searches?.map(s => s.workerPeakBytes) ?? [])?.max,
+    guardedSchedule: schedule ? Number(schedule.mode === 'guarded') : undefined,
+    questions: schedule?.questions, eligibleSends: schedule?.eligible, startedSends: schedule?.started,
+    answeredSends: schedule?.answered, failedSends: schedule?.failed, cancelledSends: schedule?.cancelled,
+    peakSideChecks: schedule?.peak,
+    maxCheckWaitMs: distribution(complete?.map(c => c.eligibleMs != null && c.startMs != null && c.startMs >= c.eligibleMs
+      ? c.startMs - c.eligibleMs : undefined) ?? [])?.max,
+    maxGuardedWaitMs: distribution(complete?.map(c => c.guardedMs) ?? [])?.max,
+    maxClaimsFirstWaitMs: distribution(complete?.map(c => c.claimsFirstMs) ?? [])?.max,
     afterAnalysisBytes: profile?.analysis?.parentBytes, analysisWorkerPeakBytes: profile?.analysis?.workerPeakBytes,
     maxGapMs: mem?.maxGapMs, samplingMs: profile?.samplingMs, largestEverBytes: profile?.largest?.bytes,
     proportionalBytes: profile?.proportional?.missing === 0 && at != null && profile.proportional.atMs === at
@@ -201,7 +225,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     summary: !!meta.runSummary, logReference: !!meta.runSummary?.runId && !!meta.runSummary.runAttempt,
     historical: group?.peakAtStartBytes != null && group.peakBytes != null && group.peakAtStartBytes >= group.peakBytes,
     roleByteSeconds: profile?.roleByteSeconds, timed: !!timed && timed.length === calls?.length,
-    analysisMode: profile?.analysis?.mode, roles: peak?.roles, largest: peak?.largest?.role, tools: steps?.map(s => s.durationMs) ?? [],
+    analysisMode: profile?.analysis?.mode, scheduleMode: schedule?.mode, roles: peak?.roles, largest: peak?.largest?.role, tools: steps?.map(s => s.durationMs) ?? [],
   };
 }
 
@@ -241,6 +265,14 @@ function summarize(rows: Observation[]) {
     analysis: Object.fromEntries(ANALYSIS_MODES.map(mode => {
       const ran = completed.filter(r => r.analysisMode === mode);
       const keys = ['analysisMs', 'analysisWaitMs', 'afterAnalysisBytes', 'analysisWorkerPeakBytes'] as const;
+      return [mode, Object.fromEntries(keys.map(key => [key, distribution(ran.map(r => r.metrics[key]))]))];
+    })),
+    schedules: Object.fromEntries(SCHEDULE_MODES.map(mode => {
+      const ran = completed.filter(r => r.scheduleMode === mode);
+      const keys = [
+        'treeBytes', 'averageRssBytes', 'wallClockMs', 'peakClis', 'eligibleSends', 'answeredSends', 'failedSends', 'cancelledSends',
+        'peakSideChecks', 'maxCheckWaitMs', 'siblingChecks', 'relatedChecks', 'patternChecks', 'claimChecks', 'fixChecks',
+      ] as const;
       return [mode, Object.fromEntries(keys.map(key => [key, distribution(ran.map(r => r.metrics[key]))]))];
     })),
   };

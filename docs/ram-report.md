@@ -84,6 +84,17 @@ without durations as missing. Calls without step telemetry supply no steps.
   build gives these readings per mode (`worker`, `inline`, `fallback`). Compare its
   `afterAnalysisBytes` across modes and the separate `analysisWorkerPeakBytes` with the
   simultaneous tree peak.
+- With shared tools, compare `sharedSessions`, `sessionFallbacks` and the total `registrationMs` across calls.
+  `longestSearchQueueMs`, `longestSearchMs` and `searchWorkerPeakBytes` use the searches that reported.
+  The worker peak is its process high-water mark and may include earlier searches.
+- For side checks, `guardedSchedule` is 1 when admission is enabled and 0 for simulation.
+  Compare `questions` with `eligibleSends` (including parse retries), `startedSends`, `answeredSends`,
+  `failedSends`, `cancelledSends` and `peakSideChecks`. The sends measure transport outcomes.
+  Check the final records separately for valid answers. Compare the longest actual wait
+  (`maxCheckWaitMs`) with the estimates `maxGuardedWaitMs` and `maxClaimsFirstWaitMs`.
+  The wait metrics require the full trace. Each run contributes at most one maximum.
+  The `schedules` object of a build gives memory, review time, sends, waits and answered checks
+  per mode (`shadow`, `guarded`), so both modes of one build can be compared.
 - `peakClis` is the run maximum. `clisAtPeak` is the count at peak RSS.
   `callsAtPeak` counts attempts whose start through elapsed end includes that instant,
   including failures and fallbacks. It requires timings for every attempt.

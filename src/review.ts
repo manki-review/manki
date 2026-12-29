@@ -24,6 +24,7 @@ import { checkFindingClaims, ClaimSources, formatStaticSignals, isAnalyzerSignal
 import type { AnswerStore } from './stored-answers';
 import { DEFAULT_MIN_WARNING_TRIGGER, resolveModel } from './config';
 import { importanceOf, mayBeLeftOut, mayBeLowered, rateFindings, Rating, RATING_TIMEOUT_MS, withBlockerRating, withImportance } from './importance';
+import { CheckSchedule } from './check-schedule';
 import { withReviewTools } from './shared-tools';
 import { SymbolAnalysis } from './symbol-worker';
 import { ChangeUnit, listClaimLines, listRelatedUses, MappedChange, relatedQuestions, TEST_PATH } from './symbol-uses';
@@ -1081,9 +1082,11 @@ export async function runReview(
   options: ReviewOptions,
 ): Promise<ReviewResult & { outcome: RoundOutcome }> {
   const analysis = new SymbolAnalysis();
+  const schedule = new CheckSchedule(options.signal, options.deadline);
   try {
-    return await withReviewTools(() => reviewWithAnalysis(clients, options, analysis));
+    return await withReviewTools(() => reviewWithAnalysis(clients, options, analysis, schedule));
   } finally {
+    schedule.finish();
     await analysis.close();
   }
 }
@@ -1092,6 +1095,7 @@ async function reviewWithAnalysis(
   clients: ReviewClients,
   options: ReviewOptions,
   analysis: SymbolAnalysis,
+  schedule: CheckSchedule,
 ): Promise<ReviewResult & { outcome: RoundOutcome }> {
   const {
     config, diff, rawDiff, repoContext, fileContents, leftOutFiles, prContext, linkedIssues, onProgress, checkpoint, signal, deadline,
@@ -1162,7 +1166,7 @@ async function reviewWithAnalysis(
     });
     const recordedFallback = fallback && noteLimit(recordCalls(fallback.client, { ...label, fallback: true }, llmCalls));
     const noted = noteLimit(recordCalls(client, label, llmCalls));
-    return withSignal(withModelFallback(noted, recordedFallback, (error) => {
+    const timed = withSignal(withModelFallback(noted, recordedFallback, (error) => {
       const limit = error instanceof QuotaError;
       const unreachable = error instanceof UnreachableError;
       core.warning(limit
@@ -1175,6 +1179,7 @@ async function reviewWithAnalysis(
       // A limit already holds its fallback model for the finder.
       if (stage === 'reviewer' && !limit) addReader(modelIdentity(fallback!.model), 1);
     }, movesOnLimit, () => skip({ kind: 'fallback', stage, ...(agent && { agent }), reason: 'the failed call left no time' })), signal, until);
+    return schedule.wrap(stage, timed);
   };
   // A call `noTimeFor` stops throws a `NotStartedError` before any wrapper records it. So does a call still running then,
   // whatever it returns, so no stage reads its answer. Each stage takes that error as a failed call without a warning, and
@@ -1337,6 +1342,7 @@ async function reviewWithAnalysis(
   // Asked alongside the finders on the first reader's model, at its effort. An unanswered question leaves the round complete, since the finders read the whole change.
   const comparisonEffort = team.finders[0].effort;
   const comparisonDeadline = new AbortController();
+  schedule.planFinders(replay ? 0 : team.finders.filter(f => !kept?.finders.has(f.name)).length);
   const checksStart = Date.now();
   const sideProgress = (kind: SideCheckKind): CheckProgress<number> | undefined =>
     onProgress && reportChecks(event => onProgress({ phase: 'side-check', sideCheck: { kind, ...event } }));
@@ -1779,6 +1785,7 @@ async function reviewWithAnalysis(
 
   // A slow comparison must not hold the round long after the finders are done, so it gets a short grace and is then cut.
   // With every finder kept, the checks still get the time a finder could have taken.
+  schedule.release();
   const findersEnd = running.length > 0 ? Date.now() : Math.min(checksStart + FINDER_TOOLS_TIMEOUT_MS, finderDeadline ?? Infinity);
   const comparisonGrace = setTimeout(() => comparisonDeadline.abort(), Math.max(0, findersEnd - Date.now()) + COMPARISON_GRACE_MS);
   const { findings: comparisonFindings, comparisons: siblingComparisons } = await comparisonsPromise;
@@ -1787,6 +1794,7 @@ async function reviewWithAnalysis(
   const patternChecks = await patternChecksPromise;
   const fixChecks = await fixChecksPromise;
   clearTimeout(comparisonGrace);
+  schedule.finish();
   allFindings.push(...comparisonFindings, ...relatedChecks.findings, ...claimChecks.findings, ...patternChecks.findings, ...fixChecks.findings);
   const comparisons = [...siblingComparisons, ...relatedChecks.comparisons, ...patternChecks.comparisons];
   for (const [name, usage] of agentUsage) logOutputTokens(name, usage);

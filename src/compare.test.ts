@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+import { CheckSchedule } from './check-schedule';
+import * as diagnostics from './run-diagnostics';
 import { runComparisons, runPatternChecks, runRelatedChecks } from './compare';
 import { CLAIMS_MISSING_RULE, COST_SCALE_RULE, PRE_EXISTING_RULE, RELATED_REPO_TRUST_RULE, ROOT_CAUSE_FIX_RULE, UNTRUSTED_CONTENT_RULE, VERIFY_CLAIMS_RULE } from './writing-rules';
 import { repoToolsPrompt } from './providers/cli-utils';
@@ -122,7 +124,15 @@ describe('runComparisons', () => {
     const confirm = jest.fn(async () => true);
     const earlier = { answers: new Map(result.comparisons.map(c => [c.reviewer, { record: c, findings: c.reviewer === raised.reviewers[0] ? [raised] : [] }])), confirm };
     const again = fakeClient(() => '[]');
-    const retried = await runComparisons(() => again, { fields, implementations }, { earlier });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_CHECK_SCHEDULE: 'guarded' });
+    const record = jest.spyOn(diagnostics, 'recordCheckSchedule');
+    const schedule = new CheckSchedule();
+    const retried = await runComparisons(() => schedule.wrap('compare', again), { fields, implementations }, { earlier }).finally(() => {
+      schedule.finish();
+      env.restore();
+    });
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ eligible: 1, answered: 1 }));
+    record.mockRestore();
     expect(again.calls.map(c => c.user.includes('`b` instead'))).toEqual([true]);
     expect(retried.comparisons.map(c => `${c.reviewer}: ${c.status}${c.reused ? ', kept' : ''}`)).toEqual([
       ...['a', 'b', 'c', 'd', 'e', 'f'].map(s => `Sibling field: idle vs ${s}: answered${s === 'b' ? '' : ', kept'}`),

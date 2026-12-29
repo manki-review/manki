@@ -56,6 +56,7 @@ import { runJudgeAgent, computeProvenanceMap } from './judge';
 import { PreviousFinding } from './recap';
 import { buildRoundContext, buildRoundUsage, mergedDuplicateCount, RoundRecordInput } from './round-context';
 import { runOffsetMs } from './run-diagnostics';
+import * as diagnostics from './run-diagnostics';
 import { aggregateFixRates } from './fix-rate';
 import { COST_SCALE_RULE, GRADE_DEFINITIONS, OUTSIDE_INPUT_RULE, RELATED_REPO_TRUST_RULE, ROOT_CAUSE_FIX_RULE, SEVERITY_TABLE, UNTRUSTED_CONTENT_RULE, VERIFY_CLAIMS_RULE, WRITING_RULES } from './writing-rules';
 import { latestLimits, LLMCall, LLMClient, LLMResponse, LoginError, QuotaError, recordCalls, RefusalError, SendMessageOptions, summarizeCalls, TimeoutError, UnreachableError, withModelFallback, withSignal, wrapClientForUsage } from './providers';
@@ -4387,6 +4388,8 @@ describe('runReview', () => {
       if (!system.startsWith('You compare code') && !system.startsWith('You check one statement')) return asked.then(() => ({ content: '[]' }));
       return new Promise((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
     });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_CHECK_SCHEDULE: 'guarded' });
+    const schedules = jest.spyOn(diagnostics, 'recordCheckSchedule');
     // The grace timer fires at once, so the hanging comparison is cut as soon as the finders are done.
     const realSetTimeout = global.setTimeout;
     const graces: number[] = [];
@@ -4421,7 +4424,15 @@ describe('runReview', () => {
       expect(grace).toHaveLength(1);
       expect(grace[0]).toBeGreaterThan(FINDER_TOOLS_TIMEOUT_MS);
       expect(grace[0]).toBeLessThanOrEqual(FINDER_TOOLS_TIMEOUT_MS + 60_000);
+      expect(schedules).toHaveBeenCalledTimes(2);
+      for (const [schedule] of schedules.mock.calls) {
+        expect(schedule).toMatchObject({ mode: 'guarded', releasedMs: expect.any(Number) });
+        expect(schedule?.eligible).toBe(schedule?.started);
+        expect(schedule?.cancelled).toBe(schedule?.eligible);
+      }
     } finally {
+      env.restore();
+      schedules.mockRestore();
       timers.mockRestore();
       fetchSpy.mockRestore();
       for (const dir of [root, checkout]) rmSync(dir, { recursive: true, force: true });

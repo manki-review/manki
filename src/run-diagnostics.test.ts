@@ -6,13 +6,17 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+import { CheckSchedule } from './check-schedule';
 import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
 import { peakResidentBytes, profileProcesses, proportionalMemory } from './memory-profile';
+import { recordCalls, withModelFallback } from './providers/instrumentation';
+import { LLMCall, RefusalError } from './providers/types';
 import {
   addSample, cgroupOf, cgroupSummary, collectSearchProfile, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordAnalysis, recordQueueWait, roleSummary, runnerDiagnostics,
   profileCall, recordToolSession, startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
+import { fakeClient } from './test-utils';
 import { STEP_HOOK_COMMAND } from './tool-steps';
 import { MemoryProfile, ProcessRole, RoundRunner, RunMemory } from './types';
 
@@ -292,7 +296,7 @@ describe('run diagnostics', () => {
     // A child that wrote runs its own script, so its command line is no longer the one it was forked with.
     await Promise.all(children.map(child => once(child.stdout, 'data')));
     jest.mocked(core.info).mockClear();
-    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_MEMORY_PROFILE: '1' });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_MEMORY_PROFILE: '1', MANKI_CHECK_SCHEDULE: undefined });
     const stop = startMemorySampler();
     try {
       expect([profileCall(id => id), profileCall(id => id)]).toEqual([1, 2]);
@@ -308,6 +312,19 @@ describe('run diagnostics', () => {
       expect(runnerDiagnostics().memory?.profile?.searches).toHaveLength(128);
       expect(runnerDiagnostics().memory?.profile?.searches?.[0]).toMatchObject({ callId: 3, elapsedMs: 20, queueMs: 2, files: 3, bytes: 94, workerPeakBytes: 1200, sharedScan: 92 });
       expect(runnerDiagnostics().memory?.profile?.searches?.[1]).not.toHaveProperty('sharedScan');
+      const calls: LLMCall[] = [];
+      const label = { stage: 'claim_check' };
+      const schedule = new CheckSchedule();
+      await schedule.wrap('claim_check', withModelFallback(
+        recordCalls(fakeClient(() => new RefusalError('refused', 'policy')), label, calls),
+        recordCalls(fakeClient(() => '[]'), { ...label, fallback: true }, calls),
+        () => {},
+      )).sendMessage('', '');
+      schedule.finish();
+      const stored = runnerDiagnostics().memory?.profile?.checkSchedule;
+      expect(stored).toMatchObject({ mode: 'shadow', eligible: 1, answered: 1 });
+      expect(calls.map(c => c.callId)).toEqual([expect.any(Number), expect.any(Number)]);
+      expect(stored?.checks[0].callIds).toEqual(calls.map(c => c.callId));
       for (let i = 0; i < 100 && !runnerDiagnostics().memory?.peak; i++) await new Promise(resolve => setTimeout(resolve, 50));
     } finally {
       stop();

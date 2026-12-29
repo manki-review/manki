@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 
+import { MAX_PARALLEL_CHECKS } from './check-schedule';
 import { addedLines } from './diff';
 import { fenceText, InstructionFile } from './github';
 import { extractJSON } from './json';
@@ -19,7 +20,6 @@ const MAX_IMPLEMENTATION_QUESTIONS = 6;
 const MAX_RELATED_QUESTIONS = 8;
 /** Pieces of added structure checked in a round, the largest first. */
 const MAX_PATTERN_QUESTIONS = 4;
-const MAX_PARALLEL_QUESTIONS = 4;
 const COMPARE_STEPS = 12;
 // A safety net. With tools, the step budget is what normally ends the call.
 const COMPARE_TIMEOUT_MS = 600_000;
@@ -265,7 +265,7 @@ interface Asking {
 type Answers = { findings: Finding[]; comparisons: RoundComparison[] };
 
 /**
- * Asks one call per question of `asked`, `MAX_PARALLEL_QUESTIONS` at a time, each on the client `clientFor` returns for
+ * Asks one call per question of `asked`, `MAX_PARALLEL_CHECKS` at a time, each on the client `clientFor` returns for
  * its reviewer name, and records each of `cut` as cut. A call that fails is recorded as `failed`, one `signal` stopped
  * as `timed_out`, and with `needsTools` one whose client has no repository tools as `skipped`. It never throws.
  */
@@ -274,7 +274,7 @@ async function ask(
 ): Promise<Answers> {
   if (asked.length > 0) core.info(`Asking ${asked.length} ${what} question(s)${cut.length > 0 ? `, ${cut.length} cut by the cap` : ''}`);
   progress?.started(asked.length);
-  const answers = await mapWithConcurrency(asked, MAX_PARALLEL_QUESTIONS, async (q): Promise<{ record: RoundComparison; findings: Finding[] }> => {
+  const answers = await mapWithConcurrency(asked, MAX_PARALLEL_CHECKS, async (q): Promise<{ record: RoundComparison; findings: Finding[] }> => {
     const client = clientFor(q.reviewer);
     const tools = !!workspace && !!client.repoTools;
     const record = { kind: q.kind, reviewer: q.reviewer, at: q.at };

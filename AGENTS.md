@@ -62,6 +62,7 @@ At run time, `runReview` in `src/review.ts` calls dedup before the judge:
 - `src/verdict.ts`: verdict reader (`runVerdictReader`).
 - `src/other-finder.ts`: the other finder's vote on a blocker or warning one finder alone reported (`otherFinderVotes`, `withVote`).
 - `src/importance.ts`: the importance rating of blockers and posted warnings (`rateFindings`), which lowers a blocker (`withBlockerRating`) and leaves a warning out (`withImportance`).
+- `src/check-schedule.ts` profiles and optionally schedules the five groups of independent checks before each call starts its timer. Keep each group's limit and the shared round deadline.
 - `src/compare.ts`: sibling comparisons (`runComparisons`) on the questions `listUsesOutsideDiff` (`src/symbol-uses.ts`) finds, related repo checks (`runRelatedChecks`) on the counterparts `listRelatedUses` finds, and pattern checks (`runPatternChecks`) on the added structure `listUsesOutsideDiff` lists.
 - `src/pr-claims.ts`: the claims of the PR text (`extractPrClaims`) and the check of each one (`runClaimChecks`), on the loop of checks with repository tools (`checkEach`).
 - `src/fixes.ts`: the fixes of the diff (`listFixes`) and the root cause check of each one (`runFixChecks`).

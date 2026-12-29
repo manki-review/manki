@@ -4,6 +4,7 @@ import { rmSync } from 'fs';
 import { titlesMatch } from './review';
 import { deduplicateFindings } from './judge';
 import { deduplicateFindings as deduplicateAcrossRounds } from './recap';
+import { CheckSchedule } from './check-schedule';
 import { fixesRecord, isFixCheck, listFixes, runFixChecks } from './fixes';
 import { parsePRDiff } from './diff';
 import { expectLinearTime, fakeClient, gitWorkspace } from './test-utils';
@@ -242,7 +243,11 @@ describe('runFixChecks', () => {
     const client = fakeClient(() => answer('workaround', 'symptom', ['src/rate.ts:2']));
     const progress = { started: jest.fn(), ended: jest.fn() };
 
-    const result = await runFixChecks(() => client, fixes, { rawDiff, workspace: root, progress });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_CHECK_SCHEDULE: 'guarded' });
+    const schedule = new CheckSchedule();
+    const result = await runFixChecks(() => schedule.wrap('fix_check', client), fixes, { rawDiff, workspace: root, progress })
+      .finally(() => { schedule.finish(); env.restore(); });
+    expect(client.calls.every(c => c.options?.timeoutMs === 600_000 && !!c.options.onRetryPause)).toBe(true);
 
     expect(client.calls).toHaveLength(4);
     expect(result.fixes.map(f => [f.reviewer, f.status, f.call])).toEqual([

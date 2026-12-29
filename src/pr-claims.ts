@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 
+import { MAX_PARALLEL_CHECKS } from './check-schedule';
 import { addedLines } from './diff';
 import { fenceText } from './github';
 import { extractJSON } from './json';
@@ -24,7 +25,6 @@ const MAX_COMMENT_LINES = 200;
 const MAX_COMMENT_LINE_CHARS = 300;
 const MAX_SKIP_REASON = 200;
 const MAX_REASON_CHARS = 500;
-const MAX_PARALLEL_CHECKS = 4;
 const CHECK_STEPS = 12;
 // A safety net. The step budget is what normally ends the call.
 const CHECK_TIMEOUT_MS = 600_000;

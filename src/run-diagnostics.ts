@@ -416,6 +416,10 @@ export function recordAnalysis(analysis: MemoryProfile['analysis']): void {
   if (run.memory.profile) run.memory.profile.analysis = analysis;
 }
 
+export function recordCheckSchedule(schedule: MemoryProfile['checkSchedule']): void {
+  if (run.memory.profile) run.memory.profile.checkSchedule = schedule;
+}
+
 /** A fallback can mean the runner lacks the relay or the broker failed to acknowledge a registration. */
 export function recordToolSession(shared: boolean, ms: number): void {
   const profile = run.memory.profile;

@@ -169,6 +169,7 @@ export function recordCalls(client: LLMClient, label: { stage: string; agent?: s
       try {
         const response = await profileCall(callId => {
           base.callId = callId;
+          if (callId !== undefined) opts?.onRecordedCall?.(callId);
           return client.sendMessage(...args);
         });
         const elapsedMs = Date.now() - start;
