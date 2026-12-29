@@ -1771,9 +1771,10 @@ class Parser {
     try {
       await this.collect({ type: 'major', execution: 'async' });
       await nextTurn();
-    } catch {
+    } catch (error) {
       this.collect = undefined;
-      core.warning('The symbol worker could not release temporary trees. Continuing with automatic garbage collection.');
+      const reason = (error instanceof Error ? error.message : String(error)).slice(0, MAX_FAILURE_CHARS);
+      core.warning(`The symbol worker could not release temporary trees (${reason}). Continuing with automatic garbage collection.`);
     }
   }
 

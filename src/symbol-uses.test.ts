@@ -1372,7 +1372,7 @@ ${body}	return true
       expect(await listUsesOutsideDiff(wide.root, wide.diff, { loadApi }, collect)).toEqual(large);
       expect(rss).toHaveBeenCalledTimes(5);
       expect(collect).toHaveBeenCalledTimes(1);
-      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Continuing with automatic garbage collection'));
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('(unavailable). Continuing with automatic garbage collection'));
     } finally {
       rss.mockRestore();
       rmSync(wide.root, { recursive: true, force: true });
@@ -1433,6 +1433,11 @@ ${body}	return true
   const NOTHING: UsesOutsideDiff = { section: '', finderSection: '', readingSection: '', siblings: { fields: [], implementations: [] } };
 
   it('answers the request of the parent process after signalling ready, and exits with code 1 when the reply cannot be sent', async () => {
+    const body = (n: number) => `// ${'x'.repeat(512 * 1024)}\nexport const limit = ${n};\n`;
+    const wide = gitWorkspace({ 'a.ts': body(1) }, { 'a.ts': body(2) });
+    const collect = jest.fn(async () => {});
+    const gc = Object.getOwnPropertyDescriptor(global, 'gc');
+    const rss = jest.spyOn(process.memoryUsage, 'rss').mockReturnValue(256 * 1024 * 1024);
     const { send, connected, disconnect, exitCode } = process;
     const writes = [process.stdout, process.stderr].map(stream => jest.spyOn(stream, 'write').mockReturnValue(true));
     const once = jest.spyOn(process, 'once').mockReturnValue(process);
@@ -1443,6 +1448,7 @@ ${body}	return true
       send: (value: unknown, done?: (error: Error | null) => void) => { sent(value); done?.(failure); return true; },
     });
     try {
+      Object.assign(global, { gc: collect });
       runSymbolWorker();
       expect(sent.mock.calls).toEqual([['ready']]);
       const answer = once.mock.calls.find(([event]) => event === 'message')![1] as (request: object) => Promise<void>;
@@ -1451,11 +1457,16 @@ ${body}	return true
       expect(sent).toHaveBeenLastCalledWith({ uses: NOTHING, peakBytes: expect.any(Number) });
       expect(process.exitCode).toBeUndefined();
       failure = new Error('channel closed');
-      await answer(request);
+      await answer({ workspace: wide.root, diff: wide.diff, options: { loadApi } });
+      expect(collect).toHaveBeenCalledWith({ type: 'major', execution: 'async' });
       expect(process.exitCode).toBe(1);
       expect(process.disconnect).toHaveBeenCalledTimes(2);
     } finally {
       Object.assign(process, { send, connected, disconnect, exitCode });
+      if (gc) Object.defineProperty(global, 'gc', gc);
+      else Reflect.deleteProperty(global, 'gc');
+      rss.mockRestore();
+      rmSync(wide.root, { recursive: true, force: true });
       once.mockRestore();
       writes.forEach(write => write.mockRestore());
     }
