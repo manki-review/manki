@@ -1833,6 +1833,7 @@ describe('postReview with context', () => {
     // No part a later round reads is cut, so `meta.omitted` stays unset and the round stays reusable.
     expect(record.meta.omitted).toBeUndefined();
     expect(record.runner).toEqual({ ...ctx.runner, memory: undefined });
+    expect(record.meta.runSummary).toMatchObject({ ...memory, peakCliProcesses: 6 });
     expect(record.usage.llmCalls).toEqual(llmCalls.map(({ startMs: _s, elapsedMs: _e, ...call }) => call));
     expect(record.judge.summary).toBe(ctx.judge.summary);
     expect(warningSpy).not.toHaveBeenCalledWith(expect.stringContaining('The round record takes'));
@@ -1945,7 +1946,8 @@ describe('postReview with context', () => {
       judge: { summary: 'Fine.', threadEvaluations },
       usage: { llmCalls },
       prClaims: { claims: [] },
-      runner: { os: 'linux', arch: 'x64', cpus: 4, memoryBytes: 1, peakCliProcesses: 1 },
+      runner: { os: 'linux', arch: 'x64', cpus: 4, memoryBytes: 1, peakCliProcesses: 1,
+        memory: { samples: 50, missedSamples: 1, sampledMs: 95000, rssByteSeconds: 1200 } },
     });
     await postReview(mockOctokit, 'owner', 'repo', 99, 'abc', result, undefined, huge, 1000);
     const hugeBody = mockCreateReview.mock.calls[3][0].body as string;
@@ -1954,6 +1956,8 @@ describe('postReview with context', () => {
     expect(minimal.meta.omitted).toEqual(['usage.llmCalls', 'findings.entries.judgeNotes', 'runner', 'output', 'prClaims', 'findings.entries.refutation', 'findings.entries.suggestedFix', 'findings.entries.evidence']);
     expect(minimal.findings.entries).toEqual(huge.findings.entries.map(({ judgeNotes: _n, refutation: _r, suggestedFix: _f, evidence: _e, ...kept }) => kept));
     expect(minimal.judge.threadEvaluations).toEqual(threadEvaluations);
+    expect(minimal.runner).toBeUndefined();
+    expect(minimal.meta.runSummary).toMatchObject({ ...huge.runner!.memory, peakCliProcesses: 1 });
 
     // Only a record whose minimal form is still over the budget fails, after the log got the full record.
     const absurd = makeContext({

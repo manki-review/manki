@@ -176,10 +176,25 @@ export function withoutRunDetail(context: RoundContext): RoundContext | undefine
   const { runner, usage } = context;
   const timed = usage.llmCalls?.some(c => c.startMs !== undefined || c.elapsedMs !== undefined);
   if (!runner?.memory && !timed) return undefined;
+  const runId = Number(process.env.GITHUB_RUN_ID);
+  const runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT);
   return {
     ...context,
-    ...(runner?.memory && { runner: { ...runner, memory: undefined } }),
-    ...(timed && { usage: { ...usage, llmCalls: usage.llmCalls!.map(({ startMs: _startMs, elapsedMs: _elapsedMs, ...call }) => call) } }),
+    ...(runner?.memory && {
+      runner: { ...runner, memory: undefined },
+      meta: {
+        ...context.meta,
+        runSummary: {
+          samples: runner.memory.samples, missedSamples: runner.memory.missedSamples,
+          rssByteSeconds: runner.memory.rssByteSeconds, sampledMs: runner.memory.sampledMs,
+          maxGapMs: runner.memory.maxGapMs, peak: runner.memory.peak, cgroup: runner.memory.cgroup,
+          peakCliProcesses: runner.peakCliProcesses,
+          ...(Number.isSafeInteger(runId) && runId > 0 && { runId }),
+          ...(Number.isSafeInteger(runAttempt) && runAttempt > 0 && { runAttempt }),
+        },
+      },
+    }),
+    ...(timed && { usage: { ...usage, llmCalls: usage.llmCalls!.map(({ startMs: _startMs, elapsedMs: _elapsedMs, callId: _callId, ...call }) => call) } }),
   };
 }
 

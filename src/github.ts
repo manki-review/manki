@@ -1741,7 +1741,16 @@ function formatRecordTrailer(full: RoundContext, reviewTimeMs: number, room: num
   if (fits(fullRecord)) return `${stats}${fullRecord}`;
   // The run's memory detail and call timings go before any part a later round reads, and the log keeps them.
   const context = withoutRunDetail(full) ?? full;
-  const record = context === full ? fullRecord : formatReviewRecord(context, plainRoom);
+  // The summary must never cost a reusable record or make a minimal one unpostable.
+  function fitSummary(candidate: RoundContext, limit = recordRoom): string {
+    const withSummary = formatReviewRecord(candidate, plainRoom);
+    if (!candidate.meta.runSummary || fits(withSummary, limit)) return withSummary;
+    const without = formatReviewRecord({ ...candidate, meta: { ...candidate.meta, runSummary: undefined } }, plainRoom);
+    if (!fits(without, limit)) return withSummary;
+    if (!cutLog.logged) core.info('The review has no room for a memory summary. See the full round record in this log.');
+    return without;
+  }
+  const record = context === full ? fullRecord : fitSummary(context);
   if (fits(record)) {
     if (!cutLog.logged) {
       cutLog.logged = true;
@@ -1753,12 +1762,15 @@ function formatRecordTrailer(full: RoundContext, reviewTimeMs: number, room: num
 
   let slim = record;
   let cut = '';
+  let last = context;
   for (const smaller of smallerRecords(context)) {
+    last = smaller;
     slim = formatReviewRecord(smaller, plainRoom);
     const { omitted = [], compacted = [] } = smaller.meta;
     cut = [omitted.length > 0 && `without ${omitted.join(', ')}`, compacted.length > 0 && `with ${compacted.join(', ')} shortened`].filter(Boolean).join(' and ');
     if (fits(slim)) break;
   }
+  if (!fits(slim, MAX_RECORD_CHARS)) slim = fitSummary(last, MAX_RECORD_CHARS);
   if (!cutLog.logged) {
     cutLog.logged = true;
     core.warning(`The round record takes ${record.length} characters even compressed, more than the ${Math.max(0, recordRoom - stats.length)} the review leaves it, ${cut ? `so the review carries it ${cut}` : 'and has no part the review can leave out'}. The full record follows in the log.`);

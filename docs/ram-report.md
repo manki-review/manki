@@ -49,7 +49,10 @@ leaves the rest of the round in use. `partlyMalformed` counts the decoded rounds
 a part, so a change in the record shape stays visible. Each build summary counts missing runner,
 memory and call data across its rounds. `trimmed` counts records with entries in
 `meta.omitted` or `meta.compacted`. Detailed memory and attempt timings can be cut silently,
-so their absence alone cannot distinguish an older release from a cut.
+so their absence alone cannot distinguish an older release from a cut. The report also reads
+`meta.runSummary` when the detailed memory block is missing. `summaries` counts these
+records, `logReferences` counts their workflow attempt pointers and `missingClocks`
+counts records without a complete set of attempt timings.
 
 Distributions use completed rounds only. They exclude incomplete rounds and rounds with a
 matched unsuccessful or killed workflow. Unmatched rounds rely on the record's own outcome.
@@ -71,6 +74,11 @@ without durations as missing. Calls without step telemetry supply no steps.
 - `cgroupSampledBytes` is the highest sampled group usage. Compare it with the starting
   usage, scope counts and kernel peaks at start and end. Kernel peaks can predate the
   review and shared groups can include other jobs. Only reported OOM events contribute.
+  `historicalPeaks` counts peaks at or below the starting high water mark.
+  `isolatedPeakBytes` requires an explicitly isolated job and a rise during the run.
+  `cgroupAnonBytes` and `cgroupFileBytes` refer to the sampled peak.
+- For profiles, compare `maxGapMs`, `samplingMs`, role `byteSeconds` and `largestEverBytes`.
+  `proportionalBytes` counts only complete readings at the sampled tree peak.
 - `peakClis` is the run maximum. `clisAtPeak` is the count at peak RSS.
   `callsAtPeak` counts attempts whose start through elapsed end includes that instant,
   including failures and fallbacks. It requires timings for every attempt.

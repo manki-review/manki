@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 
 import * as core from '@actions/core';
 
-import { runOffsetMs } from '../run-diagnostics';
+import { profileCall, runOffsetMs } from '../run-diagnostics';
 import { wrapUpNoted } from '../tool-steps';
 import { assumesShortRequests, estimateCostUsd } from './model-registry';
 import { addUsage, LimitUsage, LLMCall, LLMClient, LLMUsage, QuotaError, RefusalError, SendMessageOptions, TimeoutError, UsageSummary, ZERO_USAGE } from './types';
@@ -158,6 +158,7 @@ export function recordCalls(client: LLMClient, label: { stage: string; agent?: s
       const attempt = calls.filter(c => c.stage === label.stage && c.agent === label.agent).length + 1;
       const stepBudget = client.repoTools ? opts?.repoTools?.steps : undefined;
       const base = {
+        callId: undefined as number | undefined,
         ...label, ...(opts?.effort && { effort: client.sentEffort?.(opts.effort) ?? opts.effort }), attempt,
         promptDigest: promptDigest(opts?.promptTemplate ?? systemPrompt),
         ...(stepBudget !== undefined && { stepBudget }),
@@ -166,7 +167,10 @@ export function recordCalls(client: LLMClient, label: { stage: string; agent?: s
       const start = Date.now();
       const startMs = runOffsetMs();
       try {
-        const response = await client.sendMessage(...args);
+        const response = await profileCall(callId => {
+          base.callId = callId;
+          return client.sendMessage(...args);
+        });
         const elapsedMs = Date.now() - start;
         const usage = response.usage ?? ZERO_USAGE;
         const toolSteps = response.toolSteps;
