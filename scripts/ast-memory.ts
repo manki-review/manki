@@ -75,7 +75,8 @@ function launch(temp: string, args: string[], variant: Variant, steps: number) {
   const transport = new StdioClientTransport({
     command: process.execPath, cwd: temp,
     args: ['--require', join(temp, 'offline.cjs'), ...args, join(temp, 'repo'), ...variants[variant], '--file-tools', '--steps', String(steps)],
-    env: { RUNNER_TEMP: temp },
+    // The search worker takes no preload flag, so a dead proxy blocks its downloads.
+    env: { RUNNER_TEMP: temp, NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:9' },
   });
   return { client, transport };
 }
