@@ -9,7 +9,9 @@ import go from '@ast-grep/lang-go';
 import python from '@ast-grep/lang-python';
 import rust from '@ast-grep/lang-rust';
 
+import * as astGrep from './ast-grep';
 import { parsePRDiff } from './diff';
+import { SymbolAnalysis } from './symbol-worker';
 import { declarationPattern, listClaimLines, listRelatedUses, listUsesOutsideDiff, relatedQuestions, TEST_PATH, UsesOutsideDiff } from './symbol-uses';
 import { expectLinearTime, GIT_TEST_TIMEOUT_MS, gitWorkspace } from './test-utils';
 import { closePaths } from './workspace';
@@ -515,6 +517,29 @@ describe('listUsesOutsideDiff', () => {
       const listed = (fullDiff?: typeof reviewed) => listUsesOutsideDiff(exported.root, reviewed, { loadApi, excludePaths: ['gen/**'], ...(fullDiff && { fullDiff }) });
       expect((await listed())?.pieces?.map(p => p.name)).toEqual(['toCents']);
       expect((await listed(exported.diff)).pieces ?? []).toEqual([]);
+      const helper = join(exported.root, 'worker.cjs');
+      writeFileSync(helper, `
+        process.on('message', ({ workspace, diff, options }) => {
+          if (process.env.GITHUB_TOKEN || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
+            || options.fullDiff.files.length !== 2 || diff.files.length !== 1 || !workspace) process.exit(2);
+          process.send({ uses: {
+            section: '', finderSection: '', readingSection: '', siblings: { fields: [], implementations: [] },
+            record: { failed: 'partial search' }, changes: [], items: [], removedTests: [{ file: 'gen/api.ts', start: 1, end: 4 }]
+          }, peakBytes: 100 }, () => process.exit());
+        });
+        process.send('ready');
+      `);
+      const analysis = new SymbolAnalysis(helper);
+      const env = jest.replaceProperty(process, 'env', { ...process.env, GITHUB_TOKEN: 'never-forward', RUNNER_ENVIRONMENT: 'self-hosted', MANKI_SYMBOL_WORKER: '1' });
+      try {
+        analysis.start(exported.root, reviewed, { dependencyNames: true, excludePaths: ['gen/**'], fullDiff: exported.diff });
+        expect(await analysis.read()).toMatchObject({
+          record: { failed: 'partial search' }, changes: [], items: [], removedTests: [{ file: 'gen/api.ts', start: 1, end: 4 }],
+        });
+      } finally {
+        env.restore();
+        await analysis.close();
+      }
     } finally {
       rmSync(exported.root, { recursive: true, force: true });
     }
@@ -1375,6 +1400,36 @@ ${body}	return true
         ...NOTHING, referenceNames: ['compute_total'], units: [{ id: 'U1', kind: 'function', file: 'src/a.rs', start: 1, end: 1, name: 'compute_total' }], changes, items,
       });
       expect(core.info).toHaveBeenCalledWith(expect.stringMatching(/^Listed uses outside the diff in \d+ ms: none found, with 0 sibling field and 0 sibling implementation comparisons, 0 added pieces and 1 units$/));
+      const helper = join(root, 'helper.cjs');
+      const parser = jest.spyOn(astGrep, 'loadAstGrep').mockImplementation(loadApi);
+      try {
+        for (const [script, reason] of [
+          ['process.exit(1)', 'exit code 1'],
+          ["process.once('message', () => process.send({ bad: true })); process.send('ready')", 'invalid reply'],
+        ]) {
+          writeFileSync(helper, script);
+          const analysis = new SymbolAnalysis(helper);
+          analysis.start(root, diff, {});
+          expect(await analysis.read()).toMatchObject({ changes, items });
+          expect(core.warning).toHaveBeenCalledWith(expect.stringContaining(reason));
+          await analysis.close();
+        }
+        expect(parser).toHaveBeenCalledTimes(2);
+        writeFileSync(helper, "process.on('message', () => {}); process.send('ready')");
+        const cancelled = new SymbolAnalysis(helper);
+        const controller = new AbortController();
+        cancelled.start(root, diff, {}, controller.signal);
+        controller.abort(new Error('cancelled by test'));
+        await expect(cancelled.read()).rejects.toThrow('cancelled by test');
+        await cancelled.close();
+        const past = new SymbolAnalysis(helper);
+        past.start(root, diff, {}, undefined, Date.now() - 1000);
+        await expect(past.read()).rejects.toThrow('before symbol analysis finished');
+        await past.close();
+        expect(parser).toHaveBeenCalledTimes(2);
+      } finally {
+        parser.mockRestore();
+      }
       // A `git grep` that fails is reported by what git said, never by its command line, which holds every searched name,
       // and the map of the change built before the search is kept.
       rmSync(join(root, '.git'), { recursive: true, force: true });

@@ -10,7 +10,7 @@ import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
 import { profileProcesses, proportionalMemory } from './memory-profile';
 import {
-  addSample, cgroupOf, cgroupSummary, collectSearchProfile, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
+  addSample, cgroupOf, cgroupSummary, collectSearchProfile, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordAnalysis, recordQueueWait, roleSummary, runnerDiagnostics,
   profileCall, startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
 import { STEP_HOOK_COMMAND } from './tool-steps';
@@ -287,6 +287,9 @@ describe('run diagnostics', () => {
     const stop = startMemorySampler();
     try {
       expect([profileCall(id => id), profileCall(id => id)]).toEqual([1, 2]);
+      const analysis = { mode: 'worker' as const, durationMs: 160, waitMs: 4, parentBytes: 3000, workerPeakBytes: 1200 };
+      recordAnalysis(analysis);
+      expect(runnerDiagnostics().memory?.profile?.analysis).toEqual(analysis);
       const file = join(dist, 'profile');
       writeFileSync(file, secret + '\n' + (Date.now() + ',20,2,3,94,1200\n').repeat(150));
       profileCall(() => collectSearchProfile(file));

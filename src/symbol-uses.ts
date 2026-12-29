@@ -8,8 +8,8 @@ import type { SgNode, SgRoot } from '@ast-grep/napi';
 
 import { AST_GREP_FAMILIES, AstGrepApi, languageOf, loadAstGrep } from './ast-grep';
 import { addedLines, findExcludePattern, rebuildRawDiff, removedOldLines, replayDiff } from './diff';
-import { fenceText } from './github';
-import { resolveInRoot } from './mcp-server';
+import { fenceText } from './fence';
+import { resolveInRoot } from './structural-search';
 import { GUIDE_FILES } from './related-repos';
 import { LISTED_FILES_TO_OPEN } from './tool-steps';
 import { ClaimTerms, DiffFile, DiffHunk, NameTranslation, ParsedDiff, RELATED_REPO_KINDS, RelatedCheckout, RelatedRepoKind, RoundClaimTerms, RoundNameTranslation, RoundReferenceUse, RoundUses, RoundUsesSymbol } from './types';

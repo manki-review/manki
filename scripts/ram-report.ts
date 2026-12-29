@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { parseModelSpec } from '../src/providers/model-registry';
 
 const GIB = 1024 ** 3;
-const ROLES = ['main', 'cli', 'mcp', 'search', 'hook', 'git', 'analyzer', 'other'] as const;
+const ROLES = ['main', 'cli', 'mcp', 'search', 'symbols', 'hook', 'git', 'analyzer', 'other'] as const;
 const sourceId = z.int().positive();
 
 // Counts the optional parts the current parse replaced with null, which reads as a missing measurement.
@@ -22,6 +22,7 @@ const reading = part(z.number().nonnegative());
 const memory = z.object({
   samples: reading, missedSamples: reading, rssByteSeconds: reading, sampledMs: reading, maxGapMs: reading,
   profile: part(z.object({
+    analysis: part(z.object({ durationMs: reading, waitMs: reading, parentBytes: reading, workerPeakBytes: reading })),
     samplingMs: reading, roleByteSeconds: part(z.partialRecord(z.enum(ROLES), reading)),
     largest: part(z.object({ bytes: reading })),
     proportional: part(z.object({ bytes: reading, missing: reading, atMs: reading })),
@@ -174,6 +175,8 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     cgroupAnonBytes: group?.anonBytes, cgroupFileBytes: group?.fileBytes,
     isolatedPeakBytes: group?.isolated && group.scope !== 'none' && group.peakBytes != null && group.peakAtStartBytes != null
       && group.peakBytes > group.peakAtStartBytes ? group.peakBytes : undefined,
+    analysisMs: profile?.analysis?.durationMs, analysisWaitMs: profile?.analysis?.waitMs,
+    afterAnalysisBytes: profile?.analysis?.parentBytes, analysisWorkerPeakBytes: profile?.analysis?.workerPeakBytes,
     maxGapMs: mem?.maxGapMs, samplingMs: profile?.samplingMs, largestEverBytes: profile?.largest?.bytes,
     proportionalBytes: profile?.proportional?.missing === 0 && at != null && profile.proportional.atMs === at
       ? profile.proportional.bytes : undefined,

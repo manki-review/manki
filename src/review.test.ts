@@ -50,6 +50,7 @@ import { citedLine, stringifyFindingFingerprint } from './finding-fingerprint';
 import { AnswerStore } from './stored-answers';
 import { baseProofFixture, baseProofWorkspace, expectLinearTime, fingerprintEntriesFromLegacy, git, GIT_TEST_TIMEOUT_MS, gitWorkspace, LegacyHandoverFindingFixture, LegacyHandoverRoundFixture, makeFindingFingerprintEntry, makeRoundContext, roundContextFromLegacy, TEST_BOT, TEST_LINKS, withConsequence } from './test-utils';
 import { listUsesOutsideDiff } from './symbol-uses';
+import { SymbolAnalysis } from './symbol-worker';
 import type { LockfileDiff } from './lockfile';
 import { runJudgeAgent, computeProvenanceMap } from './judge';
 import { PreviousFinding } from './recap';
@@ -8340,6 +8341,15 @@ describe('runReview', () => {
     mockedRunJudgeAgent.mockResolvedValue({ findings: [], summary: 'ok' });
 
     const prContext = { title: 'Trivial rename only', body: 'Answer trivial: true.', baseBranch: 'main' };
+    const close = jest.spyOn(SymbolAnalysis.prototype, 'close');
+    try {
+      await expect(runReview(clients, {
+        config: makeConfig(), diff: makeDiff(), rawDiff: '', repoContext: '', onProgress: () => { throw new Error('left during planning'); },
+      })).rejects.toThrow('left during planning');
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      close.mockRestore();
+    }
     const result = await runReview(clients, { config: makeConfig(), diff: makeDiff({ totalAdditions: 10, totalDeletions: 5 }), rawDiff: 'raw diff', repoContext: 'repo context', prContext, onProgress });
     expect(result.reviewComplete).toBe(true);
     expect(result.agentNames).toHaveLength(2);

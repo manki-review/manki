@@ -24,7 +24,8 @@ import { checkFindingClaims, ClaimSources, formatStaticSignals, isAnalyzerSignal
 import type { AnswerStore } from './stored-answers';
 import { DEFAULT_MIN_WARNING_TRIGGER, resolveModel } from './config';
 import { importanceOf, mayBeLeftOut, mayBeLowered, rateFindings, Rating, RATING_TIMEOUT_MS, withBlockerRating, withImportance } from './importance';
-import { ChangeUnit, listClaimLines, listRelatedUses, listUsesOutsideDiff, MappedChange, relatedQuestions, TEST_PATH } from './symbol-uses';
+import { SymbolAnalysis } from './symbol-worker';
+import { ChangeUnit, listClaimLines, listRelatedUses, MappedChange, relatedQuestions, TEST_PATH } from './symbol-uses';
 import { EarlierAnswer, EarlierAnswers, runComparisons, runPatternChecks, runRelatedChecks } from './compare';
 import { extractPrClaims, prClaimsRecord, runClaimChecks } from './pr-claims';
 import { concernsThread, fixesRecord, listFixes, pushedWorkarounds, runFixChecks, workaroundRemaining } from './fixes';
@@ -1078,6 +1079,19 @@ export async function runReview(
   clients: ReviewClients,
   options: ReviewOptions,
 ): Promise<ReviewResult & { outcome: RoundOutcome }> {
+  const analysis = new SymbolAnalysis();
+  try {
+    return await reviewWithAnalysis(clients, options, analysis);
+  } finally {
+    await analysis.close();
+  }
+}
+
+async function reviewWithAnalysis(
+  clients: ReviewClients,
+  options: ReviewOptions,
+  analysis: SymbolAnalysis,
+): Promise<ReviewResult & { outcome: RoundOutcome }> {
   const {
     config, diff, rawDiff, repoContext, fileContents, leftOutFiles, prContext, linkedIssues, onProgress, checkpoint, signal, deadline,
     isFollowUp, openThreads, previousFindings, priorRounds, prAuthorLogin, interRoundDiff, workspace, lockfiles = [], automaticRetry = false, replay, answers,
@@ -1095,7 +1109,9 @@ export async function runReview(
   // One answer for the whole round, so the judge, the refuter and `markPreExisting` cannot disagree on a finding.
   const unchangedCheck = (finding: Finding): PreExistingCheck | undefined => preExistingCheck(finding, diffWithLockfiles, excludedPaths);
   // Searched while the planner runs, since no model call depends on it before the finders.
-  const usesPromise = listUsesOutsideDiff(workspace, diff, { excludePaths: config.exclude_paths, dependencyNames: config.related_repos?.some(r => r.kind === 'dependency'), fullDiff: options.fullDiff });
+  analysis.start(workspace, diff, {
+    excludePaths: config.exclude_paths, dependencyNames: config.related_repos?.some(r => r.kind === 'dependency'), fullDiff: options.fullDiff,
+  }, signal, deadline);
   const modelFallbacks: RoundModelFallback[] = [];
   // The clients that reached a limit this round in any stage, with a fallback model or without one.
   // A second read is an extra, so any limit this round, on any model or account, leaves it out.
@@ -1285,7 +1301,7 @@ export async function runReview(
   const finderInterRoundDiff = priorRounds?.length && interRoundDiff?.trim()
     ? { diff: interRoundDiff, first: interRoundDiffFirst(openThreads ?? [], bodyWarnings(priorRounds)) }
     : undefined;
-  const uses = await usesPromise;
+  const uses = await analysis.read();
   const agentFailureReasons = new Map<string, string>();
   let finderContext: Pick<ReviewResult, 'usesOutsideDiff' | 'comparisons' | 'prClaims' | 'fixes'> = {};
   // Related work is left out: the posted incomplete review would render it.

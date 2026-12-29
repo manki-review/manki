@@ -79,6 +79,9 @@ without durations as missing. Calls without step telemetry supply no steps.
   `cgroupAnonBytes` and `cgroupFileBytes` refer to the sampled peak.
 - For profiles, compare `maxGapMs`, `samplingMs`, role `byteSeconds` and `largestEverBytes`.
   `proportionalBytes` counts only complete readings at the sampled tree peak.
+  `analysisMs` is the total time to list uses, and `analysisWaitMs` the time still spent
+  waiting for them when setup has finished. Compare `afterAnalysisBytes` across modes
+  and the separate `analysisWorkerPeakBytes` with the simultaneous tree peak.
 - `peakClis` is the run maximum. `clisAtPeak` is the count at peak RSS.
   `callsAtPeak` counts attempts whose start through elapsed end includes that instant,
   including failures and fallbacks. It requires timings for every attempt.
