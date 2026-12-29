@@ -24,6 +24,7 @@ import { checkFindingClaims, ClaimSources, formatStaticSignals, isAnalyzerSignal
 import type { AnswerStore } from './stored-answers';
 import { DEFAULT_MIN_WARNING_TRIGGER, resolveModel } from './config';
 import { importanceOf, mayBeLeftOut, mayBeLowered, rateFindings, Rating, RATING_TIMEOUT_MS, withBlockerRating, withImportance } from './importance';
+import { withReviewTools } from './shared-tools';
 import { SymbolAnalysis } from './symbol-worker';
 import { ChangeUnit, listClaimLines, listRelatedUses, MappedChange, relatedQuestions, TEST_PATH } from './symbol-uses';
 import { EarlierAnswer, EarlierAnswers, runComparisons, runPatternChecks, runRelatedChecks } from './compare';
@@ -1081,7 +1082,7 @@ export async function runReview(
 ): Promise<ReviewResult & { outcome: RoundOutcome }> {
   const analysis = new SymbolAnalysis();
   try {
-    return await reviewWithAnalysis(clients, options, analysis);
+    return await withReviewTools(() => reviewWithAnalysis(clients, options, analysis));
   } finally {
     await analysis.close();
   }

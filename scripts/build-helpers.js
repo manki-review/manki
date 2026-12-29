@@ -19,6 +19,7 @@ const HELPERS = {
   'step-hook.js': 'src/step-hook-main.ts',
   'search-worker.js': 'src/search-worker-main.ts',
   'symbol-worker.js': 'src/symbol-worker-main.ts',
+  'tool-broker.js': 'src/tool-broker-main.ts',
 };
 
 /** Writes `source` to `file`, and refuses to replace a different file another bundle wrote there. */
@@ -33,6 +34,7 @@ function writeShared(file, source) {
 async function buildHelper(filename) {
   const dist = path.join(repoRoot, 'dist');
   const entry = HELPERS[filename];
+  if (filename === 'tool-broker.js') fs.copyFileSync(path.join(repoRoot, 'src/tool-relay.c'), path.join(dist, 'tool-relay.c'));
   // The main build type-checks the project. Each helper needs only its own emit.
   const { code, map, assets } = await ncc(path.join(repoRoot, entry), { filename, sourceMap: true, quiet: true, transpileOnly: true });
   fs.writeFileSync(path.join(dist, filename), code);

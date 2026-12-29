@@ -8,6 +8,7 @@ import type { ChatCompletionCreateParamsNonStreaming } from 'openai/resources/ch
 import * as core from '@actions/core';
 
 import { registerSecret, safeJsonParse } from '../utils';
+import { sharingTools } from '../shared-tools';
 import { advisedWaitMs, buildExitDiagnostics, callWithTimeout, carryReadings, CliExit, cliEnv, cliHome, closedCallsFile, fileReadBy, HARD_TIMEOUT_MS, MankiCommand, matchQuotaText, pause, registerAuthFileSecrets, relatedReadsFile, repoToolsPrompt, resultChars, runCli, sanitizeLogOutput, seedAuthFile, STALE_TIMEOUT_MS, toolServerCommand, toolServerReadings, warnReplyTail, withExitCode, withPromptDir } from './cli-utils';
 import { LimitUsage, LLMClient, LLMResponse, LLMUsage, LoginError, OpenAIAuth, oneRequest, QuotaError, readCount, RefusalError, SendMessageOptions, TimeoutError, ToolStep, withLargestRequest, ZERO_USAGE } from './types';
 import { checkLoginFilePath, withLoginFile } from './codex-login-file';
@@ -647,17 +648,17 @@ export class OpenAIClient implements LLMClient {
     const filesRead = new Set<string>();
     const fileReadings = () => (filesRead.size > 0 ? { filesRead: [...filesRead] } : {});
     const unreachableLimit = endpoint ? 'OpenAI endpoint unreachable' : 'OpenAI unreachable';
-    const call = () => withPromptDir(async (promptDir) => {
+    const call = () => withPromptDir(async (promptDir, startTools) => {
       // Manki's instructions replace Codex's own, so stdin carries only the untrusted content.
       const instructionsPath = join(promptDir, 'instructions.md');
       writeFileSync(instructionsPath, instructions, { mode: 0o600 });
       // A resumed run starts a new tool server, which counts on from the earlier ones in this folder.
-      const stepsDir = endpoint && repoTools ? join(promptDir, 'steps') : undefined;
+      const stepsDir = (endpoint || sharingTools()) && repoTools ? join(promptDir, 'steps') : undefined;
       if (stepsDir) mkdirSync(stepsDir);
       const toolArgs = repoTools
-        ? codexToolServerArgs(toolServerCommand(repoTools.root, {
+        ? codexToolServerArgs(await startTools(toolServerCommand(repoTools.root, {
           fileTools: true, steps: repoTools.steps, stepsDir, related: repoTools.related, readsFile: relatedReadsFile(promptDir), closedFile: closedCallsFile(promptDir),
-        }), env)
+        }), options?.signal), env)
         : [];
       const reads = () => toolServerReadings(promptDir, repoTools);
       const carry = (error: unknown): never => { throw carryReadings(error, { ...reads(), ...fileReadings(), ...limitReadings() }); };

@@ -4,7 +4,8 @@ import { dirname, join } from 'path';
 
 import * as core from '@actions/core';
 
-import { buildExitDiagnostics, buildTimeoutDiagnostics, callWithTimeout, cliEnv, cliHome, cutLegacyCommands, extractCliErrorSnippet, matchQuotaText, pause, quotaResetTime, registerAuthFileSecrets, removeSeededAuthFiles, repoToolsPrompt, sanitizeLogOutput, seedAuthFile } from './cli-utils';
+import { buildExitDiagnostics, buildTimeoutDiagnostics, callWithTimeout, cliEnv, cliHome, cutLegacyCommands, extractCliErrorSnippet, matchQuotaText, pause, quotaResetTime, registerAuthFileSecrets, removeSeededAuthFiles, repoToolsPrompt, sanitizeLogOutput, seedAuthFile, toolServerCommand, withPromptDir } from './cli-utils';
+import * as sharedTools from '../shared-tools';
 import { redactSecrets } from '../utils';
 import { RELATED_REPO_TRUST_RULE } from '../writing-rules';
 import { QuotaError, TimeoutError } from './types';
@@ -752,6 +753,60 @@ describe('extractCliErrorSnippet', () => {
     const stderr = `ERROR: ${'y'.repeat(200)}`;
     const snippet = extractCliErrorSnippet(stderr, 500, 100);
     expect(snippet).toBe('ERROR: ' + 'y'.repeat(93) + '…');
+  });
+});
+
+describe('tool sessions', () => {
+  it('closes before deleting the call directory, preserves CLI errors and rejects a lost broker without replaying', async () => {
+    let folder = '';
+    const command = toolServerCommand('/root');
+    const relay = { command: '/private/relay', args: ['/private/socket'] };
+    const close = jest.fn(async () => {
+      expect(existsSync(folder)).toBe(true);
+      return false;
+    });
+    const open = jest.spyOn(sharedTools, 'toolSession').mockResolvedValue({ command: relay, close });
+    try {
+      const run = jest.fn(async (dir: string, start: (cmd: typeof command) => Promise<typeof command>) => {
+        folder = dir;
+        expect(await start(command)).toBe(relay);
+        return 'response';
+      });
+      await expect(withPromptDir(run)).rejects.toThrow('shared tool server');
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(existsSync(folder)).toBe(false);
+      await expect(withPromptDir(async (dir, start) => {
+        folder = dir;
+        await start(command);
+        throw new Error('CLI failed');
+      })).rejects.toThrow('CLI failed');
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(existsSync(folder)).toBe(false);
+    } finally {
+      open.mockRestore();
+    }
+    const aborted = AbortSignal.abort(new Error('cancelled'));
+    await expect(sharedTools.toolSession(command, aborted)).rejects.toThrow('cancelled');
+    expect((await sharedTools.toolSession(command)).command).toBe(command);
+
+    const env = process.env;
+    const warning = jest.spyOn(core, 'warning').mockImplementation(() => {});
+    try {
+      process.env = { ...env, MANKI_SHARED_TOOLS: '0', MANKI_SEARCH_WORKER: '0' };
+      const call = () => sharedTools.toolSession(command);
+      expect((await sharedTools.withReviewTools(call)).command).toBe(command);
+      expect(warning).not.toHaveBeenCalled();
+      process.env.MANKI_SHARED_TOOLS = '1';
+      await sharedTools.withReviewTools(async () => {
+        expect((await call()).command).toBe(command);
+        expect((await call()).command).toBe(command);
+      });
+      expect(warning.mock.calls).toEqual([[expect.stringContaining('Using separate tool servers')]]);
+    } finally {
+      process.env = env;
+      warning.mockRestore();
+    }
   });
 });
 

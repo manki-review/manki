@@ -4,7 +4,7 @@ import { join } from 'path';
 
 import { stats } from './ast-memory';
 import { entries } from './ast-memory-build';
-import { SearchQueue } from '../src/search-worker';
+import { SearchQueue, SessionSearches } from '../src/search-worker';
 import { snapshot, summarize } from './ast-memory-samples';
 
 describe('ast-memory', () => {
@@ -95,6 +95,29 @@ describe('ast-memory', () => {
       await scan('rotate');
       expect(await scan('temp')).toBe(shared);
       expect(existsSync(shared)).toBe(true);
+      const searches = new SessionSearches(script);
+      const from = (owner: object, pattern: string, view = 'view', signal = new AbortController().signal) =>
+        searches.search(temp, { pattern }, { files: 0, bytes: 0, queueMs: 0 }, signal, view, owner);
+      const pending = new AbortController();
+      const firstClient = {}, secondClient = {};
+      try {
+        const held = expect(from(firstClient, 'block', 'view', pending.signal)).rejects.toThrow();
+        // Same-view independent sessions join one scan. The first is still waiting when the second asks again.
+        const quick = await from(secondClient, 'first');
+        const other = await from(secondClient, 'second');
+        expect(quick.split('-')[0]).not.toBe(other.split('-')[0]);
+        const sharedTemp = await from(secondClient, 'temp', 'another');
+        expect(existsSync(sharedTemp)).toBe(true);
+        pending.abort();
+        await held;
+        expect(await from(firstClient, 'temp')).toBe(sharedTemp);
+        await searches.close();
+        expect(existsSync(sharedTemp)).toBe(false);
+        await expect(from(firstClient, 'closed')).rejects.toThrow('Search pool closed');
+      } finally {
+        pending.abort();
+        await searches.close();
+      }
       const queuedAtExit = expect(scan('temp')).rejects.toThrow('Search queue closed');
       await queue.close();
       await queuedAtExit;

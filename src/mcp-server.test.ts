@@ -1,5 +1,7 @@
-import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { execFileSync, fork } from 'child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { once } from 'events';
+import { createConnection } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -8,14 +10,17 @@ import go from '@ast-grep/lang-go';
 import python from '@ast-grep/lang-python';
 import rust from '@ast-grep/lang-rust';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
-import { createMcpServer, McpServerOptions, readClosedCalls, runMcpServer } from './mcp-server';
+import { createMcpServer, findLines, globRepo, grepRepo, McpServerOptions, readClosedCalls, runMcpServer } from './mcp-server';
 import { cratesIo } from './registries/crates';
+import * as searchWorker from './search-worker';
 import { astGrepSearch, scanPatterns, searchHandler, SearchPattern } from './structural-search';
 import * as relatedRepos from './related-repos';
-import { runSearch } from './search-worker';
 import { fakeRegistry, git, sha256Hex, tarGz } from './test-utils';
+import { listenForTools, Registration } from './tool-broker';
 import { RelatedRepoTools } from './types';
 import { BASE_READS_FILE, BASE_REF, fetchWorkspace } from './workspace';
 
@@ -25,7 +30,7 @@ napi.registerDynamicLanguage({ go, python, rust });
 /** Connects a client to Manki's tool server for `root`, through the MCP protocol. */
 async function connect(root: string, options: McpServerOptions = {}): Promise<Client> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await createMcpServer(root, { ...options, loadApi: async () => napi }).connect(serverTransport);
+  await createMcpServer(root, { ...options, ...(!options.sharedProcess && { loadApi: async () => napi }) }).connect(serverTransport);
   const client = new Client({ name: 'test', version: '0' });
   await client.connect(clientTransport);
   return client;
@@ -159,6 +164,10 @@ describe('Manki tool server', () => {
   });
 
   it('reads, searches and lists files', async () => {
+    expect(findLines(repo, { text: 'unwrap', glob: '*.rs' }).matches).toEqual(['src/b.rs:2:     v.unwrap()']);
+    const abort = AbortSignal.abort(new Error('session closed'));
+    await expect(grepRepo(repo, { text: 'unwrap' }, abort)).rejects.toThrow('session closed');
+    await expect(globRepo(repo, { pattern: '*.rs' }, abort)).rejects.toThrow('session closed');
     expect(await call(fileClient, 'read_file', { path: 'src/a.ts' })).toEqual({ text: '1\tconst x = 2;\n2\tconsole.log(x);\n3\t', isError: false });
     expect((await call(fileClient, 'read_file', { path: 'src/a.ts', offset: 2, limit: 1 })).text).toBe('2\tconsole.log(x);\n[1 more lines, read on with offset 3]');
     // A read longer than the output cap stops early and still says where to read on.
@@ -235,7 +244,7 @@ describe('Manki tool server', () => {
     await search(1);
     expect(turned).toBe(true);
     // No `search-worker.js` lies beside the source files, so the search runs inline.
-    expect(await runSearch(repo, { pattern: 'x' }, readings, new AbortController().signal, async () => 'inline', {})).toBe('inline');
+    expect(await searchWorker.runSearch(repo, { pattern: 'x' }, readings, new AbortController().signal, async () => 'inline', {}, {})).toBe('inline');
   });
 
   it('skips files a pattern does not parse for, and says which files it left out', async () => {
@@ -300,6 +309,120 @@ describe('Manki tool server', () => {
     }
     expect(shared.map(r => r.text.endsWith(wrapUp))).toEqual([false, true, false, false, false, false]);
     expect(shared.slice(3)).toEqual([expect.objectContaining({ isError: false }), expect.objectContaining({ isError: false }), refusal]);
+  });
+
+  it('registers over IPC and verifies initialization through the compiled stdio relay', async () => {
+    const dir = mkdtempSync('/tmp/manki-relay-test-');
+    const relay = join(dir, 'relay');
+    const child = fork(join(__dirname, 'tool-broker-main.ts'), [dir], {
+      cwd: dir, env: { PATH: process.env.PATH }, execArgv: ['--require', require.resolve('tsx/cjs')],
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced',
+    });
+    const exited = once(child, 'exit');
+    const request = async (message: Registration, ok: boolean) => {
+      const reply = once(child, 'message', { signal: AbortSignal.timeout(10_000) });
+      child.send(message);
+      expect((await reply)[0]).toEqual({ id: message.id, action: message.action, ok });
+    };
+    try {
+      execFileSync('/usr/bin/cc', ['-std=c11', '-O2', '-o', relay, join(__dirname, 'tool-relay.c')], { cwd: dir });
+      execFileSync(relay, ['--check']);
+      await request({ action: 'open', id: 'bad', args: [repo, '--steps', 'many'] }, false);
+      await request({ action: 'open', id: 'unused', args: [outside] }, true);
+      await request({ action: 'open', id: 'read', args: [repo, '--file-tools'] }, true);
+      const cli = new Client({ name: 'test', version: '0' });
+      try {
+        await cli.connect(new StdioClientTransport({ command: relay, args: [join(dir, 'read')], env: {} }));
+        expect(await cli.listTools()).toEqual(await fileClient.listTools());
+        expect((await call(cli, 'read_file', { path: 'src/a.ts' })).text).toContain('const x = 2');
+      } finally {
+        await cli.close();
+      }
+      await request({ action: 'close', id: 'unused' }, false);
+      await request({ action: 'close', id: 'read' }, true);
+      expect(existsSync(join(dir, 'read'))).toBe(false);
+    } finally {
+      if (child.connected) child.disconnect();
+      const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
+      await exited;
+      clearTimeout(kill);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(child.exitCode).toBe(0);
+  }, 30_000);
+
+  it('keeps separate permissions, workspaces and steps on the broker and counts from the same step on reconnect', async () => {
+    const a = join(base, 'one.sock');
+    const b = join(base, 'two.sock');
+    const c = join(base, 'three.sock');
+    const steps = join(base, 'budget');
+    mkdirSync(steps);
+    const [closeA, closeB, closeC] = await Promise.all([
+      listenForTools(a, [repo, '--file-tools', '--steps', '2', '--steps-dir', steps]),
+      listenForTools(b, [outside, '--file-tools', '--steps', '1', '--steps-dir', join(base, 'other-budget')]),
+      listenForTools(c, [repo]),
+    ]);
+    const open = async (path: string) => {
+      const stream = createConnection(path);
+      const cli = new Client({ name: 'test', version: '0' });
+      await cli.connect(new StdioServerTransport(stream, stream));
+      return {
+        cli,
+        async end() {
+          await cli.close();
+          const ended = once(stream, 'close');
+          stream.end().resume();
+          await ended;
+        },
+      };
+    };
+    try {
+      mkdirSync(join(base, 'other-budget'));
+      const [first, second, third] = await Promise.all([open(a), open(b), open(c)]);
+      expect(await first.cli.listTools()).toEqual(await fileClient.listTools());
+      expect(await third.cli.listTools()).toEqual(await client.listTools());
+      const duplicate = createConnection(a);
+      const closed = once(duplicate, 'close');
+      duplicate.resume();
+      await closed;
+      const [fromRepo, other] = await Promise.all([first, second].map(({ cli }) => call(cli, 'read_file', { path: 'secret.ts' })));
+      expect(fromRepo.isError).toBe(true);
+      expect(other.text).toContain('console.log(secret)');
+      await first.end();
+      const resumed = await open(a);
+      expect((await call(resumed.cli, 'read_file', { path: 'src/a.ts' })).text).toContain('const x = 2');
+      expect((await call(resumed.cli, 'read_file', { path: 'src/a.ts' })).text).toContain('all 2 tool steps are used');
+      expect((await call(second.cli, 'read_file', { path: 'secret.ts' })).text).toContain('all 1 tool steps are used');
+      await Promise.all([resumed.end(), second.end(), third.end()]);
+    } finally {
+      expect(await Promise.all([closeA(), closeB(), closeC()])).toEqual([true, true, true]);
+      expect([a, b, c].some(existsSync)).toBe(false);
+    }
+    await expect(listenForTools(a, [repo, '--steps', 'many'])).rejects.toThrow('positive whole number');
+    expect(await (await listenForTools(a, [repo]))()).toBe(false);
+
+    const search = jest.spyOn(searchWorker, 'runSearch').mockResolvedValue('No matches.');
+    const clients = await Promise.all([
+      connect(repo, { sharedProcess: true, fileTools: true, steps: 1 }),
+      connect(repo, { sharedProcess: true, fileTools: true, steps: 2 }),
+      connect(repo, { sharedProcess: true }),
+      connect(outside, { sharedProcess: true, fileTools: true }),
+      connect(repo, { sharedProcess: true, fileTools: true, separateSearches: true }),
+    ]);
+    try {
+      const ask = (cli: Client) => call(cli, 'ast_grep', { pattern: 'Some($X)' });
+      await Promise.all(clients.map(ask));
+      const [first, same, differentTools, otherRoot, separate] = search.mock.calls.map(args => args[5]);
+      expect(first).toBe(same);
+      expect(search.mock.calls[0][6]).not.toBe(search.mock.calls[1][6]);
+      expect([differentTools, otherRoot, separate]).not.toContain(first);
+      expect((await ask(clients[0])).isError).toBe(true);
+      expect((await ask(clients[1])).isError).toBe(false);
+      expect(search).toHaveBeenCalledTimes(6);
+    } finally {
+      search.mockRestore();
+      await Promise.all(clients.map(cli => cli.close()));
+    }
   });
 
   it('exits with an error on a bad step budget or a root that is not a directory', async () => {

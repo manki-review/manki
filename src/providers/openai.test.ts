@@ -15,6 +15,7 @@ import {
 } from './openai';
 import { INLINE_SEARCH_FLAG, PROFILE_SEARCH_FLAG, SEPARATE_SEARCHES_FLAG } from '../mcp-server';
 import { cliEnv, cliHome, TOOL_SERVER_FILE, toolServerCommand } from './cli-utils';
+import * as sharedTools from '../shared-tools';
 import { LoginError, QuotaError, RefusalError, TimeoutError, UnreachableError } from './types';
 
 // Seeding `$CODEX_HOME/auth.json` is exercised separately in `cli-utils.test.ts`.
@@ -615,6 +616,24 @@ describe('sendViaCLI (Codex CLI path)', () => {
       expect(toolServerCommand('/work/repo').args).toEqual([join(__dirname, TOOL_SERVER_FILE), '/work/repo', INLINE_SEARCH_FLAG, SEPARATE_SEARCHES_FLAG, PROFILE_SEARCH_FLAG]);
     } finally {
       env.restore();
+    }
+
+    const command = { command: '/private/manki-stdio', args: ['/private/socket'] };
+    const close = jest.fn(async () => true);
+    const sharing = jest.spyOn(sharedTools, 'sharingTools').mockReturnValue(true);
+    const session = jest.spyOn(sharedTools, 'toolSession').mockResolvedValue({ command, close });
+    try {
+      const client = new OpenAIClient({ auth: { kind: 'oauth', token: 'tok' }, model: 'gpt-5.5' });
+      await client.sendMessage('sys', 'user', { repoTools: { root: '/work/repo', steps: 15, related: undefined } });
+      expect(session.mock.calls[0][0].args).toEqual(expect.arrayContaining(['/work/repo', '--file-tools', '--steps', '15', '--steps-dir']));
+      const args = mockSpawn.mock.calls.at(-1)![1] as string[];
+      expect(args).toContain('mcp_servers.manki.command="/private/manki-stdio"');
+      expect(args).toContain('mcp_servers.manki.args=["/private/socket"]');
+      expect(args).toContain('mcp_servers.manki.required=true');
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      session.mockRestore();
+      sharing.mockRestore();
     }
   });
 

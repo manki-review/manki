@@ -349,7 +349,7 @@ export class AnthropicClient implements LLMClient {
   private async sendViaOAuth(systemPrompt: string, userMessage: string, options?: SendMessageOptions): Promise<LLMResponse> {
     const cliPath = await this.ensureCLI();
     // A file keeps a long system prompt clear of the per-argument size limit.
-    return withPromptDir(async (promptDir) => {
+    return withPromptDir(async (promptDir, startTools) => {
       const systemPromptPath = join(promptDir, 'system.md');
       const repoTools = options?.repoTools;
       const fullPrompt = repoTools ? `${systemPrompt}\n\n${repoToolsPrompt(repoTools, 'Read, Grep and Glob')}` : systemPrompt;
@@ -358,7 +358,9 @@ export class AnthropicClient implements LLMClient {
       if (repoTools) {
         const stepsDir = join(promptDir, 'steps');
         mkdirSync(stepsDir);
-        const command = toolServerCommand(repoTools.root, { related: repoTools.related, readsFile: relatedReadsFile(promptDir), closedFile: closedCallsFile(promptDir) });
+        const command = await startTools(toolServerCommand(repoTools.root, {
+          related: repoTools.related, readsFile: relatedReadsFile(promptDir), closedFile: closedCallsFile(promptDir),
+        }), options?.signal);
         tools = { mcpConfigPath: writeToolServerConfig(promptDir, command), stepHook: stepHookCommand(stepsDir, repoTools.steps) };
       }
       const args = claudeCliArgs(this.model, systemPromptPath, options, tools);

@@ -18,8 +18,11 @@ interface Worker {
   exited: Promise<void>;
 }
 
+// A separate server uses its identity. The broker can also name identical, independently authorized views.
+type SearchView = object | string;
+
 interface Job {
-  session: object;
+  view: SearchView;
   root: string;
   args: AstGrepArgs;
   stats: SearchStats;
@@ -29,9 +32,9 @@ interface Job {
   finish(text: string | undefined, error?: unknown): void;
 }
 
-/** Only combine consecutive requests from the same tool session with the same view of the files. */
-function together(first: Job, next: Job): boolean {
-  return first.session === next.session && first.root === next.root && first.args.path === next.args.path
+/** Combine consecutive requests only after access checks and only for the exact same directory and language. */
+function together(first: Job, next: Pick<Job, 'view' | 'root' | 'args'>): boolean {
+  return first.view === next.view && first.root === next.root && first.args.path === next.args.path
     && first.args.language === next.args.language;
 }
 
@@ -43,11 +46,18 @@ export class SearchQueue {
   private closed = false;
   private readonly pending: Job[] = [];
   private running = false;
+  private gathering = false;
   private id = 0;
 
-  constructor(private readonly file: string) {}
+  constructor(private readonly file: string, private readonly sharedTemp?: () => string) {}
 
-  search(root: string, args: AstGrepArgs, stats: SearchStats, signal: AbortSignal, session: object = {}): Promise<string> {
+  /** A second session can join only the first batch, while it is still gathering requests. */
+  available(root: string, args: AstGrepArgs, view: SearchView): boolean {
+    return !this.closed && (!this.running || (this.gathering && this.pending.length < MAX_PATTERNS &&
+      this.pending.every(job => together(job, { root, args, view }))));
+  }
+
+  search(root: string, args: AstGrepArgs, stats: SearchStats, signal: AbortSignal, view: SearchView = {}): Promise<string> {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       if (this.closed) throw new Error('Search queue closed');
@@ -56,7 +66,7 @@ export class SearchQueue {
         job.cancel?.();
       }
       const job: Job = {
-        session, root, args, stats, queued: performance.now(), done: false,
+        view, root, args, stats, queued: performance.now(), done: false,
         finish(text, error) {
           if (job.done) return;
           job.done = true;
@@ -73,11 +83,13 @@ export class SearchQueue {
 
   private async drain(): Promise<void> {
     this.running = true;
+    this.gathering = true;
     clearTimeout(this.idle);
     while (this.pending.length) {
       const first = this.pending[0];
       const remaining = BATCH_MS - (performance.now() - first.queued);
       if (remaining > 0) await wait(remaining);
+      this.gathering = false;
       let count = 1;
       while (count < MAX_PATTERNS && count < this.pending.length && together(first, this.pending[count])) count++;
       const jobs = this.pending.splice(0, count).filter(job => !job.done);
@@ -116,7 +128,7 @@ export class SearchQueue {
 
   private launch(): Worker {
     // Without RUNNER_TEMP each worker would download the parser again. Setting it in this process would move its other caches.
-    const temp = process.env.RUNNER_TEMP || (this.scratch ??= makeScratchDir('search'));
+    const temp = process.env.RUNNER_TEMP || this.sharedTemp?.() || (this.scratch ??= makeScratchDir('search'));
     const child = fork(this.file, [], {
       execArgv: ['--max-semi-space-size=1'], env: { ...workerEnv(), RUNNER_TEMP: temp },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced',
@@ -176,15 +188,66 @@ export class SearchQueue {
   }
 }
 
-const searches = new SearchQueue(WORKER);
+/**
+ * A long scan in another CLI must not consume this CLI's stall timeout. Keep one queue per busy session unless
+ * the scans can share a batch. Only the first worker stays warm, and every worker uses the same parser folder.
+ */
+export class SessionSearches {
+  private scratch?: string;
+  private readonly temp = () => this.scratch ??= makeScratchDir('search');
+  private readonly first: SearchQueue;
+  private readonly owners = new Map<object, { queue: SearchQueue; count: number }>();
+  private readonly extra = new Set<SearchQueue>();
+  private closed = false;
 
-/** Unbundled callers and installs predating the worker keep the in-process parser. */
-export function runSearch(root: string, args: AstGrepArgs, stats: SearchStats, signal: AbortSignal, inline: () => Promise<string>, session: object): Promise<string> {
-  if (!existsSync(WORKER)) return inline();
-  return searches.search(root, args, stats, signal, session);
+  constructor(private readonly file: string) {
+    this.first = new SearchQueue(file, this.temp);
+  }
+
+  async search(root: string, args: AstGrepArgs, stats: SearchStats, signal: AbortSignal, view: SearchView, owner: object): Promise<string> {
+    signal.throwIfAborted();
+    if (this.closed) throw new Error('Search pool closed');
+    let slot = this.owners.get(owner);
+    if (!slot) {
+      const queues = [this.first, ...this.extra];
+      const queue = queues.find(q => q.available(root, args, view)) ?? new SearchQueue(this.file, this.temp);
+      if (queue !== this.first) this.extra.add(queue);
+      slot = { queue, count: 0 };
+      this.owners.set(owner, slot);
+    }
+    slot.count++;
+    try {
+      return await slot.queue.search(root, args, stats, signal, view);
+    } finally {
+      if (--slot.count === 0) {
+        this.owners.delete(owner);
+        const { queue } = slot;
+        if (queue !== this.first && !this.closed && ![...this.owners.values()].some(other => other.queue === queue)) {
+          await queue.close();
+          this.extra.delete(queue);
+        }
+      }
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    await Promise.all([this.first, ...this.extra].map(queue => queue.close()));
+    this.extra.clear();
+    if (this.scratch) rmSync(this.scratch, { recursive: true, force: true });
+    this.scratch = undefined;
+  }
 }
 
-/** The stdio connection owns this process's queue. */
+const searches = new SessionSearches(WORKER);
+
+/** Unbundled callers and installs predating the worker keep the in-process parser. */
+export function runSearch(root: string, args: AstGrepArgs, stats: SearchStats, signal: AbortSignal, inline: () => Promise<string>, view: SearchView, owner: object): Promise<string> {
+  if (!existsSync(WORKER)) return inline();
+  return searches.search(root, args, stats, signal, view, owner);
+}
+
+/** Stop the parser when the process serving these tools shuts down. */
 export function closeSearches(): Promise<void> {
   return searches.close();
 }
