@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
+import { AsyncLocalStorage } from 'async_hooks';
 import { execFile } from 'child_process';
 import { readFileSync } from 'fs';
 import { readdir, readFile } from 'fs/promises';
@@ -8,6 +9,7 @@ import { basename, join } from 'path';
 import { performance } from 'perf_hooks';
 
 import { childRole, trackChildProcess } from './child-processes';
+import { integrateRoles, profileProcesses, proportionalMemory } from './memory-profile';
 import { CgroupFile, ProcessRole, RoundRunner, RunCgroup, RunMemory, RunMemoryPeak } from './types';
 import { formatDuration } from './utils';
 
@@ -41,6 +43,8 @@ const CGROUP_ROOT = '/sys/fs/cgroup';
 const CGROUP_FILES: readonly CgroupFile[] = ['memory.current', 'memory.max', 'memory.peak', 'memory.events'];
 const CGROUP_EVENTS = { high: 'high', max: 'max', oom: 'oom', oomKill: 'oom_kill' } as const;
 
+const currentCall = new AsyncLocalStorage<number>();
+const cliCalls = new Map<number, { callId: number }>();
 let cliProcesses = 0;
 let peakCliProcesses = 0;
 let queuedMs: number | undefined;
@@ -59,9 +63,11 @@ interface RunState {
   originMs: number;
   memory: RunMemory;
   /** The last sample, when the one after it can be summed with it. */
-  last?: { atMs: number; bytes: number };
+  last?: { atMs: number; bytes: number; roles?: RunMemoryPeak['roles'] };
+  previousMs?: number;
+  nextCallId?: number;
   logged?: { atMs: number; bytes: number };
-  cgroup?: { dir: string; scope: 'root' | 'nested'; start: CgroupReading; peakSampled?: number } | { scope: 'none' };
+  cgroup?: { dir: string; scope: 'root' | 'nested'; start: CgroupReading; peakSampled?: number; stat?: Pick<RunCgroup, 'anonBytes' | 'fileBytes'> } | { scope: 'none' };
 }
 
 let run: RunState = { originMs: 0, memory: { samples: 0, missedSamples: 0, rssByteSeconds: 0, sampledMs: 0 } };
@@ -199,24 +205,46 @@ function openCgroup(): RunState['cgroup'] {
 function cgroupNow(): RunCgroup | undefined {
   const group = run.cgroup;
   if (!group) return undefined;
-  return 'dir' in group ? cgroupSummary(group.start, readCgroup(group.dir), group.scope, group.peakSampled) : { scope: 'none' };
+  if (!('dir' in group)) return { scope: 'none' };
+  return {
+    ...cgroupSummary(group.start, readCgroup(group.dir), group.scope, group.peakSampled),
+    ...group.stat,
+    ...(process.env.MANKI_ISOLATED_CGROUP === '1' && { isolated: true }),
+  };
+}
+
+function sampleGroup(group: RunState['cgroup']): void {
+  if (!group || !('dir' in group)) return;
+  const { current } = readCgroup(group.dir, ['memory.current']);
+  if (current === undefined || current <= (group.peakSampled ?? -1)) return;
+  group.peakSampled = current;
+  group.stat = undefined;
+  try {
+    const text = readFileSync(join(group.dir, 'memory.stat'), 'utf8');
+    const anon = /^anon (\d+)$/m.exec(text);
+    const file = /^file (\d+)$/m.exec(text);
+    if (anon && file) group.stat = { anonBytes: Number(anon[1]), fileBytes: Number(file[1]) };
+  } catch {
+    // The group can expose memory.current without memory.stat.
+  }
 }
 
 /**
  * Adds one sample of the tree's memory at `atMs`, or a missed one without `bytes`. The time between two consecutive
  * samples counts toward `rssByteSeconds` at their mean, and a missed sample leaves out both intervals next to it.
  */
-export function addSample(memory: RunMemory, last: RunState['last'], atMs: number, bytes?: number): RunState['last'] {
+export function addSample(memory: RunMemory, last: RunState['last'], atMs: number, bytes?: number, roles?: RunMemoryPeak['roles']): RunState['last'] {
   if (bytes === undefined) {
     memory.missedSamples += 1;
     return undefined;
   }
   memory.samples += 1;
   if (last && atMs > last.atMs) {
+    if (memory.profile && last.roles && roles) integrateRoles(memory.profile, last.roles, roles, atMs - last.atMs);
     memory.sampledMs += atMs - last.atMs;
     memory.rssByteSeconds += Math.round((last.bytes + bytes) / 2 * (atMs - last.atMs) / 1000);
   }
-  return { atMs, bytes };
+  return { atMs, bytes, ...(roles && { roles }) };
 }
 
 /** Reads one process from the text of its `/proc/<pid>/status`. A kernel thread has no `VmRSS` and gives `undefined`. */
@@ -276,6 +304,10 @@ export async function listProcesses(): Promise<ProcessRow[] | undefined> {
  */
 export function startMemorySampler(): () => void {
   run = { originMs: performance.now(), memory: { samples: 0, missedSamples: 0, rssByteSeconds: 0, sampledMs: 0 }, cgroup: openCgroup() };
+  if (process.env.MANKI_MEMORY_PROFILE === '1') {
+    run.memory.profile = { roleByteSeconds: {}, samplingMs: 0, calls: [] };
+    run.nextCallId = 1;
+  }
   peakCliProcesses = cliProcesses;
   sampled = true;
   const state = run;
@@ -291,6 +323,9 @@ export function startMemorySampler(): () => void {
     }
     sampling = true;
     try {
+      const { profile } = state.memory;
+      const calls = profile && new Map(cliCalls);
+      const active = cliProcesses;
       const missedBefore = state.memory.missedSamples;
       const rows = await listProcesses();
       if (stopped) return;
@@ -298,28 +333,37 @@ export function startMemorySampler(): () => void {
       const tree = treeRows(rows, process.pid);
       const bytes = tree.reduce((sum, row) => sum + row.rssBytes, 0);
       const first = state.memory.samples === 0;
-      const last = addSample(state.memory, state.last, atMs, bytes);
+      if (tree.length === 0) throw new Error('no process tree');
+      const isPeak = bytes > (state.memory.peak?.treeBytes ?? 0);
+      const commands = isPeak || profile ? await readCommands(tree.map(row => row.pid)) : undefined;
+      if (stopped) return;
+      const parents = new Map(tree.map(row => [row.pid, row.ppid]));
+      const roleOf = (row: ProcessRow) => processRole(row.pid, commands!, parents);
+      const summary = commands && roleSummary(tree, roleOf);
+      if (profile && calls) profileProcesses(profile, atMs, tree, roleOf, calls, cliCalls);
+      if (state.previousMs !== undefined) state.memory.maxGapMs = Math.max(state.memory.maxGapMs ?? 0, atMs - state.previousMs);
+      state.previousMs = atMs;
+      const last = addSample(state.memory, state.last, atMs, bytes, summary?.roles);
       // A tick missed during the listing ends the interval this sample would start.
       state.last = state.memory.missedSamples === missedBefore ? last : undefined;
-      if (state.cgroup && 'dir' in state.cgroup) {
-        const { current } = readCgroup(state.cgroup.dir, ['memory.current']);
-        if (current !== undefined) state.cgroup.peakSampled = Math.max(state.cgroup.peakSampled ?? 0, current);
-      }
-      if (bytes > (state.memory.peak?.treeBytes ?? 0)) {
-        const commands = await readCommands(tree.map(row => row.pid));
-        if (stopped) return;
-        const parents = new Map(tree.map(row => [row.pid, row.ppid]));
+      sampleGroup(state.cgroup);
+      if (isPeak && summary) {
         const { heapUsed, external } = process.memoryUsage();
         state.memory.peak = {
-          atMs, treeBytes: bytes, processes: tree.length, cliProcesses,
-          ...roleSummary(tree, row => processRole(row.pid, commands, parents)),
+          atMs, treeBytes: bytes, processes: tree.length, cliProcesses: active,
+          ...summary,
           heapBytes: heapUsed, externalBytes: external,
         };
         logPeak(state, first);
+        if (profile && process.platform === 'linux') {
+          const reading = await proportionalMemory(atMs, tree);
+          if (!stopped) profile.proportional = reading;
+        }
       }
     } catch {
       if (!stopped) state.last = addSample(state.memory, state.last, atMs);
     } finally {
+      if (!stopped && state.memory.profile) state.memory.profile.samplingMs += runOffsetMs() - atMs;
       sampling = false;
     }
   };
@@ -328,6 +372,7 @@ export function startMemorySampler(): () => void {
   timer.unref();
   return () => {
     stopped = true;
+    state.nextCallId = undefined;
     clearInterval(timer);
   };
 }
@@ -354,16 +399,27 @@ function formatRoles(roles: RunMemoryPeak['roles']): string {
   }).join(', ');
 }
 
+/** Keep the CLI launches of one recorded call together, including a provider's internal retries. */
+export function profileCall<T>(send: (callId?: number) => T): T {
+  if (run.nextCallId === undefined) return send();
+  const id = run.nextCallId++;
+  return currentCall.run(id, () => send(id));
+}
+
 /** Counts one model CLI process as running, and returns the function that counts it as ended. Calling that twice counts once. */
 export function trackCliProcess(pid?: number): () => void {
   cliProcesses += 1;
   peakCliProcesses = Math.max(peakCliProcesses, cliProcesses);
   const untrack = trackChildProcess(pid, 'cli');
+  const callId = currentCall.getStore();
+  const entry = callId === undefined ? undefined : { callId };
+  if (pid !== undefined && entry) cliCalls.set(pid, entry);
   let ended = false;
   return () => {
     if (ended) return;
     ended = true;
     cliProcesses -= 1;
+    if (pid !== undefined && entry && cliCalls.get(pid) === entry) cliCalls.delete(pid);
     untrack();
   };
 }
@@ -409,7 +465,7 @@ export function runnerDiagnostics(): RoundRunner {
 
 function runMemory(): RunMemory {
   const cgroup = cgroupNow();
-  return { ...run.memory, ...(run.memory.peak && { peak: { ...run.memory.peak, roles: { ...run.memory.peak.roles } } }), ...(cgroup && { cgroup }) };
+  return { ...structuredClone(run.memory), ...(cgroup && { cgroup }) };
 }
 
 function formatMemory(bytes: number): string {

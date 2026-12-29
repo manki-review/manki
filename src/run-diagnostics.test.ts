@@ -8,12 +8,13 @@ import { join } from 'path';
 
 import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
+import { profileProcesses, proportionalMemory } from './memory-profile';
 import {
   addSample, cgroupOf, cgroupSummary, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
-  startMemorySampler, trackCliProcess, treeMemoryBytes,
+  profileCall, startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
 import { STEP_HOOK_COMMAND } from './tool-steps';
-import { ProcessRole, RoundRunner, RunMemory } from './types';
+import { MemoryProfile, ProcessRole, RoundRunner, RunMemory } from './types';
 
 jest.mock('@actions/core', () => ({ info: jest.fn() }));
 jest.mock('@actions/github', () => ({ context: { repo: { owner: 'owner', repo: 'repo' }, runId: 7 } }));
@@ -80,13 +81,35 @@ describe('process roles', () => {
     expect(processRole(native, commands, new Map([[native, mcp + 10], [mcp + 10, native]]))).toBe('other');
   });
 
-  it('sums each role and keeps the largest single process', () => {
+  it('sums each role and keeps the largest single process', async () => {
     const rows = [{ pid: 1, ppid: 0, rssBytes: 300 }, { pid: 2, ppid: 1, rssBytes: 500 }, { pid: 3, ppid: 1, rssBytes: 200 }, { pid: 4, ppid: 2, rssBytes: 40 }];
     const roles = new Map<number, ProcessRole>([[1, 'main'], [2, 'cli'], [3, 'cli'], [4, 'other']]);
     expect(roleSummary(rows, row => roles.get(row.pid)!)).toEqual({
       roles: { main: { count: 1, bytes: 300 }, cli: { count: 2, bytes: 700 }, other: { count: 1, bytes: 40 } },
       largest: { role: 'cli', bytes: 500 },
     });
+    const profile: MemoryProfile = { roleByteSeconds: {}, calls: [], samplingMs: 0 };
+    const before = new Map([[2, { callId: 41 }], [3, { callId: 42 }]]);
+    const after = new Map(before);
+    after.set(3, { callId: 43 });
+    profileProcesses(profile, 15, rows, row => roles.get(row.pid)!, before, after);
+    expect(profile.largest).toEqual({ role: 'cli', bytes: 500, atMs: 15, callId: 41 });
+    expect(profile.calls).toEqual([{ callId: 41, bytes: 540, atMs: 15, processes: 2 }]);
+    after.delete(2);
+    profileProcesses(profile, 25, rows, row => roles.get(row.pid)!, before, after);
+    expect(profile.calls).toHaveLength(1);
+    for (let id = 100; id < 300; id++) {
+      const calls = new Map([[2, { callId: id }]]);
+      profileProcesses(profile, id, [{ ...rows[1], rssBytes: 600 + id }], () => 'cli', calls, calls);
+    }
+    expect(profile.calls).toHaveLength(128);
+    expect(profile.calls[0].callId).toBe(299);
+
+    const proc = mkdtempSync(join(tmpdir(), 'smaps-'));
+    mkdirSync(join(proc, '1'));
+    writeFileSync(join(proc, '1/stat'), `1 (test ) name) S ${'0 '.repeat(18)}222 0`);
+    writeFileSync(join(proc, '1/smaps_rollup'), 'Rss: 12 kB\nPss:  8 kB\nPss_Anon: 7 kB\n');
+    expect(await proportionalMemory(42, rows, proc)).toEqual({ atMs: 42, bytes: 8192, read: 1, missing: 3 });
   });
 });
 
@@ -100,6 +123,12 @@ describe('addSample', () => {
     last = addSample(memory, last, 7000, 700 * MIB);
     expect(memory).toEqual({ samples: 4, missedSamples: 1, sampledMs: 3000, rssByteSeconds: 200 * MIB * 2 + 600 * MIB });
     expect(last).toEqual({ atMs: 7000, bytes: 700 * MIB });
+    memory.profile = { roleByteSeconds: {}, calls: [], samplingMs: 0 };
+    last = addSample(memory, undefined, 0, 400, { cli: { count: 1, bytes: 400 } });
+    last = addSample(memory, last, 1500, 800, { main: { count: 1, bytes: 800 } });
+    last = addSample(memory, last, 3500);
+    addSample(memory, last, 4500, 1800, { cli: { count: 1, bytes: 1800 } });
+    expect(memory.profile.roleByteSeconds).toEqual({ cli: 300, main: 600 });
   });
 });
 
@@ -253,11 +282,14 @@ describe('run diagnostics', () => {
     // A child that wrote runs its own script, so its command line is no longer the one it was forked with.
     await Promise.all(children.map(child => once(child.stdout, 'data')));
     jest.mocked(core.info).mockClear();
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_MEMORY_PROFILE: '1' });
     const stop = startMemorySampler();
     try {
+      expect([profileCall(id => id), profileCall(id => id)]).toEqual([1, 2]);
       for (let i = 0; i < 100 && !runnerDiagnostics().memory?.peak; i++) await new Promise(resolve => setTimeout(resolve, 50));
     } finally {
       stop();
+      env.restore();
       endCli();
       endKept();
       children.forEach(child => child.kill());
@@ -268,6 +300,7 @@ describe('run diagnostics', () => {
     expect(runner.peakMemoryBytes).toBeLessThan(runner.memoryBytes);
     const { memory } = runner;
     expect(memory?.samples).toBeGreaterThanOrEqual(1);
+    expect(memory?.profile?.largest?.bytes).toBeGreaterThan(0);
     expect(memory?.peak).toMatchObject({ treeBytes: runner.peakMemoryBytes, cliProcesses: 1, heapBytes: expect.any(Number), externalBytes: expect.any(Number) });
     expect(memory?.peak?.roles).toMatchObject({ main: { count: 1 }, cli: { count: 1 }, mcp: { count: 1 }, analyzer: { count: 1 } });
     // The child whose analyzer ended, and on macOS the `ps` of the sample itself.

@@ -194,6 +194,8 @@ export interface ToolStep {
 
 /** One LLM call, as the round and reply records keep it. Token counts follow `LLMUsage`. */
 export interface LLMCall extends LLMUsage {
+  /** Joins this attempt to the optional memory profile, even across simultaneous attempts of the same stage. */
+  callId?: number;
   /** Pipeline stage that made the call: `planner`, `reviewer`, `compare`, `judge`, `dedup`, `verdict`, `related` or `reply`. */
   stage: string;
   /** Finder that made the call, on the `reviewer` stage, or the comparison, on the `compare` stage. */

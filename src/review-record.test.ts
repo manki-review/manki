@@ -1,6 +1,6 @@
 import { gzipSync } from 'zlib';
 
-import { extractApprovalRecords, extractReplyRecords, extractReviewRecords, formatApprovalRecord, formatReplyRecord, formatReviewRecord, hasOwnMarker, hasReviewRecord } from './review-record';
+import { extractApprovalRecords, extractReplyRecords, extractReviewRecords, formatApprovalRecord, formatReplyRecord, formatReviewRecord, hasOwnMarker, hasReviewRecord, smallerRecords, withoutRunDetail } from './review-record';
 import { makeRoundContext } from './test-utils';
 import { ApprovalRecord, RoundContext } from './types';
 import { COMMENT_MARKER, registerSecret } from './utils';
@@ -19,6 +19,27 @@ describe('formatReviewRecord', () => {
     expect(record.split('\n')).toHaveLength(1);
     expect(record).not.toContain('<details>');
     expect(JSON.parse(plainJson(record))).toEqual(makeRoundContext(1));
+    expect(withoutRunDetail(makeRoundContext(1))).toBeUndefined();
+    const memory = { samples: 3, missedSamples: 1, sampledMs: 1500, rssByteSeconds: 1024 };
+    const full = makeRoundContext(1, {
+      runner: { os: 'linux', arch: 'x64', memoryBytes: 1024, cpus: 1, peakCliProcesses: 4,
+        memory: { ...memory, profile: { calls: [{ callId: 1, atMs: 9, processes: 2, bytes: 250 }], roleByteSeconds: {}, samplingMs: 3 } } },
+    });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2' });
+    try {
+      const summary = withoutRunDetail(full)!;
+      for (const form of [summary, ...smallerRecords(summary)]) {
+        const [json] = extractReviewRecords(formatReviewRecord(form, 0)).records;
+        expect(JSON.parse(json).meta.runSummary).toEqual({ ...memory, peakCliProcesses: 4, runId: 1234, runAttempt: 2 });
+        expect(json).not.toContain('callId');
+      }
+      expect(summary.meta.omitted).toBeUndefined();
+      expect(full.runner!.memory!.profile!.calls).toHaveLength(1);
+      process.env.GITHUB_RUN_ID = 'secret-value';
+      expect(withoutRunDetail(full)!.meta.runSummary).not.toHaveProperty('runId');
+    } finally {
+      env.restore();
+    }
   });
 
   it('keeps thread evaluations, and leaves out an empty list of them', () => {

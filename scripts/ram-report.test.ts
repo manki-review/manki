@@ -90,6 +90,23 @@ describe('offline RAM report', () => {
     });
     expect(summary.roles.cli).toMatchObject({ largest: 2, bytes: { max: 3 * GIB } });
     expect(summary.cgroupScopes.nested).toBe(2);
+    expect(summary.historicalPeaks).toBe(2);
+    const fresh = { ...memory, maxGapMs: 4100, cgroup: { ...memory.cgroup, peakBytes: 420, isolated: true } };
+    const measured = await ramReport([
+      line(3, { meta: { ...base.meta, runSummary: { ...fresh, peakCliProcesses: 5, runId: 1234, runAttempt: 1 }, omitted: ['runner'] } }),
+      line(4, { runner: { ...runner, memory: { ...memory, profile: {
+        roleByteSeconds: { mcp: GIB }, largest: { bytes: 5 * GIB }, samplingMs: 35, proportional: { atMs: 15, bytes: 12345, missing: 0 },
+      } } } }),
+      line(5, { runner: { memory: { ...fresh, cgroup: { ...fresh.cgroup, isolated: false }, profile: { proportional: { atMs: 15, bytes: 100, missing: 1 } } } } }),
+    ]);
+    expect(measured.builds[0]).toMatchObject({
+      summaries: 1, logReferences: 1, missingMemory: 0, missingRunner: 1, missingClocks: 3,
+      roles: { mcp: { byteSeconds: { max: GIB } } },
+      metrics: {
+        treeBytes: { n: 3 }, peakClis: { max: 5 }, isolatedPeakBytes: { n: 1, max: 420 }, maxGapMs: { max: 4100 },
+        largestEverBytes: { max: 5 * GIB }, samplingMs: { max: 35 }, proportionalBytes: { n: 1, max: 12345 },
+      },
+    });
     expect(report.cohorts[0].workload.providers).toBe('openai');
     expect(JSON.stringify(report)).not.toContain('private');
   });

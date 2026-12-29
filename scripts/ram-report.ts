@@ -20,7 +20,12 @@ const reading = part(z.number().nonnegative());
 
 // Read just the fields used here. History can span releases and record capacity cuts.
 const memory = z.object({
-  samples: reading, missedSamples: reading, rssByteSeconds: reading, sampledMs: reading,
+  samples: reading, missedSamples: reading, rssByteSeconds: reading, sampledMs: reading, maxGapMs: reading,
+  profile: part(z.object({
+    samplingMs: reading, roleByteSeconds: part(z.partialRecord(z.enum(ROLES), reading)),
+    largest: part(z.object({ bytes: reading })),
+    proportional: part(z.object({ bytes: reading, missing: reading, atMs: reading })),
+  })),
   peak: part(z.object({
     atMs: reading, treeBytes: reading, cliProcesses: reading, heapBytes: reading, externalBytes: reading,
     roles: part(z.partialRecord(z.enum(ROLES), z.object({ bytes: reading }))),
@@ -29,6 +34,7 @@ const memory = z.object({
   cgroup: part(z.object({
     scope: z.enum(['root', 'nested', 'none']), limitBytes: reading, startBytes: reading,
     peakSampledBytes: reading, peakBytes: reading, peakAtStartBytes: reading,
+    isolated: part(z.boolean()), anonBytes: reading, fileBytes: reading,
     events: part(z.object({ oomKill: reading })),
   })),
 });
@@ -43,6 +49,7 @@ const round = z.object({
     mankiVersion: z.string().regex(/^\d+(?:\.\d+){0,2}(?:[-+][\w.-]+)?$/).catch('').optional(),
     round: reading, incomplete: z.boolean().optional(), outcome: z.string().optional(),
     omitted: z.array(z.string()).optional(), compacted: z.array(z.string()).optional(),
+    runSummary: part(memory.extend({ peakCliProcesses: reading, runId: reading, runAttempt: reading })),
   }),
   planner: part(z.object({ source: z.string() })),
   models: part(z.object({
@@ -120,7 +127,9 @@ function configuredProviders({ planner, models, routing }: z.infer<typeof round>
 
 function observe(record: z.infer<typeof round>, run?: Workflow) {
   const { meta, runner, usage, comparisons } = record;
-  const mem = runner?.memory;
+  const mem = runner?.memory ?? meta.runSummary;
+  const peakClis = runner?.peakCliProcesses ?? meta.runSummary?.peakCliProcesses;
+  const profile = mem?.profile;
   const peak = mem?.peak;
   const group = mem?.cgroup;
   const calls = usage?.llmCalls;
@@ -130,7 +139,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const workload = {
     limitBytes: runner?.memoryLimitBytes ?? group?.limitBytes ?? runner?.memoryBytes ?? null,
     providers: configuredProviders(record),
-    peakClis: runner?.peakCliProcesses ?? null,
+    peakClis: peakClis ?? null,
     firstRound: meta.round == null ? null : meta.round === 1,
     diffSize: lines == null ? null : lines < 300 ? 'small' : lines <= 800 ? 'medium' : 'large',
     // The writer cuts only a part the record has, and it has `slicing` only when the diff was read in slices.
@@ -149,7 +158,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const covered = mem?.sampledMs && mem.rssByteSeconds != null ? mem.rssByteSeconds : undefined;
   const metrics = {
     treeBytes: peak?.treeBytes ?? runner?.peakMemoryBytes,
-    peakClis: runner?.peakCliProcesses,
+    peakClis,
     clisAtPeak: peak?.cliProcesses,
     callsAtPeak: at != null && timed && timed.length === calls?.length
       ? timed.filter(c => c.startMs! <= at && at <= c.startMs! + c.elapsedMs!).length : undefined,
@@ -162,6 +171,12 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     cgroupStartBytes: group?.startBytes, cgroupSampledBytes: group?.peakSampledBytes,
     cgroupPeakBytes: group?.peakBytes, cgroupPeakAtStartBytes: group?.peakAtStartBytes,
     cgroupOomKills: group?.events?.oomKill,
+    cgroupAnonBytes: group?.anonBytes, cgroupFileBytes: group?.fileBytes,
+    isolatedPeakBytes: group?.isolated && group.scope !== 'none' && group.peakBytes != null && group.peakAtStartBytes != null
+      && group.peakBytes > group.peakAtStartBytes ? group.peakBytes : undefined,
+    maxGapMs: mem?.maxGapMs, samplingMs: profile?.samplingMs, largestEverBytes: profile?.largest?.bytes,
+    proportionalBytes: profile?.proportional?.missing === 0 && at != null && profile.proportional.atMs === at
+      ? profile.proportional.bytes : undefined,
     heapBytes: peak?.heapBytes, externalBytes: peak?.externalBytes, largestBytes: peak?.largest?.bytes,
     astSteps: calls?.some(c => c.toolSteps) && !calls.some(c => c.toolSteps === null) ? steps?.filter(s => s.tool === 'mcp__manki__ast_grep' || s.tool === 'ast_grep').length : undefined,
     failedCalls: calls?.filter(c => c.failed).length,
@@ -177,6 +192,9 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   return {
     build, workload, completed, incomplete, trimmed, metrics,
     hasRunner: !!runner, hasMemory: !!mem, hasCalls: !!calls, scope: group?.scope,
+    summary: !!meta.runSummary, logReference: !!meta.runSummary?.runId && !!meta.runSummary.runAttempt,
+    historical: group?.peakAtStartBytes != null && group.peakBytes != null && group.peakAtStartBytes >= group.peakBytes,
+    roleByteSeconds: profile?.roleByteSeconds, timed: !!timed && timed.length === calls?.length,
     roles: peak?.roles, largest: peak?.largest?.role, tools: steps?.map(s => s.durationMs) ?? [],
   };
 }
@@ -201,7 +219,9 @@ function summarize(rows: Observation[]) {
     build: rows[0].build, rounds: rows.length, completed: completed.length,
     incomplete: rows.filter(r => r.incomplete).length, trimmed: rows.filter(r => r.trimmed).length,
     missingRunner: rows.filter(r => !r.hasRunner).length, missingMemory: rows.filter(r => !r.hasMemory).length,
-    missingCalls: rows.filter(r => !r.hasCalls).length,
+    missingCalls: rows.filter(r => !r.hasCalls).length, missingClocks: rows.filter(r => !r.timed).length,
+    summaries: rows.filter(r => r.summary).length, logReferences: rows.filter(r => r.logReference).length,
+    historicalPeaks: completed.filter(r => r.historical).length,
     metrics, toolMs: distribution(completed.flatMap(r => r.tools)),
     cgroupScopes: {
       root: completed.filter(r => r.scope === 'root').length, nested: completed.filter(r => r.scope === 'nested').length,
@@ -209,6 +229,7 @@ function summarize(rows: Observation[]) {
     },
     roles: Object.fromEntries(ROLES.map(role => [role, {
       bytes: distribution(completed.map(r => r.roles?.[role]?.bytes)),
+      byteSeconds: distribution(completed.map(r => r.roleByteSeconds?.[role])),
       largest: completed.filter(r => r.largest === role).length,
     }])),
   };

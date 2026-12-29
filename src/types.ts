@@ -2643,10 +2643,27 @@ export interface RunMemory {
   rssByteSeconds: number;
   /** The time `rssByteSeconds` covers. */
   sampledMs: number;
+  /** Longest interval between successful readings, including missed ticks. */
+  maxGapMs?: number;
+  /** Extra readings collected only with MANKI_MEMORY_PROFILE=1. */
+  profile?: MemoryProfile;
   /** The sample with the most resident memory in the tree. */
   peak?: RunMemoryPeak;
   /** The memory of the cgroup Manki runs in. Only on Linux. */
   cgroup?: RunCgroup;
+}
+
+/** Ids here are run-local counters. No OS process identifiers or command lines are recorded. */
+export interface MemoryProfile {
+  roleByteSeconds: Partial<Record<ProcessRole, number>>;
+  /** Wall time spent collecting samples, including I/O. */
+  samplingMs: number;
+  /** Largest individual process over all samples. */
+  largest?: { atMs: number; role: ProcessRole; bytes: number; callId?: number };
+  /** Largest 128 calls by the simultaneous memory of their CLI process trees, including per-call tools. */
+  calls: { callId: number; atMs: number; bytes: number; processes: number }[];
+  /** Proportional memory from smaps_rollup at the tree peak. A partial reading is a lower bound. */
+  proportional?: { atMs: number; bytes: number; read: number; missing: number };
 }
 
 export interface RunMemoryPeak {
@@ -2682,6 +2699,11 @@ export interface RunCgroup {
   peakBytes?: number;
   /** `memory.peak` when the run started, so a `peakBytes` equal to it was reached before the run. */
   peakAtStartBytes?: number;
+  /** The runner explicitly declares a fresh, single-job cgroup. Scope alone cannot establish isolation. */
+  isolated?: true;
+  /** Anonymous and file memory at the highest sampled memory.current, when memory.stat was available. */
+  anonBytes?: number;
+  fileBytes?: number;
   /** How much each counter of `memory.events` rose during the run. Only counters that rose. */
   events?: { high?: number; max?: number; oom?: number; oomKill?: number };
   /** The files that could not be read when the run started or at the last reading. */
@@ -2750,6 +2772,8 @@ export interface RoundRouting extends TeamRouting {
 
 /** Identity, provenance, and versioning for a single completed review round. */
 export interface RoundMeta {
+  /** Bounded readings and the workflow attempt holding the full log when the posted record had to be shortened. */
+  runSummary?: Omit<RunMemory, 'profile'> & { peakCliProcesses: number; runId?: number; runAttempt?: number };
   prNumber: number;
   commitSha: string;
   round: number;
