@@ -332,6 +332,7 @@ import type { Finding, ParsedDiff, PrState, ReviewConfig, RoundContext, RunMode,
 import { SettingsView, withSettingsBlock } from './settings';
 import { registerSecret, withMarkers } from './utils';
 import { createLLMClient, LLMCall, parseModelSpec, removeSeededAuthFiles } from './providers';
+import { SymbolAnalysis } from './symbol-worker';
 import { fetchWorkspace } from './workspace';
 import * as issueTick from './issue-tick';
 import * as interaction from './interaction';
@@ -3343,13 +3344,54 @@ describe('runFullReview orchestration', () => {
 
     it('deduplicates warmup calls when role clients share an instance', async () => {
       const warmupCLI = jest.fn().mockResolvedValue(undefined);
-      const sharedClient = { sendMessage: jest.fn(), warmupCLI };
+      const sharedClient = { sendMessage: jest.fn(), warmupCLI, repoTools: true };
       jest.mocked(createLLMClient).mockImplementation(() => sharedClient);
+      const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_SYMBOL_WORKER: '1' });
+      const start = jest.spyOn(SymbolAnalysis.prototype, 'startReview');
+      const close = jest.spyOn(SymbolAnalysis.prototype, 'close');
+      jest.mocked(fetchWorkspace).mockResolvedValueOnce('/work/head');
+      try {
+        await callRunFullReview();
+        expect(warmupCLI).toHaveBeenCalledTimes(1);
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({ workspace: '/work/head', deadline: expect.any(Number) }), true);
+        const { symbols, workspace, diff, fullDiff, deadline } = jest.mocked(reviewModule.runReview).mock.calls[0][1];
+        expect(start.mock.contexts[0]).toBe(symbols);
+        expect(start.mock.calls[0][0]).toMatchObject({ workspace, diff, fullDiff, deadline });
+        expect(start.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(reviewModule.runReview).mock.invocationCallOrder[0]);
+        expect(close.mock.contexts).toContain(symbols);
 
-      await callRunFullReview();
+        // A setup failure closes the worker even before the planner takes ownership.
+        jest.mocked(fetchWorkspace).mockResolvedValueOnce('/work/failed');
+        jest.mocked(ghUtils.fetchRepoContext).mockImplementationOnce(async () => {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          throw new Error('no context');
+        });
+        await callRunFullReview();
+        expect(start).toHaveBeenCalledTimes(2);
+        expect(close.mock.contexts).toContain(start.mock.contexts[1]);
+        expect(reviewModule.runReview).toHaveBeenCalledTimes(1);
 
-      // All four roles return the same instance, so warmup runs once total.
-      expect(warmupCLI).toHaveBeenCalledTimes(1);
+        // The off switch fetches the checkout only once the context is read, and leaves the analysis to the review.
+        process.env.MANKI_SYMBOL_WORKER = '0';
+        jest.mocked(fetchWorkspace).mockClear();
+        jest.mocked(fetchWorkspace).mockResolvedValueOnce('/work/later');
+        let fetchedDuringContext: number | undefined;
+        jest.mocked(ghUtils.fetchRepoContext).mockImplementationOnce(async () => {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          fetchedDuringContext = jest.mocked(fetchWorkspace).mock.calls.length;
+          return { text: '', files: [] };
+        });
+        await callRunFullReview();
+        expect(fetchedDuringContext).toBe(0);
+        expect(fetchWorkspace).toHaveBeenCalledTimes(1);
+        expect(start).toHaveBeenCalledTimes(2);
+        expect(jest.mocked(reviewModule.runReview).mock.calls[1][1].workspace).toBe('/work/later');
+      } finally {
+        env.restore();
+        start.mockRestore();
+        close.mockRestore();
+        jest.mocked(createLLMClient).mockImplementation(() => ({ sendMessage: jest.fn() }));
+      }
     });
 
     it('tolerates providers that do not implement warmupCLI', async () => {

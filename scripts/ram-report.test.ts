@@ -95,7 +95,7 @@ describe('offline RAM report', () => {
     const measured = await ramReport([
       line(3, { meta: { ...base.meta, runSummary: { ...fresh, peakCliProcesses: 5, runId: 1234, runAttempt: 1 }, omitted: ['runner'] } }),
       line(4, { runner: { ...runner, memory: { ...memory, profile: {
-        analysis: { mode: 'worker', durationMs: 50, waitMs: 9, parentBytes: 800, workerPeakBytes: 400 },
+        analysis: { mode: 'worker', durationMs: 50, leadMs: 25, waitMs: 9, parentBytes: 800, workerPeakBytes: 400 },
         toolSessions: { shared: 2, fallback: 0, registrationMs: 15 },
         searches: [{ queueMs: 2, elapsedMs: 60, workerPeakBytes: 666 }, { queueMs: 7, elapsedMs: 23 }],
         checkSchedule: {
@@ -113,7 +113,7 @@ describe('offline RAM report', () => {
       summaries: 1, logReferences: 1, missingMemory: 0, missingRunner: 1, missingClocks: 3,
       roles: { mcp: { byteSeconds: { max: GIB } }, symbols: { byteSeconds: { max: 402 } } },
       analysis: {
-        worker: { analysisMs: { n: 1, max: 50 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { n: 1, max: 800 }, analysisWorkerPeakBytes: { max: 400 } },
+        worker: { analysisMs: { n: 1, max: 50 }, analysisLeadMs: { max: 25 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { n: 1, max: 800 }, analysisWorkerPeakBytes: { max: 400 } },
         inline: { analysisMs: { n: 1, max: 40 }, analysisWaitMs: { max: 3 }, afterAnalysisBytes: { n: 1, max: 700 }, analysisWorkerPeakBytes: { n: 0, missing: 1 } },
         fallback: { analysisMs: { n: 0, missing: 0 } },
       },
@@ -123,7 +123,7 @@ describe('offline RAM report', () => {
       },
       metrics: {
         treeBytes: { n: 3 }, peakClis: { max: 5 }, isolatedPeakBytes: { n: 1, max: 420 }, maxGapMs: { max: 4100 },
-        analysisMs: { max: 50 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { max: 800 }, analysisWorkerPeakBytes: { max: 400 },
+        analysisMs: { max: 50 }, analysisLeadMs: { max: 25 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { max: 800 }, analysisWorkerPeakBytes: { max: 400 },
         sharedSessions: { n: 1, max: 2 }, sessionFallbacks: { max: 0 }, registrationMs: { max: 15 },
         longestSearchQueueMs: { max: 7 }, longestSearchMs: { max: 60 }, searchWorkerPeakBytes: { max: 666 },
         guardedSchedule: { n: 2, max: 1 }, questions: { max: 1 }, eligibleSends: { max: 2 }, answeredSends: { max: 2 },

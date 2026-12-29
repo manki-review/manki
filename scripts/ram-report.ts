@@ -25,7 +25,7 @@ const memory = z.object({
   samples: reading, missedSamples: reading, rssByteSeconds: reading, sampledMs: reading, maxGapMs: reading,
   profile: part(z.object({
     analysis: part(z.object({
-      mode: part(z.enum(ANALYSIS_MODES)), durationMs: reading, waitMs: reading, parentBytes: reading, workerPeakBytes: reading,
+      mode: part(z.enum(ANALYSIS_MODES)), durationMs: reading, leadMs: reading, waitMs: reading, parentBytes: reading, workerPeakBytes: reading,
     })),
     toolSessions: part(z.object({ shared: reading, fallback: reading, registrationMs: reading })),
     searches: part(z.array(z.object({ queueMs: reading, elapsedMs: reading, workerPeakBytes: reading })).max(128)),
@@ -189,7 +189,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     cgroupAnonBytes: group?.anonBytes, cgroupFileBytes: group?.fileBytes,
     isolatedPeakBytes: group?.isolated && group.scope !== 'none' && group.peakBytes != null && group.peakAtStartBytes != null
       && group.peakBytes > group.peakAtStartBytes ? group.peakBytes : undefined,
-    analysisMs: profile?.analysis?.durationMs, analysisWaitMs: profile?.analysis?.waitMs,
+    analysisMs: profile?.analysis?.durationMs, analysisLeadMs: profile?.analysis?.leadMs, analysisWaitMs: profile?.analysis?.waitMs,
     sharedSessions: profile?.toolSessions?.shared, sessionFallbacks: profile?.toolSessions?.fallback,
     registrationMs: profile?.toolSessions?.registrationMs,
     longestSearchQueueMs: distribution(profile?.searches?.map(s => s.queueMs) ?? [])?.max,
@@ -264,7 +264,7 @@ function summarize(rows: Observation[]) {
     }])),
     analysis: Object.fromEntries(ANALYSIS_MODES.map(mode => {
       const ran = completed.filter(r => r.analysisMode === mode);
-      const keys = ['analysisMs', 'analysisWaitMs', 'afterAnalysisBytes', 'analysisWorkerPeakBytes'] as const;
+      const keys = ['analysisMs', 'analysisLeadMs', 'analysisWaitMs', 'afterAnalysisBytes', 'analysisWorkerPeakBytes'] as const;
       return [mode, Object.fromEntries(keys.map(key => [key, distribution(ran.map(r => r.metrics[key]))]))];
     })),
     schedules: Object.fromEntries(SCHEDULE_MODES.map(mode => {

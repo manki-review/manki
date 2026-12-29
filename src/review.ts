@@ -1019,6 +1019,8 @@ export function buildProvenanceFields(
 }
 
 export interface ReviewOptions {
+  /** The same round's analysis, when setup could start it as soon as the workspace arrived. */
+  symbols?: SymbolAnalysis;
   config: ReviewConfig;
   diff: ParsedDiff;
   rawDiff: string;
@@ -1081,7 +1083,7 @@ export async function runReview(
   clients: ReviewClients,
   options: ReviewOptions,
 ): Promise<ReviewResult & { outcome: RoundOutcome }> {
-  const analysis = new SymbolAnalysis();
+  const analysis = options.symbols ?? new SymbolAnalysis();
   const schedule = new CheckSchedule(options.signal, options.deadline);
   try {
     return await withReviewTools(() => reviewWithAnalysis(clients, options, analysis, schedule));
@@ -1113,10 +1115,7 @@ async function reviewWithAnalysis(
   const excludedPaths = new Set(options.excludedPaths);
   // One answer for the whole round, so the judge, the refuter and `markPreExisting` cannot disagree on a finding.
   const unchangedCheck = (finding: Finding): PreExistingCheck | undefined => preExistingCheck(finding, diffWithLockfiles, excludedPaths);
-  // Searched while the planner runs, since no model call depends on it before the finders.
-  analysis.start(workspace, diff, {
-    excludePaths: config.exclude_paths, dependencyNames: config.related_repos?.some(r => r.kind === 'dependency'), fullDiff: options.fullDiff,
-  }, signal, deadline);
+  analysis.startReview(options);
   const modelFallbacks: RoundModelFallback[] = [];
   // The clients that reached a limit this round in any stage, with a fallback model or without one.
   // A second read is an extra, so any limit this round, on any model or account, leaves it out.

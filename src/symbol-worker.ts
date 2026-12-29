@@ -9,7 +9,7 @@ import { processFolder } from './providers/cli-utils';
 import { recordAnalysis } from './run-diagnostics';
 import { listUsesOutsideDiff, NO_SECTION, NO_SIBLINGS, UsesOptions, UsesOutsideDiff } from './symbol-uses';
 import { makeScratchDir } from './tool-install';
-import { ParsedDiff } from './types';
+import { ParsedDiff, ReviewConfig } from './types';
 import { workerEnv } from './worker-env';
 
 export interface AnalysisRequest {
@@ -94,23 +94,50 @@ function inChild(file: string, input: AnalysisRequest, signal: AbortSignal): Pro
   });
 }
 
-/** Start once alongside the planner. The round closes the analysis even if planning or routing throws. */
+interface ReviewInput {
+  workspace?: string;
+  config: Pick<ReviewConfig, 'exclude_paths' | 'related_repos'>;
+  diff: ParsedDiff;
+  fullDiff?: ParsedDiff;
+  signal?: AbortSignal;
+  deadline?: number;
+}
+
+/** One analysis per round. Setup may finish or fail while the workspace is still being fetched. */
 export class SymbolAnalysis {
   private readonly end = new AbortController();
-  private running?: Promise<Result | undefined>;
+  private running?: Promise<Result | { error: unknown } | undefined>;
   private started = 0;
   private durationMs = 0;
+  private leadMs = 0;
   private mode: 'inline' | 'worker' | 'fallback' = 'inline';
   private signal?: AbortSignal;
 
   constructor(private readonly file = join(__dirname, 'symbol-worker.js')) {}
+
+  /** Start as soon as the head is ready. An unbundled or local review starts at the planner instead. */
+  startReview({ workspace, config, diff, fullDiff, signal, deadline }: ReviewInput, early = false): void {
+    if (this.end.signal.aborted) return;
+    if (this.running) {
+      if (!early) this.leadMs = Math.round(performance.now() - this.started);
+      return;
+    }
+    if (early && (!workspace || !this.available(workspace))) return;
+    this.start(workspace, diff, {
+      excludePaths: config.exclude_paths, dependencyNames: config.related_repos?.some(r => r.kind === 'dependency'), fullDiff,
+    }, signal, deadline);
+  }
+
+  private available(workspace: string): boolean {
+    return process.env.MANKI_SYMBOL_WORKER !== '0' && existsSync(this.file) && existsSync(join(workspace, '.git'));
+  }
 
   start(workspace: string | undefined, diff: ParsedDiff, options: UsesOptions, signal?: AbortSignal, deadline?: number): void {
     this.started = performance.now();
     this.signal = signal;
     const inline = async () => ({ uses: await listUsesOutsideDiff(workspace, diff, options), peakBytes: 0 });
     const run = async () => {
-      if (!workspace || !existsSync(join(workspace, '.git')) || options.loadApi || process.env.MANKI_SYMBOL_WORKER === '0' || !existsSync(this.file)) return inline();
+      if (!workspace || options.loadApi || !this.available(workspace)) return inline();
       const signals = [this.end.signal];
       if (signal) signals.push(signal);
       if (deadline !== undefined && Number.isFinite(deadline)) signals.push(AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, Math.ceil(deadline - Date.now())))));
@@ -125,7 +152,10 @@ export class SymbolAnalysis {
       core.warning(`The symbol worker failed (${output}). Listing uses outside the diff in this process.`);
       return inline();
     };
-    this.running = run().finally(() => { this.durationMs = Math.round(performance.now() - this.started); });
+    // Deliver an unexpected failure at read() even if it happens while setup is still running.
+    this.running = run().catch((error: unknown) => ({ error })).finally(() => {
+      this.durationMs = Math.round(performance.now() - this.started);
+    });
   }
 
   /** Returns the listed uses. When the round's deadline ended the analysis, the result is empty with the reason in its record. */
@@ -138,7 +168,8 @@ export class SymbolAnalysis {
       core.warning(`Skipped the list of uses outside the diff: ${failed}`);
       return { ...NO_SECTION, siblings: NO_SIBLINGS, record: { failed } };
     }
-    recordAnalysis({ mode: this.mode, durationMs: this.durationMs, waitMs: Math.round(performance.now() - start),
+    if ('error' in result) throw result.error;
+    recordAnalysis({ mode: this.mode, durationMs: this.durationMs, leadMs: this.leadMs, waitMs: Math.round(performance.now() - start),
       parentBytes: process.memoryUsage.rss(), ...(result.peakBytes && { workerPeakBytes: result.peakBytes }) });
     return result.uses;
   }
