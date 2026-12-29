@@ -134,7 +134,9 @@ export class SymbolAnalysis {
     const result = await this.running;
     if (!result) {
       this.signal?.throwIfAborted();
-      return { ...NO_SECTION, siblings: NO_SIBLINGS, record: { failed: 'the round ran out of time' } };
+      const failed = 'the round ran out of time';
+      core.warning(`Skipped the list of uses outside the diff: ${failed}`);
+      return { ...NO_SECTION, siblings: NO_SIBLINGS, record: { failed } };
     }
     recordAnalysis({ mode: this.mode, durationMs: this.durationMs, waitMs: Math.round(performance.now() - start),
       parentBytes: process.memoryUsage.rss(), ...(result.peakBytes && { workerPeakBytes: result.peakBytes }) });

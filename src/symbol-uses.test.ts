@@ -1459,10 +1459,13 @@ ${body}	return true
         cancelled.start(root, diff, {}, controller.signal);
         controller.abort(new Error('cancelled by test'));
         await expect(cancelled.read()).rejects.toThrow('cancelled by test');
+        const timedOut = 'Skipped the list of uses outside the diff: the round ran out of time';
+        expect(core.warning).not.toHaveBeenCalledWith(timedOut);
         await cancelled.close();
         const past = new SymbolAnalysis(helper);
         past.start(root, diff, {}, undefined, Date.now() - 1000);
         expect(await past.read()).toEqual({ ...NOTHING, record: { failed: 'the round ran out of time' } });
+        expect(core.warning).toHaveBeenCalledWith(timedOut);
         await past.close();
         expect(parser).toHaveBeenCalledTimes(2);
       } finally {
