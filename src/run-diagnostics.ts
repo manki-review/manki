@@ -426,12 +426,12 @@ export function collectSearchProfile(file: string): void {
     const searches = profile.searches ??= [];
     for (const line of readFileSync(file, 'utf8').split('\n')) {
       if (searches.length >= MAX_PROFILED_SEARCHES) break;
-      if (!/^\d+(,\d+){5}$/.test(line)) continue;
+      if (!/^\d+(,\d+){5,6}$/.test(line)) continue;
       const numbers = line.split(',').map(Number);
       if (!numbers.every(Number.isSafeInteger)) continue;
-      const [start, elapsedMs, queueMs, files, bytes, workerPeakBytes] = numbers;
+      const [start, elapsedMs, queueMs, files, bytes, workerPeakBytes, sharedScan] = numbers;
       searches.push({ callId, startMs: Math.max(0, Math.round(start - origin)), elapsedMs, queueMs, files, bytes,
-        ...(workerPeakBytes && { workerPeakBytes }) });
+        ...(workerPeakBytes && { workerPeakBytes }), ...(sharedScan && { sharedScan }) });
     }
   } catch {
     // Calls without a structural search write no file.

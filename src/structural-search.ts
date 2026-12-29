@@ -1,3 +1,4 @@
+import { randomInt } from 'crypto';
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 
@@ -68,6 +69,7 @@ export interface SearchStats {
   bytes: number;
   queueMs: number;
   workerPeakBytes?: number;
+  sharedScan?: number;
 }
 
 export interface AstGrepArgs {
@@ -77,21 +79,27 @@ export interface AstGrepArgs {
   maxResults?: number;
 }
 
-/**
- * Returns each match of the structural `pattern` under `path` as `file:line: first line of the match`, with a note when
- * files were left out. A file the pattern does not parse for is skipped, and the search fails only when it fails on every file.
- */
-export async function astGrepSearch(root: string, api: AstGrepApi, { pattern, language, path = '.', maxResults = 50 }: AstGrepArgs, stats: SearchStats, yieldBytes = Infinity): Promise<string> {
-  let batch = 0;
+/** The directory and language are shared only within one tool session. Each pattern owns its limits and failures. */
+export interface SearchPattern {
+  pattern: string;
+  maxResults?: number;
+  cancelled?: boolean;
+  answer: (text: string | undefined, error?: unknown) => void;
+}
+
+export async function scanPatterns(
+  root: string, api: AstGrepApi, { language, path = '.' }: AstGrepArgs, patterns: SearchPattern[], stats: SearchStats, yieldBytes: number,
+): Promise<void> {
+  const pending = new Map(patterns.filter(query => !query.cancelled).map(query => [query, {
+    limit: Math.min(query.maxResults ?? 50, MAX_MATCHES), searched: 0, matches: [] as string[], firstError: undefined as unknown,
+  }]));
+  if (pending.size === 0) return;
   const realRoot = realpathSync(root);
-  const limit = Math.min(maxResults, MAX_MATCHES);
   const { files, cut } = listFiles(realRoot, resolveInRoot(root, path));
-  const matches: string[] = [];
-  const notes: string[] = [];
-  let searched = 0;
   let tooLarge = 0;
-  let firstError: unknown;
+  let batch = 0;
   for (const file of files) {
+    if (pending.size === 0) return;
     const lang = languageOf(file);
     if (!lang || (language && lang.family !== language)) continue;
     const absolute = join(realRoot, file);
@@ -104,60 +112,102 @@ export async function astGrepSearch(root: string, api: AstGrepApi, { pattern, la
     if (batch >= yieldBytes) {
       await new Promise<void>(resolve => setImmediate(resolve));
       batch = 0;
+      for (const query of pending.keys()) if (query.cancelled) pending.delete(query);
+      if (pending.size === 0) return;
     }
     batch += size;
     stats.bytes += size;
     stats.files++;
-    let nodes;
+    let tree;
     try {
-      nodes = api.parse(lang.lang, readFileSync(absolute, 'utf-8')).root().findAll(pattern);
+      tree = api.parse(lang.lang, readFileSync(absolute, 'utf-8')).root();
     } catch (error) {
-      firstError ??= error;
+      for (const state of pending.values()) state.firstError ??= error;
       continue;
     }
-    searched++;
-    for (const node of nodes) {
-      matches.push(`${file}:${node.range().start.line + 1}: ${node.text().split('\n')[0].slice(0, 200)}`);
-      if (matches.length >= limit) return capOutput(`${matches.join('\n')}\n[stopped at ${limit} matches]`);
+    for (const [query, state] of pending) {
+      let nodes;
+      try {
+        nodes = tree.findAll(query.pattern);
+      } catch (error) {
+        state.firstError ??= error;
+        continue;
+      }
+      state.searched++;
+      for (const node of nodes) {
+        state.matches.push(`${file}:${node.range().start.line + 1}: ${node.text().split('\n')[0].slice(0, 200)}`);
+        if (state.matches.length >= state.limit) {
+          pending.delete(query);
+          query.answer(capOutput(`${state.matches.join('\n')}\n[stopped at ${state.limit} matches]`));
+          break;
+        }
+      }
     }
   }
-  if (searched === 0 && firstError !== undefined) throw firstError;
+  const notes: string[] = [];
   if (cut) notes.push(`[the search stopped after ${MAX_FILES} files, so later files were not searched]`);
   if (tooLarge > 0) notes.push(`[${tooLarge} files over ${MAX_FILE_BYTES / 1024} KB were not searched]`);
-  return capOutput([matches.join('\n') || 'No matches.', ...notes].join('\n'));
+  for (const [query, state] of pending) {
+    if (state.searched === 0 && state.firstError !== undefined) query.answer(undefined, state.firstError);
+    else query.answer(capOutput([state.matches.join('\n') || 'No matches.', ...notes].join('\n')));
+  }
+}
+
+export async function astGrepSearch(root: string, api: AstGrepApi, args: AstGrepArgs, stats: SearchStats, yieldBytes = Infinity): Promise<string> {
+  let result: string | undefined;
+  await scanPatterns(root, api, args, [{
+    ...args, answer(text, error) {
+      if (text === undefined) throw error;
+      result = text;
+    },
+  }], stats, yieldBytes);
+  return result!;
 }
 
 export interface SearchRequest {
+  id: number;
   root: string;
   args: AstGrepArgs;
+  patterns: AstGrepArgs[];
 }
 
-/** What the search worker answers. One of `text` and `error` is set. */
-export interface SearchReply {
-  text?: string;
-  error?: string;
-  stats: SearchStats;
-  rssBytes: number;
+/** Indexed answers can arrive before the scan finishes. The last message reports retained RSS or a scan failure. */
+export type SearchReply = { index: number; text?: string; error?: string; stats: SearchStats } | { rssBytes: number; error?: string };
+
+/** The worker serves one batch at a time. Only a cancellation for the active batch can change it. */
+export function searchHandler(send: (value: SearchReply) => void, loadApi = loadAstGrep) {
+  let current: { id: number; queries: SearchPattern[] } | undefined;
+  return async (message: SearchRequest | { cancel: number; id: number }): Promise<void> => {
+    if ('cancel' in message) {
+      if (current?.id === message.id && current.queries[message.cancel]) current.queries[message.cancel].cancelled = true;
+      return;
+    }
+    const { root, args, patterns, id } = message;
+    const stats: SearchStats = { files: 0, bytes: 0, queueMs: 0 };
+    // A row counts all files seen by that pattern. The largest count per shared scan gives the actual work.
+    if (patterns.length > 1) stats.sharedScan = randomInt(1, 2 ** 47);
+    const queries: SearchPattern[] = patterns.map(({ pattern, maxResults }, index) => ({
+      pattern, maxResults,
+      answer(text, error) {
+        const result = text === undefined ? { error: error instanceof Error ? error.message : String(error) } : { text };
+        send({ index, stats: { ...stats, workerPeakBytes: peakResidentBytes() }, ...result });
+      },
+    }));
+    current = { id, queries };
+    try {
+      await scanPatterns(root, await loadApi(), args, queries, stats, 512 * 1024);
+      send({ rssBytes: process.memoryUsage.rss() });
+    } catch (error) {
+      send({ error: error instanceof Error ? error.message : String(error), rssBytes: process.memoryUsage.rss() });
+    } finally {
+      current = undefined;
+    }
+  };
 }
 
-/** Runs one search in the search worker. A search that fails gives a reply with `error`. */
-export async function answerSearch({ root, args }: SearchRequest, loadApi = loadAstGrep): Promise<SearchReply> {
-  const stats: SearchStats = { files: 0, bytes: 0, queueMs: 0 };
-  let result: Pick<SearchReply, 'text' | 'error'>;
-  try {
-    result = { text: await astGrepSearch(root, await loadApi(), args, stats, 512 * 1024) };
-  } catch (error) {
-    result = { error: error instanceof Error ? error.message : String(error) };
-  }
-  stats.workerPeakBytes = peakResidentBytes();
-  return { ...result, stats, rssBytes: process.memoryUsage.rss() };
-}
-
-/** Answers the searches the parent process sends, until it disconnects. */
 export function runSearchWorker(): void {
   process.on('disconnect', () => process.exit());
-  process.on('message', async (request: SearchRequest) => {
-    const reply = await answerSearch(request);
+  process.on('message', searchHandler(reply => {
     if (process.connected) process.send!(reply);
-  });
+  }));
 }

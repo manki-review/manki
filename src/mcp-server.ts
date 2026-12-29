@@ -51,6 +51,9 @@ export const CLOSED_FILE_FLAG = '--closed-file';
 /** The argument that makes the tool server run structural searches in its own process instead of the search worker. */
 export const INLINE_SEARCH_FLAG = '--inline-search';
 
+/** The argument that makes overlapping structural searches scan the files separately. */
+export const SEPARATE_SEARCHES_FLAG = '--separate-searches';
+
 /** The argument that makes the tool server write the readings of each structural search to `searchProfileFile`. It needs `CLOSED_FILE_FLAG`. */
 export const PROFILE_SEARCH_FLAG = '--profile-search';
 
@@ -472,6 +475,7 @@ export interface McpServerOptions {
   closedFile?: string;
   loadApi?: () => Promise<AstGrepApi>;
   inlineSearch?: boolean;
+  separateSearches?: boolean;
   searchProfile?: string;
   /** How the server reads a dependency when `related` offers them. Tests set it to reach a registry of their own. */
   dependencyOptions?: DependencyLoaderOptions;
@@ -485,7 +489,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
  * `repo_info`, which asks GitHub for a repository's public facts, and a `dependency` argument, which fetches a package
  * of the PR from its registry. A call that names a path of `root` that `closedPathsOf(root)` closes is refused and counted.
  */
-export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi, inlineSearch, searchProfile, dependencyOptions }: McpServerOptions = {}): McpServer {
+export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi, inlineSearch, separateSearches, searchProfile, dependencyOptions }: McpServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'manki', version: MANKI_VERSION });
   const closedPaths = closedPathsOf(root);
   let closedCalls = closedFile ? readClosedCalls(closedFile) : 0;
@@ -636,10 +640,11 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
     const inline = async () => astGrepSearch(dir, await (loadApi ?? loadAstGrep)(), args, stats);
     const start = Date.now();
     try {
-      return await (inlineSearch || loadApi ? inline() : runSearch(dir, args, stats, signal, inline));
+      return await (inlineSearch || loadApi ? inline() : runSearch(dir, args, stats, signal, inline, separateSearches ? {} : server));
     } finally {
       if (searchProfile) {
         const numbers = [start, Math.max(0, Date.now() - start), stats.queueMs, stats.files, stats.bytes, stats.workerPeakBytes ?? 0];
+        if (stats.sharedScan) numbers.push(stats.sharedScan);
         try {
           appendFileSync(searchProfile, numbers.join(',') + '\n');
         } catch { /* an unreadable profile must not change the search */ }
@@ -682,6 +687,7 @@ export async function runMcpServer(args: string[]): Promise<void> {
     const searchProfile = closedFile && flags.includes(PROFILE_SEARCH_FLAG) ? searchProfileFile(closedFile) : undefined;
     const server = createMcpServer(root, {
       fileTools: flags.includes(FILE_TOOLS_FLAG), inlineSearch: flags.includes(INLINE_SEARCH_FLAG), searchProfile,
+      separateSearches: flags.includes(SEPARATE_SEARCHES_FLAG),
       steps, stepsDir, related, readsFile, closedFile,
     });
     await server.connect(new StdioServerTransport());
