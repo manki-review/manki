@@ -541,6 +541,13 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
   const server = new McpServer({ name: 'manki', version: MANKI_VERSION });
   const closedPaths = closedPathsOf(root);
   const globFilter = sharedProcess ? new GlobFilter() : undefined;
+  if (globFilter) {
+    const onclose = server.server.onclose;
+    server.server.onclose = () => {
+      globFilter.close();
+      onclose?.();
+    };
+  }
   // Each call checks its own paths, charges its own step and resolves its own repo before a scan can be shared.
   const view = sharedProcess ? JSON.stringify([root, fileTools, related, closedPaths]) : server;
   let closedCalls = closedFile ? readClosedCalls(closedFile) : 0;
