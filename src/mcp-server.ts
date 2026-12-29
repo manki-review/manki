@@ -540,7 +540,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
 export function createMcpServer(root: string, { fileTools = false, steps, stepsDir, related, readsFile, closedFile, loadApi, inlineSearch, separateSearches, sharedProcess, searchProfile, dependencyOptions }: McpServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'manki', version: MANKI_VERSION });
   const closedPaths = closedPathsOf(root);
-  const globFilter = sharedProcess && fileTools ? new GlobFilter() : undefined;
+  const globFilter = sharedProcess ? new GlobFilter() : undefined;
   // Each call checks its own paths, charges its own step and resolves its own repo before a scan can be shared.
   const view = sharedProcess ? JSON.stringify([root, fileTools, related, closedPaths]) : server;
   let closedCalls = closedFile ? readClosedCalls(closedFile) : 0;

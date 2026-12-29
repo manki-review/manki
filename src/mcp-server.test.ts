@@ -636,6 +636,8 @@ describe('Manki tool server', () => {
     const readsFile = join(base, 'related-reads.json');
     const claude = await connect(repo, { related, readsFile });
     const codex = await connect(repo, { fileTools: true, related });
+    const shared = await connect(repo, { related, sharedProcess: true });
+    const filter = jest.spyOn(GlobFilter.prototype, 'filter');
     try {
       // A client with its own file tools gets these for related repos only, so `repo` is required there.
       const { tools } = await claude.listTools();
@@ -648,6 +650,10 @@ describe('Manki tool server', () => {
       expect(await call(claude, 'read_file', { repo: 'o/r', path: 'lib.rs' })).toEqual({ text: '1\tpub fn api() {}\n2\t', isError: false });
       expect((await call(claude, 'grep', { repo: 'o/r', text: 'api' })).text).toBe('lib.rs:1: pub fn api() {}');
       expect((await call(claude, 'glob', { repo: 'o/r', pattern: '*.rs' })).text).toBe('lib.rs');
+      expect(filter).not.toHaveBeenCalled();
+      expect((await call(shared, 'grep', { repo: 'o/r', text: 'api', glob: '*.rs' })).text).toBe('lib.rs:1: pub fn api() {}');
+      expect((await call(shared, 'glob', { repo: 'o/r', pattern: '*.rs' })).text).toBe('lib.rs');
+      expect(filter).toHaveBeenCalledTimes(2);
       expect((await call(claude, 'ast_grep', { repo: 'o/r', pattern: 'pub fn $F() {}' })).text).toBe('lib.rs:1: pub fn api() {}');
       expect((await call(claude, 'ast_grep', { pattern: '$V.unwrap()', language: 'rust' })).text).toBe('src/b.rs:2: v.unwrap()');
       expect((await call(codex, 'read_file', { path: 'src/a.ts' })).text).toContain('const x = 2;');
@@ -675,6 +681,8 @@ describe('Manki tool server', () => {
       await later.close();
       expect(JSON.parse(readFileSync(readsFile, 'utf8'))).toEqual({ 'o/r': 8, 'o/missing': 1 });
     } finally {
+      filter.mockRestore();
+      await shared.close();
       await claude.close();
       await codex.close();
     }
