@@ -126,3 +126,93 @@ Flags mark increases above 5% in time, any increases in memory or failures and t
 or drops in sample coverage or completed checks. They prompt investigation. Even within
 a cohort, inputs, models, cache state and runner conditions can differ. Repeat thin or
 noisy comparisons on matched reviews before drawing conclusions.
+
+## Decide a paired memory trial
+
+Use a control and a candidate on each of the same PR heads. Choose the workload classes and
+the number of pairs in advance. Alternate or randomize which build goes first. Keep the
+runner, cache conditions, models, effort, prompts, permissions, step budgets, input history
+and both deadlines the same. Run each side in a fresh cgroup dedicated to one job. Retain
+the inventory even when a review fails before writing its round record. Start with a pilot
+of 30 pairs and resolve any regressions before collecting the release sample.
+
+```sh
+npm run -s ram-pairs -- trial.json --check
+```
+
+The command reads one JSON document offline. Without `--check` it reports the decision on
+stdout. With `--check` it also exits with a failure status on `HOLD`. A malformed manifest
+always fails. This example shows one replay pair, which always gives `HOLD`.
+
+```json
+{
+  "source": "replay", "repository": "owner/repo", "plannedPairs": 1,
+  "controlRef": "old", "candidateRef": "new", "benchmark": "pending",
+  "pairs": [{
+    "pr": 42, "round": 1, "size": "small", "sliced": false,
+    "broadSearch": false, "quality": "pending",
+    "control": {
+      "id": "100-1", "head": "h1", "settings": "s1", "status": "complete",
+      "treeBytes": 2000000000, "isolated": true, "jobBytes": 1500000000,
+      "rssByteSeconds": 30000000000, "wallMs": 43000, "queueMs": 900,
+      "eligible": 4, "answered": 4, "queueTimeouts": 0
+    },
+    "candidate": {
+      "id": "101-1", "head": "h1", "settings": "s1", "status": "complete",
+      "treeBytes": 1000000000, "isolated": true, "jobBytes": 750000000,
+      "rssByteSeconds": 16000000000, "wallMs": 42000, "queueMs": 500,
+      "eligible": 4, "answered": 4, "queueTimeouts": 0
+    }
+  }]
+}
+```
+
+- Set `source` to `review` only for real end-to-end review pairs. Use one repository and one
+  pair of exact builds and switch settings per trial. Include those identities in the two
+  ref labels. `benchmark` records the existing release benchmark decision as `passed`,
+  `failed` or `pending`. A rerun request is pending.
+- Give each attempt a unique `id` such as the workflow run ID and attempt. Use the reviewed
+  commit for `head` and the same reproducible identifier for `settings` only when the two
+  inputs and review conditions above match. Leave prompts, code and credentials out.
+  Include a row for every planned pair. Set `status` to `complete`, `incomplete`, `failed`,
+  `cancelled`, `timed_out`, `oom` or `missing`. A missing attempt uses a unique placeholder
+  ID and the intended inputs. Omit readings that are unavailable.
+- Copy `treeBytes` from the peak of the simultaneous process tree and `jobBytes` from
+  `memory.peak` for the whole isolated job. Verify isolation and reset history before setting
+  `isolated`. A historical root peak is unusable. Include setup, retries, waiting and
+  cleanup in `wallMs`. Record workflow queue time separately as `queueMs` and integrated
+  process memory as `rssByteSeconds`. These last two fields are descriptive. Check their
+  sample counts.
+- Count `eligible` questions after reuse. Count only usable completed answers under the
+  original deadline in `answered`. Reconcile the question identities and the evidence in
+  the round records. A transport response or a retry alone does not establish coverage.
+  Count timeouts caused by admission in `queueTimeouts`. Two live model runs can generate
+  different lists. The report lists pairs with different counts in `differentQuestions`.
+  Each still needs all its own answers and zero queue timeouts. A difference holds the
+  trial until a blinded reviewer verifies the changed list preserves coverage and records
+  `"accepted"` for the pair. A replay requires exact counts.
+- Use `quality: "unchanged"` for equivalent outcomes with matching coverage and
+  `"accepted"` for changes that passed blinded adjudication. Otherwise use `"pending"`,
+  `"missed_blocker"`, `"false_blocker"`, `"lost_coverage"` or `"regression"`. The command
+  trusts the supplied adjudications, benchmark result and isolation declaration.
+- Choose `small`, `medium` or `large` using the repository's stated bins. Label sliced and
+  broad-search workloads separately. The report also separates first and repeat rounds
+  and groups reviews under two minutes by the mean wall time of the two arms. This keeps
+  a pair in the same group whichever build is the control.
+
+`overall` describes all matched pairs with complete memory and time evidence. `equalPr`
+gives each PR one value per metric by averaging its rounds first. The report includes the
+mean, nearest-rank p50 and p95, maximum and candidate-to-control ratios. `flags` gives
+one-based positions in the original inventory. `failures` counts unsuccessful attempts on
+both sides. Incomplete or duplicate evidence holds the trial even when the remaining pairs
+look good.
+
+A pass needs at least 200 real pairs on 60 distinct PRs. Peak tree RSS at the mean, p50 and
+p95, and isolated peak job memory at p50 and p95 must each fall by at least half. The same
+limit applies to each one-sided 95% upper bound. The report resamples PRs with replacement
+5,000 times with a fixed seed, taking every round of a sampled PR together. Each bound is
+the 95th percentile of that ratio across the draws. These are individual bounds. Review
+time must stay level or fall at p50 and p95 overall and in the reported classes. Inspect
+`investigate` for slower classes, especially those with few observations. Any quality
+regression, incomplete question, queue timeout or outstanding benchmark holds the result.
+The command makes no changes to the release workflows.

@@ -1,5 +1,11 @@
+import { spawnSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
 import { formatReviewRecord } from '../src/review-record';
 import { makeRoundContext } from '../src/test-utils';
+import { pairedReport } from './ram-pairs';
 import { ramReport } from './ram-report';
 import { historyLines } from './review-history';
 
@@ -196,5 +202,93 @@ describe('offline RAM report', () => {
       expect((await ramReport([line(1, fields)])).cohorts[0].workload.providers).toBe(providers);
     }
     await expect(ramReport(history, undefined, '0.0.1')).rejects.toThrow('Baseline absent');
+  });
+
+  it('resamples complete PRs and holds a trial on incomplete evidence, quality or timing', () => {
+    const makePair = (i: number) => {
+      const common = {
+        head: 'sha-' + i, settings: 'matched', status: 'complete', isolated: true, wallMs: 100, queueMs: 0,
+        eligible: 4, answered: 4, queueTimeouts: 0,
+      };
+      return {
+        pr: 1 + i % 60, round: 1 + Math.floor(i / 60), size: 'small', sliced: i % 2 === 0, broadSearch: i === 0,
+        quality: 'unchanged', control: { ...common, id: 'a' + i, treeBytes: 200, jobBytes: 100 },
+        candidate: { ...common, id: 'b' + i, treeBytes: 100, jobBytes: 50 },
+      };
+    };
+    const pairs = Array.from({ length: 200 }, (_, i) => makePair(i));
+    const trial = { repository: 'owner/repo', controlRef: 'old', candidateRef: 'new', source: 'review', benchmark: 'passed', plannedPairs: 200, pairs };
+    const passed = pairedReport(trial);
+    expect(passed).toMatchObject({
+      decision: 'PASS', overall: { pairs: 200, prs: 60 }, equalPr: { treeBytes: { candidate: { n: 60 } } },
+      upper95: { treeMean: 0.5, treeP50: 0.5, treeP95: 0.5, jobP50: 0.5, jobP95: 0.5 },
+    });
+    const uncertain = Array.from({ length: 20 }, (_, i) => makePair(i));
+    for (const [i, example] of uncertain.entries()) example.candidate.treeBytes = i === 0 ? 120 : 80;
+    const bounds = pairedReport({ ...trial, pairs: uncertain });
+    expect(Object.values(bounds.ratios).every(r => r !== null && r <= 0.5)).toBe(true);
+    expect(bounds.upper95?.treeP95).toBeGreaterThan(0.5);
+    expect(bounds.reasons).toContain('memory target unproven');
+
+    const changed = makePair(1);
+    changed.candidate.eligible = changed.candidate.answered = 5;
+    const compare = () => pairedReport({ ...trial, pairs: [changed] });
+    expect(compare().reasons).toContain('different question counts');
+    changed.quality = 'accepted';
+    expect(compare()).toMatchObject({ differentQuestions: [1], flags: [] });
+    changed.candidate.queueTimeouts = 1;
+    expect(compare().reasons).toContain('check coverage or deadline');
+    const missing = pairedReport({ ...trial, pairs: [{ ...changed, candidate: { ...changed.candidate, status: 'missing', eligible: undefined } }] });
+    expect(missing.differentQuestions).toEqual([]);
+    expect(missing.reasons).toContain('check coverage or deadline');
+    expect(missing.reasons).not.toContain('different question counts');
+
+    const balanced = Array.from({ length: 4 }, (_, i) => {
+      const row = makePair(1 + i);
+      row.control.wallMs = i < 2 ? 110_000 : 130_000;
+      row.candidate.wallMs = i % 2 ? 130_000 : 110_000;
+      return row;
+    });
+    const symmetric = pairedReport({ ...trial, pairs: balanced });
+    expect(symmetric.classes.underTwoMinutes.pairs).toBe(1);
+    expect(symmetric.investigate).not.toContain('underTwoMinutes');
+    expect(symmetric.investigate).not.toContain('twoMinutesOrMore');
+
+    const a = makePair(0), b = makePair(1), c = makePair(60);
+    a.candidate.treeBytes = 140;
+    b.candidate.treeBytes = 20;
+    c.candidate.treeBytes = 120;
+    c.candidate.wallMs = 101;
+    c.candidate.answered = 3;
+    const noisy = pairedReport({ ...trial, pairs: [a, b, c] });
+    expect(noisy.ratios.treeMean).toBeLessThan(0.5);
+    // The two rounds of PR 1 travel together. Two draws of that PR give its mean ratio.
+    expect(noisy.upper95?.treeMean).toBe(0.65);
+    expect(noisy.investigate).toContain('repeat');
+    expect(noisy.reasons).toEqual(expect.arrayContaining(['memory target unproven', 'wall time regression',
+      'insufficient pairs or distinct PRs', 'inventory does not match plan', 'check coverage or deadline']));
+    const d = makePair(2), e = makePair(3), f = makePair(4), g = makePair(5);
+    d.candidate.status = 'oom';
+    e.candidate.isolated = false;
+    f.candidate.settings = 'different';
+    g.candidate.head = 'different';
+    g.quality = 'missed_blocker';
+    const hold = pairedReport({ ...trial, source: 'replay', pairs: [d, e, f, g, g], benchmark: 'pending' });
+    expect(hold).toMatchObject({ decision: 'HOLD', overall: { pairs: 0 }, failures: { candidate: { oom: 1 } }, upper95: null });
+    expect(hold.reasons).toEqual(expect.arrayContaining(['repeated attempt', 'different inputs', 'offline replay', 'benchmark pending',
+      'incomplete job or missing isolated measurements', 'missed_blocker']));
+    expect(() => pairedReport({ ...trial, pairs: [{ ...a, candidate: { ...a.candidate, treeBytes: -1 } }] })).toThrow();
+
+    const dir = mkdtempSync(join(tmpdir(), 'ram-pairs-'));
+    try {
+      const input = join(dir, 'trial.json');
+      writeFileSync(input, '{"pairs":["private",]}');
+      const invalid = spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'), join(__dirname, 'ram-pairs.ts'), input], { encoding: 'utf8' });
+      expect(invalid.status).toBe(1);
+      expect(invalid.stderr).toMatch(/Invalid trial JSON.*(?:trailing comma|at position)/);
+      expect(invalid.stderr).not.toContain('private');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

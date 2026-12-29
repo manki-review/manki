@@ -232,7 +232,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
 type Observation = ReturnType<typeof observe>;
 type Metric = keyof Observation['metrics'];
 
-function distribution(values: Array<number | null | undefined>) {
+export function distribution(values: Array<number | null | undefined>) {
   const sorted = values.filter((v): v is number => v != null).sort((a, b) => a - b);
   const n = sorted.length;
   const rank = (p: number) => sorted[Math.ceil(p * n) - 1] ?? null;
