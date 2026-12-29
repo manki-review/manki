@@ -12,9 +12,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { createMcpServer, McpServerOptions, readClosedCalls, runMcpServer } from './mcp-server';
 import { cratesIo } from './registries/crates';
+import { astGrepSearch, scanPatterns, searchHandler, SearchPattern } from './structural-search';
 import * as relatedRepos from './related-repos';
 import { runSearch } from './search-worker';
-import { answerSearch, astGrepSearch } from './structural-search';
 import { fakeRegistry, git, sha256Hex, tarGz } from './test-utils';
 import { RelatedRepoTools } from './types';
 import { BASE_READS_FILE, BASE_REF, fetchWorkspace } from './workspace';
@@ -209,9 +209,20 @@ describe('Manki tool server', () => {
       await measured.close();
     }
     const stats = { files: 1, bytes: expect.any(Number), queueMs: 0, workerPeakBytes: expect.any(Number) };
-    const answer = (pattern: string, path: string) => answerSearch({ root: repo, args: { pattern, path } }, async () => napi);
-    expect(await answer('$V.unwrap()', 'src/b.rs')).toEqual({ text: 'src/b.rs:2: v.unwrap()', stats, rssBytes: expect.any(Number) });
-    expect(await answer('fn $F($$$) -> u8 { $$$ }', 'src/a.ts')).toEqual({ error: expect.stringContaining('Multiple AST nodes'), stats, rssBytes: expect.any(Number) });
+    const send = jest.fn();
+    const handle = searchHandler(send, async () => napi);
+    const good = { pattern: '$V.unwrap()', path: 'src/b.rs' };
+    const bad = { pattern: 'fn $F($$$) -> u8 { $$$ }', path: 'src/a.ts' };
+    await handle({ id: 0, root: repo, args: { ...good, path: 'missing.rs' }, patterns: [good] });
+    expect(send).toHaveBeenCalledWith({ error: expect.any(String), rssBytes: expect.any(Number) });
+    send.mockClear();
+    const scan = handle({ id: 1, root: repo, args: good, patterns: [good, good] });
+    await Promise.all([handle({ id: 1, cancel: 1 }), handle({ id: 2, cancel: 0 }), scan]);
+    await handle({ id: 2, root: repo, args: bad, patterns: [bad] });
+    expect(send.mock.calls).toEqual([
+      [{ index: 0, text: 'src/b.rs:2: v.unwrap()', stats: { ...stats, sharedScan: expect.any(Number) } }], [{ rssBytes: expect.any(Number) }],
+      [{ index: 0, error: expect.stringContaining('Multiple AST nodes'), stats }], [{ rssBytes: expect.any(Number) }],
+    ]);
     expect(await call(client, 'ast_grep', { pattern: 'console.log($A)', path: 'src' })).toEqual({ text: 'src/a.ts:2: console.log(x)', isError: false });
     expect(await call(client, 'ast_grep', { pattern: '$V.unwrap()', language: 'rust' })).toEqual({ text: 'src/b.rs:2: v.unwrap()', isError: false });
 
@@ -224,10 +235,24 @@ describe('Manki tool server', () => {
     await search(1);
     expect(turned).toBe(true);
     // No `search-worker.js` lies beside the source files, so the search runs inline.
-    expect(await runSearch(repo, { pattern: 'x' }, readings, new AbortController().signal, async () => 'inline')).toBe('inline');
+    expect(await runSearch(repo, { pattern: 'x' }, readings, new AbortController().signal, async () => 'inline', {})).toBe('inline');
   });
 
   it('skips files a pattern does not parse for, and says which files it left out', async () => {
+    const stats = { files: 0, bytes: 0, queueMs: 0 };
+    const answers: [number, string | undefined, unknown][] = [];
+    const queries: SearchPattern[] = ['console.log($A)', 'fn $F($$$) -> u8 { $$$ }', 'absent($A)'].map((pattern, index) => ({
+      pattern, maxResults: 1, answer(text, error) { answers.push([index, text, error]); },
+    }));
+    const api = { parse: napi.parse, registerDynamicLanguage: napi.registerDynamicLanguage };
+    const parse = jest.spyOn(api, 'parse');
+    await scanPatterns(repo, api, { path: 'src', language: 'typescript', pattern: '' }, queries, stats, 1);
+    expect(answers).toEqual([
+      [0, 'src/a.ts:2: console.log(x)\n[stopped at 1 matches]', undefined],
+      [1, undefined, expect.objectContaining({ message: expect.stringContaining('Multiple AST nodes') })],
+      [2, 'No matches.', undefined],
+    ]);
+    expect(parse).toHaveBeenCalledTimes(stats.files);
     expect(await call(client, 'ast_grep', { pattern: 'fn $F($$$) -> u8 { $$$ }', path: 'src' })).toEqual({ text: 'src/b.rs:1: fn f(v: Option<u8>) -> u8 {', isError: false });
     expect((await call(client, 'ast_grep', { pattern: 'console.log($A)' })).text).toBe('src/a.ts:2: console.log(x)\n[1 files over 1024 KB were not searched]');
     expect(await call(client, 'ast_grep', { pattern: 'fn $F($$$) -> u8 { $$$ }', language: 'typescript', path: 'src' })).toEqual({ text: expect.stringContaining('Multiple AST nodes'), isError: true });

@@ -8,7 +8,7 @@ import * as core from '@actions/core';
 
 import { cutLegacyCommands, isSecretName, registerSecret, safeJsonParse, sanitizeLogOutput, sanitizeTokens, SYSTEM_ENV } from '../utils';
 import { MAX_PACKAGES_PER_ROUND } from '../dependency-sources';
-import { CLOSED_FILE_FLAG, FILE_TOOLS_FLAG, INLINE_SEARCH_FLAG, PROFILE_SEARCH_FLAG, readClosedCalls, READS_FILE_FLAG, RELATED_REPOS_FLAG, searchProfileFile, STEPS_DIR_FLAG, STEPS_FLAG } from '../mcp-server';
+import { CLOSED_FILE_FLAG, FILE_TOOLS_FLAG, INLINE_SEARCH_FLAG, PROFILE_SEARCH_FLAG, readClosedCalls, READS_FILE_FLAG, RELATED_REPOS_FLAG, searchProfileFile, SEPARATE_SEARCHES_FLAG, STEPS_DIR_FLAG, STEPS_FLAG } from '../mcp-server';
 import { collectSearchProfile, trackCliProcess } from '../run-diagnostics';
 import { makeScratchDir } from '../tool-install';
 import { LISTED_FILES_TO_OPEN, STALE_TIMEOUT_MS, WRAP_UP_STEPS } from '../tool-steps';
@@ -625,6 +625,7 @@ export function toolServerCommand(
     root,
     ...(fileTools ? [FILE_TOOLS_FLAG] : []),
     ...(process.env.MANKI_SEARCH_WORKER === '0' ? [INLINE_SEARCH_FLAG] : []),
+    ...(process.env.MANKI_SEARCH_BATCH === '0' ? [SEPARATE_SEARCHES_FLAG] : []),
     ...(process.env.MANKI_MEMORY_PROFILE === '1' ? [PROFILE_SEARCH_FLAG] : []),
     ...(steps ? [STEPS_FLAG, String(steps)] : []),
     ...(steps && stepsDir ? [STEPS_DIR_FLAG, stepsDir] : []),

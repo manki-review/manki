@@ -46,28 +46,44 @@ describe('ast-memory', () => {
     const script = join(temp, 'worker.cjs');
     writeFileSync(script, `
       let count = 0;
-      process.on('message', ({ args: { pattern } }) => {
+      process.on('message', ({ args, patterns, cancel }) => {
+        if (cancel !== undefined) return;
+        const { pattern } = args;
         if (pattern === 'fail') process.exit(1);
-        if (pattern === 'block') return;
+        if (pattern === 'missing') return process.send({ error: 'missing path', rssBytes: 100 });
+        if (pattern === 'invalid') return process.send('bad');
         const stats = { files: 2, bytes: 1024, queueMs: 0 };
         const text = pattern === 'temp' ? process.env.RUNNER_TEMP : process.pid + '-' + (++count);
-        if (pattern === 'bad') process.send({ error: 'pattern error', stats, rssBytes: 100 });
-        else process.send({ text, stats, rssBytes: pattern === 'rotate' ? 300 * 1024 ** 2 : 100 });
+        patterns.forEach((q, index) => {
+          if (q.pattern === 'bad') process.send({ index, error: 'pattern error', stats });
+          else if (q.pattern !== 'block') process.send({ index, text, stats });
+        });
+        if (pattern !== 'block') process.send({ rssBytes: pattern === 'rotate' ? 300 * 1024 ** 2 : 100 });
       });
     `);
     const queue = new SearchQueue(script);
-    const scan = (pattern: string, signal = new AbortController().signal) =>
-      queue.search(temp, { pattern }, { files: 0, bytes: 0, queueMs: 0 }, signal);
+    const scan = (pattern: string, signal = new AbortController().signal, session?: object, path?: string) =>
+      queue.search(temp, { pattern, path }, { files: 0, bytes: 0, queueMs: 0 }, signal, session);
     try {
       const [one, two] = await Promise.all([scan('find'), scan('rotate')]);
       const pid = one.split('-')[0];
       expect(two).toBe(pid + '-2');
-      expect(() => process.kill(Number(pid), 0)).toThrow();
       await expect(scan('bad')).rejects.toThrow('pattern error');
+      expect(() => process.kill(Number(pid), 0)).toThrow();
+      const session = {};
+      const grouped = (pattern: string, path?: string) => scan(pattern, undefined, session, path);
+      const [a, b, c, d] = await Promise.all([grouped('one'), grouped('two'), grouped('three', 'dir'), scan('four')]);
+      expect(a).toBe(b);
+      expect(c).not.toBe(b);
+      expect(d).not.toBe(c);
+      await expect(scan('missing')).rejects.toThrow('missing path');
+      expect((await scan('next')).split('-')[0]).toBe(d.split('-')[0]);
+      await expect(scan('invalid')).rejects.toThrow('Invalid search worker reply');
       await expect(scan('fail')).rejects.toThrow('exited before replying');
       const active = new AbortController();
       const queued = new AbortController();
-      const blocked = scan('block', active.signal);
+      const blocked = scan('block', active.signal, session);
+      await expect(grouped('early')).resolves.toMatch(/-1$/);
       const skipped = scan('block', queued.signal);
       const next = scan('find');
       queued.abort();
@@ -79,7 +95,10 @@ describe('ast-memory', () => {
       await scan('rotate');
       expect(await scan('temp')).toBe(shared);
       expect(existsSync(shared)).toBe(true);
+      const queuedAtExit = expect(scan('temp')).rejects.toThrow('Search queue closed');
       await queue.close();
+      await queuedAtExit;
+      await expect(scan('temp')).rejects.toThrow('Search queue closed');
       expect(existsSync(shared)).toBe(false);
     } finally {
       await queue.close();

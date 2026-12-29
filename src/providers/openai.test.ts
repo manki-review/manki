@@ -13,7 +13,7 @@ import {
   resolveReasoningEffort,
   STALE_TIMEOUT_MS,
 } from './openai';
-import { INLINE_SEARCH_FLAG, PROFILE_SEARCH_FLAG } from '../mcp-server';
+import { INLINE_SEARCH_FLAG, PROFILE_SEARCH_FLAG, SEPARATE_SEARCHES_FLAG } from '../mcp-server';
 import { cliEnv, cliHome, TOOL_SERVER_FILE, toolServerCommand } from './cli-utils';
 import { LoginError, QuotaError, RefusalError, TimeoutError, UnreachableError } from './types';
 
@@ -610,9 +610,9 @@ describe('sendViaCLI (Codex CLI path)', () => {
     expect(instructions[1]).toBe('Review the diff.');
     expect(stdin.mock.calls.map(c => String(c[0]))).toEqual(['the diff', 'the diff']);
 
-    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_SEARCH_WORKER: '0', MANKI_MEMORY_PROFILE: '1' });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_SEARCH_WORKER: '0', MANKI_SEARCH_BATCH: '0', MANKI_MEMORY_PROFILE: '1' });
     try {
-      expect(toolServerCommand('/work/repo').args).toEqual([join(__dirname, TOOL_SERVER_FILE), '/work/repo', INLINE_SEARCH_FLAG, PROFILE_SEARCH_FLAG]);
+      expect(toolServerCommand('/work/repo').args).toEqual([join(__dirname, TOOL_SERVER_FILE), '/work/repo', INLINE_SEARCH_FLAG, SEPARATE_SEARCHES_FLAG, PROFILE_SEARCH_FLAG]);
     } finally {
       env.restore();
     }

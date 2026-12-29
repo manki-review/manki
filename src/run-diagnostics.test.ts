@@ -297,10 +297,11 @@ describe('run diagnostics', () => {
       recordAnalysis(analysis);
       expect(runnerDiagnostics().memory?.profile?.analysis).toEqual(analysis);
       const file = join(dist, 'profile');
-      writeFileSync(file, secret + '\n' + (Date.now() + ',20,2,3,94,1200\n').repeat(150));
+      writeFileSync(file, secret + '\n' + Date.now() + ',20,2,3,94,1200,92\n' + (Date.now() + ',20,2,3,94,1200\n').repeat(150));
       profileCall(() => collectSearchProfile(file));
       expect(runnerDiagnostics().memory?.profile?.searches).toHaveLength(128);
-      expect(runnerDiagnostics().memory?.profile?.searches?.[0]).toMatchObject({ callId: 3, elapsedMs: 20, queueMs: 2, files: 3, bytes: 94, workerPeakBytes: 1200 });
+      expect(runnerDiagnostics().memory?.profile?.searches?.[0]).toMatchObject({ callId: 3, elapsedMs: 20, queueMs: 2, files: 3, bytes: 94, workerPeakBytes: 1200, sharedScan: 92 });
+      expect(runnerDiagnostics().memory?.profile?.searches?.[1]).not.toHaveProperty('sharedScan');
       for (let i = 0; i < 100 && !runnerDiagnostics().memory?.peak; i++) await new Promise(resolve => setTimeout(resolve, 50));
     } finally {
       stop();

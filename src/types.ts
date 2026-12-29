@@ -2665,7 +2665,7 @@ export interface MemoryProfile {
   /** Time the planner and setup did not cover is waitMs. The worker has exited when parentBytes is read. */
   analysis?: { mode: 'worker' | 'inline' | 'fallback'; durationMs: number; waitMs: number; parentBytes: number; workerPeakBytes?: number };
   /** The first 128 structural searches to report in this run. Counts exclude closed paths and refused calls. */
-  searches?: { callId: number; startMs: number; elapsedMs: number; queueMs: number; files: number; bytes: number; workerPeakBytes?: number }[];
+  searches?: { callId: number; startMs: number; elapsedMs: number; queueMs: number; files: number; bytes: number; workerPeakBytes?: number; sharedScan?: number }[];
   /** Proportional memory from smaps_rollup at the tree peak. A partial reading is a lower bound. */
   proportional?: { atMs: number; bytes: number; read: number; missing: number };
 }
