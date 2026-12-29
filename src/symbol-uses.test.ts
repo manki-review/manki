@@ -521,7 +521,7 @@ describe('listUsesOutsideDiff', () => {
       const helper = join(exported.root, 'worker.cjs');
       writeFileSync(helper, `
         process.on('message', ({ workspace, diff, options }) => {
-          if (process.env.GITHUB_TOKEN || !process.env.RUNNER_TEMP || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
+          if (typeof global.gc !== 'function' || process.env.GITHUB_TOKEN || !process.env.RUNNER_TEMP || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
             || options.fullDiff.files.length !== 2 || diff.files.length !== 1 || !workspace) process.exit(2);
           console.log('listed uses');
           console.log('::warning::a\\u2028::add-mask::x');
@@ -1355,6 +1355,48 @@ ${body}	return true
   it('parses at most 200 files a round and says how many it left unparsed', async () => {
     const handler = (i: number, value: number) => `package gen\n\nfunc Handle${i}() int { return ${value} }\n`;
     const files = (value: number) => Object.fromEntries(Array.from({ length: 210 }, (_, i) => [`gen/h${String(i).padStart(3, '0')}.go`, handler(i, value)]));
+    const padded = (owner: string, value: number) =>
+      `package p\n// ${'a'.repeat(512 * 1024)}\n\n\n\n\nfunc (s ${owner}) Area() int { return ${value} }\n`;
+    const wide = gitWorkspace({ 'p/a.go': padded('A', 1), 'p/b.go': padded('B', 2) }, { 'p/a.go': padded('A', 3) });
+    // Three unchanged files loaded only after grep, for a collection lookup, a read and a redefined field's use.
+    const pad = '// ' + 'a'.repeat(512 * 1024) + '\n';
+    const outside = gitWorkspace({
+      'src/account.rs': 'pub struct Account {\n    pub balance: u64,\n}\n',
+      'types/jobs.rs': pad + 'pub struct Jobs {\n    pub jobs: Vec<Job>,\n    pub pending: Vec<Job>,\n}\n',
+      'types/status.rs': pad + 'pub struct Status {\n    pub complete: bool,\n}\n',
+      'other/view.rs': pad + 'pub fn read(a: &Account) -> i64 { a.balance }\n',
+    }, {
+      'src/account.rs': 'pub struct Account {\n    pub balance: i64,\n}\npub fn read(j: &Jobs, s: &Status) { j.jobs.get(0); let _ok = s.complete; }\n',
+    });
+    const rss = jest.spyOn(process.memoryUsage, 'rss').mockReturnValue(256 * 1024 * 1024);
+    try {
+      const collect = jest.fn(async () => {});
+      const large = await listUsesOutsideDiff(wide.root, wide.diff, { loadApi }, collect);
+      // The changed head, its base and the sibling each reach the batch size. Cache hits never use it twice.
+      expect(collect).toHaveBeenCalledTimes(3);
+      expect(large.siblings.implementations[0].members.map(m => m.file)).toEqual(['p/a.go', 'p/b.go']);
+      expect(collect).toHaveBeenCalledWith({ type: 'major', execution: 'async' });
+      expect(large).toEqual(await listUsesOutsideDiff(wide.root, wide.diff, { loadApi }));
+      collect.mockClear().mockRejectedValue(new Error('unavailable'));
+      rss.mockReturnValueOnce(256 * 1024 * 1024 - 1);
+      expect(await listUsesOutsideDiff(wide.root, wide.diff, { loadApi }, collect)).toEqual(large);
+      expect(rss).toHaveBeenCalledTimes(5);
+      expect(collect).toHaveBeenCalledTimes(1);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('(unavailable). Continuing with automatic garbage collection'));
+
+      collect.mockReset().mockResolvedValue(undefined);
+      const uses = await listUsesOutsideDiff(outside.root, outside.diff, { loadApi }, collect);
+      expect(uses.siblings.fields[0]).toMatchObject({ field: 'jobs', sibling: 'pending' });
+      expect(uses.section).toContain('types/status.rs');
+      expect(uses.section).toContain('other/view.rs');
+      expect(collect).toHaveBeenCalledTimes(3);
+      expect(uses).toEqual(await listUsesOutsideDiff(outside.root, outside.diff, { loadApi }));
+    } finally {
+      rss.mockRestore();
+      rmSync(outside.root, { recursive: true, force: true });
+      rmSync(wide.root, { recursive: true, force: true });
+    }
+
     const { section } = await usesFor(files(1), files(2));
     expect(section).toContain('The limit of 200 parsed files or 16 MB per round left 10 more files unparsed, so types, fields and lookups in them are not listed.');
     expect(core.info).toHaveBeenCalledWith('Uses outside the diff: the parse limit left 10 files unparsed');
@@ -1410,6 +1452,11 @@ ${body}	return true
   const NOTHING: UsesOutsideDiff = { section: '', finderSection: '', readingSection: '', siblings: { fields: [], implementations: [] } };
 
   it('answers the request of the parent process after signalling ready, and exits with code 1 when the reply cannot be sent', async () => {
+    const body = (n: number) => `// ${'x'.repeat(512 * 1024)}\nexport const limit = ${n};\n`;
+    const wide = gitWorkspace({ 'a.ts': body(1) }, { 'a.ts': body(2) });
+    const collect = jest.fn(async () => {});
+    const gc = Object.getOwnPropertyDescriptor(global, 'gc');
+    const rss = jest.spyOn(process.memoryUsage, 'rss').mockReturnValue(256 * 1024 * 1024);
     const { send, connected, disconnect, exitCode } = process;
     const writes = [process.stdout, process.stderr].map(stream => jest.spyOn(stream, 'write').mockReturnValue(true));
     const once = jest.spyOn(process, 'once').mockReturnValue(process);
@@ -1420,6 +1467,7 @@ ${body}	return true
       send: (value: unknown, done?: (error: Error | null) => void) => { sent(value); done?.(failure); return true; },
     });
     try {
+      Object.assign(global, { gc: collect });
       runSymbolWorker();
       expect(sent.mock.calls).toEqual([['ready']]);
       const answer = once.mock.calls.find(([event]) => event === 'message')![1] as (request: object) => Promise<void>;
@@ -1428,11 +1476,16 @@ ${body}	return true
       expect(sent).toHaveBeenLastCalledWith({ uses: NOTHING, peakBytes: expect.any(Number) });
       expect(process.exitCode).toBeUndefined();
       failure = new Error('channel closed');
-      await answer(request);
+      await answer({ workspace: wide.root, diff: wide.diff, options: { loadApi } });
+      expect(collect).toHaveBeenCalledWith({ type: 'major', execution: 'async' });
       expect(process.exitCode).toBe(1);
       expect(process.disconnect).toHaveBeenCalledTimes(2);
     } finally {
       Object.assign(process, { send, connected, disconnect, exitCode });
+      if (gc) Object.defineProperty(global, 'gc', gc);
+      else Reflect.deleteProperty(global, 'gc');
+      rss.mockRestore();
+      rmSync(wide.root, { recursive: true, force: true });
       once.mockRestore();
       writes.forEach(write => write.mockRestore());
     }

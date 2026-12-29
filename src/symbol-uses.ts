@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'fs';
 import { dirname, join } from 'path';
+import { setImmediate as nextTurn } from 'timers/promises';
 import { promisify } from 'util';
 
 import * as core from '@actions/core';
@@ -45,6 +46,10 @@ const MAX_HIDDEN_NAMES = 20;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_PARSED_FILES = 200;
 const MAX_PARSED_BYTES = 16 * 1024 * 1024;
+const PARSE_BATCH_BYTES = 512 * 1024;
+// Native nodes can outweigh the JS heap before V8 decides it needs a collection.
+const COLLECT_BYTES = 256 * 1024 * 1024;
+type CollectTrees = (options: { type: 'major'; execution: 'async' }) => Promise<void>;
 // The base versions read for moved names have their own budget, so they never take parses from the head lookups.
 const MAX_BASE_PARSED_FILES = 40;
 const MAX_BASE_PARSED_BYTES = 4 * 1024 * 1024;
@@ -662,7 +667,11 @@ export const NO_SECTION = { section: '', finderSection: '', readingSection: '' }
  * structure the change adds and the units of the change. The section is empty, with no record, when there is nothing
  * to list, and on any failure, which it logs and which also returns no comparisons, no pieces and no units.
  */
-export async function listUsesOutsideDiff(workspace: string | undefined, diff: ParsedDiff, { excludePaths = [], dependencyNames: forDependency = false, loadApi = loadAstGrep, fullDiff = diff }: UsesOptions = {}): Promise<UsesOutsideDiff> {
+export async function listUsesOutsideDiff(
+  workspace: string | undefined, diff: ParsedDiff,
+  { excludePaths = [], dependencyNames: forDependency = false, loadApi = loadAstGrep, fullDiff = diff }: UsesOptions = {},
+  collect?: CollectTrees,
+): Promise<UsesOutsideDiff> {
   if (!workspace || !existsSync(join(workspace, '.git'))) {
     core.info('No git checkout of the PR head, so the review runs without the list of uses outside the diff');
     return { ...NO_SECTION, siblings: NO_SIBLINGS };
@@ -671,7 +680,7 @@ export async function listUsesOutsideDiff(workspace: string | undefined, diff: P
   const built: Pick<UsesOutsideDiff, 'changes' | 'items' | 'removedTests'> = {};
   try {
     const started = Date.now();
-    const uses = await buildUsesSection(workspace, diff, excludePaths, loadApi, forDependency, fullDiff, built);
+    const uses = await buildUsesSection(workspace, diff, excludePaths, loadApi, forDependency, fullDiff, built, collect);
     const { fields, implementations } = uses.siblings;
     core.info(`Listed uses outside the diff in ${Date.now() - started} ms${uses.section ? '' : ': none found'}, with ${fields.length} sibling field and ${implementations.length} sibling implementation comparisons, ${uses.pieces?.length ?? 0} added pieces and ${uses.units?.length ?? 0} units`);
     return uses;
@@ -688,7 +697,7 @@ export function runSymbolWorker(): void {
   const disconnected = () => process.exit();
   process.once('disconnect', disconnected);
   process.once('message', async ({ workspace, diff, options }: AnalysisRequest) => {
-    const uses = await listUsesOutsideDiff(workspace, diff, options);
+    const uses = await listUsesOutsideDiff(workspace, diff, options, global.gc);
     if (process.connected) process.send!({ uses, peakBytes: peakResidentBytes() }, error => {
       process.off('disconnect', disconnected);
       if (error) process.exitCode = 1;
@@ -1024,13 +1033,13 @@ function formatRelatedUses(
 
 async function buildUsesSection(
   workspace: string, diff: ParsedDiff, excludePaths: string[], loadApi: () => Promise<AstGrepApi>, forDependency: boolean, fullDiff: ParsedDiff,
-  built: Pick<UsesOutsideDiff, 'changes' | 'items' | 'removedTests'>,
+  built: Pick<UsesOutsideDiff, 'changes' | 'items' | 'removedTests'>, collect?: CollectTrees,
 ): Promise<UsesOutsideDiff> {
   const files = diff.files.filter(f => f.changeType !== 'deleted');
   const touched = new Map(files.map(f => [f.path, touchedLines(f)]));
   const added = new Map(files.map(f => [f.path, new Set(addedLines(f).keys())]));
   const needsApi = files.some(f => languageOf(f.path));
-  const parser = new Parser(workspace, needsApi ? await loadApi() : undefined, forDependency);
+  const parser = new Parser(workspace, needsApi ? await loadApi() : undefined, forDependency, collect);
 
   const symbols = new Map<string, ChangedSymbol>();
   // A field or variant whose own lines change, its type or its doc, is redefined. A new one has no readers yet, only namesakes.
@@ -1046,7 +1055,7 @@ async function buildUsesSection(
   const items: ChangedItem[] = [];
   for (const file of files) {
     const lines = touched.get(file.path)!;
-    const parsed = parser.parse(file.path, lines);
+    const parsed = await parser.parse(file.path, lines);
     if (parsed) {
       const changed = changedDeclarations(parsed.declarations, lines, file.path);
       for (const symbol of changed) declared.push(symbol);
@@ -1098,25 +1107,28 @@ async function buildUsesSection(
   const addsNothing = (file: string) => TEST_PATH.test(file) || DOC_FILE.test(file) || !!findExcludePattern(file, excludePaths) || generated.has(file);
   const reviewed = new Set(diff.files.map(f => f.path));
   // A file left out of `diff` adds no pieces, but a piece can move out of it, so its removed lines are read by keyword.
-  const pieces = addedPieces(diff, declared, movedNames(fullDiff, parser, file => addsNothing(file) || !reviewed.has(file)), addsNothing);
+  const moved = await movedNames(fullDiff, parser, file => addsNothing(file) || !reviewed.has(file));
+  const pieces = addedPieces(diff, declared, moved, addsNothing);
   const allUnits = changeUnits(diff.files, declared, addsNothing);
   const units = allUnits.slice(0, MAX_UNITS);
   if (allUnits.length > MAX_UNITS) core.info(`The change has ${allUnits.length} units, so the last ${allUnits.length - MAX_UNITS} are not listed`);
-  const changes = mappedChanges(diff.files, parser, addsNothing);
+  const changes = await mappedChanges(diff.files, parser, addsNothing);
   if (changes.length > 0) built.changes = changes;
   if (items.length > 0) built.items = items;
-  const removedTests = diff.files.flatMap(file => {
+  const removedTests: NonNullable<UsesOutsideDiff['removedTests']> = [];
+  for (const file of diff.files) {
     const removed = [...removedOldLines(file).keys()];
-    const base = removed.length > 0 && !TEST_PATH.test(file.path) ? parser.parseBase(file) : undefined;
-    if (!base) return [];
+    if (!removed.length || TEST_PATH.test(file.path)) continue;
+    const base = await parser.parseBase(file);
+    if (!base) continue;
     const holdsRemoved = ({ start, end }: { start: number; end: number }) => (removed[firstAtOrAfter(removed, start)] ?? Infinity) <= end;
     const tests = [...base.declarations.filter(d => d.test && (d.kind === 'function' || d.kind === 'type')), ...base.testBlocks];
-    return tests.filter(holdsRemoved).map(({ start, end }) => ({ file: file.path, start, end }));
-  });
+    for (const test of tests) if (holdsRemoved(test)) removedTests.push({ file: file.path, start: test.start, end: test.end });
+  }
   if (removedTests.length > 0) built.removedTests = removedTests;
   // A new namesake declared earlier in the diff must not take the place of the declaration whose readers can break.
   for (const [name, symbol] of redefined) symbols.set(name, symbol);
-  const implementations = siblingImplementations(workspace, parser, files, touched, added, excludePaths);
+  const implementations = await siblingImplementations(workspace, parser, files, touched, added, excludePaths);
 
   const searchable = [...symbols.values()].filter(s => isSearchable(s.name));
   const searched = searchable
@@ -1156,9 +1168,10 @@ async function buildUsesSection(
   const ownerPattern = typeFiles.size > 0 ? wordPattern([...typeFiles.keys()], 'g') : undefined;
   for (const hit of ownerPattern ? hits : []) for (const owner of hit.text.match(ownerPattern!) ?? []) typeFiles.get(owner)?.add(hit.file);
   const packages = new Packages(workspace);
-  const fields = siblingFields(parser, lookups, lookupFields, hits, packages, diff, added);
+  const fields = await siblingFields(parser, lookups, lookupFields, hits, packages, diff, added);
   const siblings = { fields, implementations };
-  const perField = referenced.map(([name, { files: readers }]) => structsDeclaringField(parser, name, hits, readers, packages));
+  const perField: Array<StructListing[] | undefined> = [];
+  for (const [name, { files: readers }] of referenced) perField.push(await structsDeclaringField(parser, name, hits, readers, packages));
   // Each field's likeliest type first, then the second likeliest, so the most read field cannot fill the list alone.
   const interleaved = Array.from({ length: MAX_STRUCTS_PER_FIELD }, (_, i) => perField.flatMap(list => list?.[i] ?? [])).flat();
   const structs = dedupeListings([...interleaved, ...changedFieldStructs]).slice(0, MAX_STRUCTS);
@@ -1176,7 +1189,7 @@ async function buildUsesSection(
     let known = ownerLineages.get(name);
     if (!known) {
       const changed = changedOwners.get(name) ?? [];
-      const lineages = changed.map(({ owner, file }) => parser.parse(file)?.lineageOf(owner));
+      const lineages = changed.map(({ owner, file }) => parser.changedFile(file)?.lineageOf(owner));
       known = { owners: new Set(changed.map(c => c.owner)), bases: new Set(lineages.flatMap(l => [...l?.names ?? []])), closed: lineages.every(l => l && !l.open) };
       ownerLineages.set(name, known);
     }
@@ -1185,9 +1198,9 @@ async function buildUsesSection(
   // A use is another type's only when neither that type nor any type whose field of that name the diff changes may derive
   // from the other, as far as the file declaring each tells, since a base class's own reads of a field its subclass
   // overrides read the subclass's value.
-  const otherType = (symbol: ChangedSymbol, hit: Hit) => {
+  const otherType = async (symbol: ChangedSymbol, hit: Hit) => {
     if (symbol.kind !== 'field' || !changedOwners.has(symbol.name)) return false;
-    const parsed = parser.parse(hit.file);
+    const parsed = await parser.parse(hit.file);
     const other = parsed?.fieldTypeAt(symbol.name, hit.line);
     if (!parsed || other === undefined) return false;
     const changed = lineagesOf(symbol.name);
@@ -1198,7 +1211,7 @@ async function buildUsesSection(
   };
   // A symbol that was not searched for is in a line only next to another name, so those lines are not its uses.
   const redefinedNames = new Set(redefined.keys());
-  const found = findSymbolUses(searched.filter(s => !unsearched.has(s.name)), hits.filter(hit => !touched.get(hit.file)?.has(hit.line)), redefinedNames, otherType);
+  const found = await findSymbolUses(searched.filter(s => !unsearched.has(s.name)), hits.filter(hit => !touched.get(hit.file)?.has(hit.line)), redefinedNames, otherType);
   const lastRanked = new LastRankedFiles(workspace);
   const { blocks: finderBlocks, symbols: listed, common, capped } = formatSymbolUses(found, packages, redefinedNames, typeFiles, file => lastRanked.has(file));
   const { blocks } = formatSymbolUses(found, packages, redefinedNames, typeFiles);
@@ -1432,12 +1445,12 @@ function pieceKind(symbol: ChangedSymbol, text: string): AddedPiece['kind'] | un
  * on the base version of the file where there is one and its budget allows, and the keywords otherwise. A file `skip`
  * names adds no pieces, so its base version is read by keyword and takes no budget.
  */
-function movedNames(diff: ParsedDiff, parser: Parser, skip: (file: string) => boolean): Set<string> {
+async function movedNames(diff: ParsedDiff, parser: Parser, skip: (file: string) => boolean): Promise<Set<string>> {
   const names = new Set<string>();
   for (const file of diff.files) {
     const removed = removedOldLines(file);
     if (removed.size === 0) continue;
-    const parsed = languageOf(file.path) && !skip(file.path) ? parser.parseBase(file) : undefined;
+    const parsed = languageOf(file.path) && !skip(file.path) ? await parser.parseBase(file) : undefined;
     const declared = parsed
       ? parsed.declarations.filter(d => removed.has(lineOf(d.node))).map(d => d.name)
       : keywordDeclarations(file, removed).map(s => s.name);
@@ -1639,10 +1652,12 @@ interface DeclarationView {
  * keyword never names an indented constant, which is a local variable, and names every other declaration whatever its
  * indent. Among its changes of one kind the least indented come first.
  */
-function mappedChanges(files: DiffFile[], parser: Parser, skip: (file: string) => boolean): MappedChange[] {
-  return files.filter(file => !skip(file.path)).flatMap(file => {
-    const head = file.changeType === 'deleted' ? undefined : parser.parse(file.path);
-    const base = file.changeType === 'added' ? undefined : parser.parseBase(file);
+async function mappedChanges(files: DiffFile[], parser: Parser, skip: (file: string) => boolean): Promise<MappedChange[]> {
+  const result: MappedChange[] = [];
+  for (const file of files) {
+    if (skip(file.path)) continue;
+    const head = file.changeType === 'deleted' ? undefined : parser.changedFile(file.path);
+    const base = file.changeType === 'added' ? undefined : await parser.parseBase(file);
     const parsed = (head || file.changeType === 'deleted') && (base || file.changeType === 'added');
     const before = parsed ? parsedViews(base, removedOldLines(file)) : keywordViews(file, removedOldLines(file));
     const after = parsed ? parsedViews(head, addedLines(file)) : keywordViews(file, addedLines(file));
@@ -1654,8 +1669,10 @@ function mappedChanges(files: DiffFile[], parser: Parser, skip: (file: string) =
       const view = (now ?? old)!;
       if (change) changes.push({ mapped: { file: file.path, symbol: view.label, change }, indent: view.indent ?? 0 });
     }
-    return changes.sort((a, b) => CHANGE_RANK[a.mapped.change] - CHANGE_RANK[b.mapped.change] || a.indent - b.indent).map(c => c.mapped);
-  });
+    changes.sort((a, b) => CHANGE_RANK[a.mapped.change] - CHANGE_RANK[b.mapped.change] || a.indent - b.indent);
+    for (const { mapped } of changes) result.push(mapped);
+  }
+  return result;
 }
 
 /**
@@ -1730,6 +1747,7 @@ export function declaredNames(diff: ParsedDiff): string[] {
  */
 class Parser {
   private readonly cache = new Map<string, ParsedFile | undefined>();
+  private releasedAt = 0;
   private files = 0;
   private bytes = 0;
   skipped = 0;
@@ -1740,11 +1758,41 @@ class Parser {
   private readonly baseCache = new Map<string, ParsedFile | undefined>();
 
   /** `reliedOn` asks for the names each changed file calls or reads outside tests. */
-  constructor(private readonly workspace: string, private readonly api?: AstGrepApi, private readonly reliedOn = false) {}
+  constructor(
+    private readonly workspace: string, private readonly api?: AstGrepApi, private readonly reliedOn = false,
+    private collect?: CollectTrees,
+  ) {}
+
+  private get batchFull(): boolean {
+    return this.bytes + this.baseBytes - this.releasedAt >= PARSE_BATCH_BYTES;
+  }
+
+  /** Let native finalizers run between files and before git grep starts its timeout. The parse budgets never reset. */
+  private async releaseBatch(): Promise<void> {
+    this.releasedAt = this.bytes + this.baseBytes;
+    await nextTurn();
+    if (!this.collect || process.memoryUsage.rss() < COLLECT_BYTES) return;
+    try {
+      await this.collect({ type: 'major', execution: 'async' });
+      await nextTurn();
+    } catch (error) {
+      this.collect = undefined;
+      const reason = (error instanceof Error ? error.message : String(error)).slice(0, MAX_FAILURE_CHARS);
+      core.warning(`The symbol worker could not release temporary trees (${reason}). Continuing with automatic garbage collection.`);
+    }
+  }
+
+  /** Every changed head is parsed in diff order before the other passes. */
+  changedFile(path: string): ParsedFile | undefined {
+    return this.cache.get(path);
+  }
 
   /** `touched` holds the head lines the diff changes, for a changed file, which must be parsed before any other use of it. */
-  parse(path: string, touched?: Set<number>): ParsedFile | undefined {
-    if (!this.cache.has(path)) this.cache.set(path, this.load(path, touched));
+  async parse(path: string, touched?: Set<number>): Promise<ParsedFile | undefined> {
+    if (!this.cache.has(path)) {
+      this.cache.set(path, this.load(path, touched));
+      if (this.batchFull) await this.releaseBatch();
+    }
     return this.cache.get(path);
   }
 
@@ -1773,8 +1821,11 @@ class Parser {
    * budget of `MAX_BASE_PARSED_FILES` files and `MAX_BASE_PARSED_BYTES`. Returns `undefined` when it has no grammar
    * here, the budget is spent or the diff does not match the head.
    */
-  parseBase(file: DiffFile): ParsedFile | undefined {
-    if (!this.baseCache.has(file.path)) this.baseCache.set(file.path, this.loadBase(file));
+  async parseBase(file: DiffFile): Promise<ParsedFile | undefined> {
+    if (!this.baseCache.has(file.path)) {
+      this.baseCache.set(file.path, this.loadBase(file));
+      if (this.batchFull) await this.releaseBatch();
+    }
     return this.baseCache.get(file.path);
   }
 
@@ -2639,7 +2690,7 @@ function isCommon(e: { symbol: ChangedSymbol; uses: Hit[] }, redefined: Set<stri
 }
 
 /** Returns the lines of `hits` that hold each of `symbols`, apart from its own declaration, and the namesakes among them. */
-function findSymbolUses(symbols: ChangedSymbol[], hits: Hit[], redefined: Set<string>, otherType: (symbol: ChangedSymbol, hit: Hit) => boolean): FoundUses {
+async function findSymbolUses(symbols: ChangedSymbol[], hits: Hit[], redefined: Set<string>, otherType: (symbol: ChangedSymbol, hit: Hit) => Promise<boolean>): Promise<FoundUses> {
   const namesakes = new Set<string>();
   if (symbols.length === 0) return { entries: [], namesakes };
   const byName = new Map(symbols.map((s, index) => [s.name, { symbol: s, index, uses: [] as Hit[] }]));
@@ -2655,7 +2706,7 @@ function findSymbolUses(symbols: ChangedSymbol[], hits: Hit[], redefined: Set<st
   // never dropped: a wrong guess costs a reader its rank, not its place in the list.
   const checked = [...byName.values()].filter(e => !isCommon(e, redefined))
     .sort((a, b) => Number(!redefined.has(a.symbol.name)) - Number(!redefined.has(b.symbol.name)) || a.symbol.tier - b.symbol.tier || a.index - b.index);
-  for (const e of checked) for (const use of e.uses) if (otherType(e.symbol, use)) namesakes.add(useKey(e.symbol, use));
+  for (const e of checked) for (const use of e.uses) if (await otherType(e.symbol, use)) namesakes.add(useKey(e.symbol, use));
   return { entries: [...byName.values()].filter(e => e.uses.length > 0), namesakes };
 }
 
@@ -2775,7 +2826,7 @@ function compareRanks(a: number[], b: number[]): number {
  * `readers` first, then those in a package a reader depends on. A file no reader can reach is never parsed. Files are
  * parsed nearest first and only until more than `AMBIGUOUS_FIELD_TYPES` types declare the field, which returns `undefined`.
  */
-function structsDeclaringField(parser: Parser, name: string, hits: Hit[], readers: Set<string>, packages: Packages): StructListing[] | undefined {
+async function structsDeclaringField(parser: Parser, name: string, hits: Hit[], readers: Set<string>, packages: Packages): Promise<StructListing[] | undefined> {
   const patterns = new Map<Family, RegExp | undefined>();
   const patternFor = (family: Family) => patterns.has(family) ? patterns.get(family) : patterns.set(family, RULES[family].fieldLine?.(name)).get(family);
   const readerPackages = [...new Set([...readers].map(file => packages.of(file)))];
@@ -2793,7 +2844,7 @@ function structsDeclaringField(parser: Parser, name: string, hits: Hit[], reader
   const found: StructListing[] = [];
   const seen = new Set<string>();
   for (const { hit } of candidates) {
-    const parsed = parser.parse(hit.file);
+    const parsed = await parser.parse(hit.file);
     const listing = parsed?.structListing(parsed.fieldContainer(name, hit.line), hit.file);
     if (!listing || seen.has(`${listing.file}:${listing.line}`)) continue;
     seen.add(`${listing.file}:${listing.line}`);
@@ -2873,36 +2924,38 @@ function hunkAround(file: DiffFile, line: number): string | undefined {
  * type that could hold the same item, the likeliest sibling first. The type declaring the field is the one
  * `structsDeclaringField` ranks first.
  */
-function siblingFields(
+async function siblingFields(
   parser: Parser, lookups: Array<Lookup & { file: string }>, fields: string[], hits: Hit[], packages: Packages, diff: ParsedDiff, added: Map<string, Set<number>>,
-): SiblingFieldQuestion[] {
+): Promise<SiblingFieldQuestion[]> {
   const diffFiles = new Map(diff.files.map(f => [f.path, f]));
-  const ranked = fields.flatMap((field, order) => {
+  const ranked: Array<{ question: SiblingFieldQuestion; rank: number; order: number }> = [];
+  for (const [order, field] of fields.entries()) {
     const all = lookups.filter(l => l.field === field);
     const uses = all.slice(0, MAX_QUESTION_LOOKUPS);
-    const struct = (structsDeclaringField(parser, field, hits, new Set(all.map(u => u.file)), packages) ?? [])[0];
-    const parsed = struct && parser.parse(struct.file);
+    const struct = (await structsDeclaringField(parser, field, hits, new Set(all.map(u => u.file)), packages))?.[0];
+    if (!struct) continue;
+    const parsed = await parser.parse(struct.file);
     const decl = parsed?.declarations.find(d => d.key === struct.key);
-    if (!parsed || !decl) return [];
+    if (!parsed || !decl) continue;
     const declared = parsed.structFields(struct.key);
     const own = declared.find(f => f.name === field);
-    if (!own) return [];
+    if (!own) continue;
     const definition = parsed.excerpt(decl, struct.file, added.get(struct.file) ?? new Set());
     const hunks = [...new Set(uses.flatMap(u => {
       const file = diffFiles.get(u.file);
       return (file && hunkAround(file, u.line)) ?? [];
     }))];
     const affinity = typeAffinity(own.type);
-    return declared.flatMap(other => {
+    for (const other of declared) {
       const rank = other.name === field ? undefined : affinity(other.type);
-      if (rank === undefined) return [];
+      if (rank === undefined) continue;
       const question: SiblingFieldQuestion = {
         struct: decl.name, field, sibling: other.name, item: uses[0].item,
         lookups: uses.map(({ file, line, text }) => ({ file, line, text })), definition, hunks,
       };
-      return [{ question, rank, order }];
-    });
-  });
+      ranked.push({ question, rank, order });
+    }
+  }
   return ranked.sort((a, b) => a.rank - b.rank || a.order - b.order).slice(0, MAX_QUESTIONS).map(r => r.question);
 }
 
@@ -2923,9 +2976,9 @@ function filesBeside(workspace: string, dir: string, path: string, excludePaths:
  * left out. Groups where the change touches more members come first, then trait methods, then more changed lines, then
  * more members.
  */
-function siblingImplementations(
+async function siblingImplementations(
   workspace: string, parser: Parser, files: DiffFile[], touched: Map<string, Set<number>>, added: Map<string, Set<number>>, excludePaths: string[],
-): SiblingImplementationQuestion[] {
+): Promise<SiblingImplementationQuestion[]> {
   const keysOf = (m: Method): string[] => {
     if (m.trait) return STANDARD_TRAITS.has(m.trait.split('::').at(-1)!) ? [] : [`${m.trait}::${m.name}`];
     if (!/^__\w+__$/.test(m.name) && !PROTOCOL_METHODS.has(m.name)) return [`::${m.name}`];
@@ -2941,14 +2994,14 @@ function siblingImplementations(
   };
   const code = files.filter(f => !TEST_PATH.test(f.path)).map(f => f.path);
   const inCode = new Set(code);
-  const changed = code.map(file => ({ file, methods: (parser.parse(file)?.methods ?? []).filter(m => changedLines(m, file) > 0) })).filter(c => c.methods.length > 0);
+  const changed = code.map(file => ({ file, methods: (parser.changedFile(file)?.methods ?? []).filter(m => changedLines(m, file) > 0) })).filter(c => c.methods.length > 0);
   if (changed.length === 0) return [];
   const wanted = new Set(changed.flatMap(c => c.methods.flatMap(keysOf)));
   const dirs = new Map(changed.map(({ file }) => [dirname(file), file]));
   const beside = [...dirs].flatMap(([dir, file]) => filesBeside(workspace, dir, file, excludePaths)).filter(file => !inCode.has(file)).slice(0, MAX_SIBLING_FILES);
   const groups = new Map<string, Array<Method & { file: string; parsed: ParsedFile; changed: number }>>();
   for (const file of [...new Set([...code, ...beside])]) {
-    const parsed = parser.parse(file);
+    const parsed = await parser.parse(file);
     for (const m of parsed?.methods ?? []) {
       for (const key of keysOf(m).filter(k => wanted.has(k))) appendTo(groups, key, { ...m, file, parsed: parsed!, changed: changedLines(m, file) });
     }
