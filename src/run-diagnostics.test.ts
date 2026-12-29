@@ -8,7 +8,7 @@ import { join } from 'path';
 
 import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
-import { profileProcesses, proportionalMemory } from './memory-profile';
+import { peakResidentBytes, profileProcesses, proportionalMemory } from './memory-profile';
 import {
   addSample, cgroupOf, cgroupSummary, collectSearchProfile, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordAnalysis, recordQueueWait, roleSummary, runnerDiagnostics,
   profileCall, startMemorySampler, trackCliProcess, treeMemoryBytes,
@@ -111,6 +111,12 @@ describe('process roles', () => {
     writeFileSync(join(proc, '1/stat'), `1 (test ) name) S ${'0 '.repeat(18)}222 0`);
     writeFileSync(join(proc, '1/smaps_rollup'), 'Rss: 12 kB\nPss:  8 kB\nPss_Anon: 7 kB\n');
     expect(await proportionalMemory(42, rows, proc)).toEqual({ atMs: 42, bytes: 8192, read: 1, missing: 3 });
+
+    writeFileSync(join(proc, 'status'), 'Name:\tnode\nVmPeak:\t  90 kB\nVmHWM:\t  12 kB\nVmRSS:\t  10 kB\n');
+    expect(peakResidentBytes(join(proc, 'status'))).toBe(12288);
+    const usage = jest.spyOn(process, 'resourceUsage').mockReturnValue({ ...process.resourceUsage(), maxRSS: 7 });
+    expect(peakResidentBytes(join(proc, 'missing'))).toBe(7168);
+    usage.mockRestore();
   });
 });
 

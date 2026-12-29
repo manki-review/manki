@@ -9,6 +9,7 @@ import type { SgNode, SgRoot } from '@ast-grep/napi';
 import { AST_GREP_FAMILIES, AstGrepApi, languageOf, loadAstGrep } from './ast-grep';
 import { addedLines, findExcludePattern, rebuildRawDiff, removedOldLines, replayDiff } from './diff';
 import { fenceText } from './fence';
+import { peakResidentBytes } from './memory-profile';
 import { resolveInRoot } from './structural-search';
 import { GUIDE_FILES } from './related-repos';
 import type { AnalysisRequest } from './symbol-worker';
@@ -688,7 +689,7 @@ export function runSymbolWorker(): void {
   process.once('disconnect', disconnected);
   process.once('message', async ({ workspace, diff, options }: AnalysisRequest) => {
     const uses = await listUsesOutsideDiff(workspace, diff, options);
-    if (process.connected) process.send!({ uses, peakBytes: process.resourceUsage().maxRSS * 1024 }, error => {
+    if (process.connected) process.send!({ uses, peakBytes: peakResidentBytes() }, error => {
       process.off('disconnect', disconnected);
       if (error) process.exitCode = 1;
       if (process.connected) process.disconnect();

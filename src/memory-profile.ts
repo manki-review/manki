@@ -1,3 +1,4 @@
+import { readFileSync } from 'fs';
 import { readFile } from 'fs/promises';
 
 import type { ProcessRow } from './run-diagnostics';
@@ -45,6 +46,17 @@ export function profileProcesses(
   const peaks = new Map(profile.calls.map(call => [call.callId, call]));
   for (const [id, call] of current) if ((peaks.get(id)?.bytes ?? 0) < call.bytes) peaks.set(id, call);
   profile.calls = [...peaks.values()].sort((a, b) => b.bytes - a.bytes).slice(0, LIMIT);
+}
+
+/** Returns the peak resident memory of this process. On Linux `maxRSS` also counts the process that started it. */
+export function peakResidentBytes(status = '/proc/self/status'): number {
+  try {
+    const peak = /^VmHWM:\s+(\d+) kB/m.exec(readFileSync(status, 'utf8'));
+    if (peak) return Number(peak[1]) * 1024;
+  } catch {
+    // Only Linux has this file.
+  }
+  return process.resourceUsage().maxRSS * 1024;
 }
 
 /** Field 22 follows the command name, which can contain spaces and parentheses. */
