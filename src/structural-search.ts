@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 
 import { AST_GREP_FAMILIES, AstGrepApi, languageOf, loadAstGrep } from './ast-grep';
+import { peakResidentBytes } from './memory-profile';
 
 export const MAX_OUTPUT_CHARS = 20_000;
 export const MAX_FILE_BYTES = 1024 * 1024;
@@ -148,7 +149,7 @@ export async function answerSearch({ root, args }: SearchRequest, loadApi = load
   } catch (error) {
     result = { error: error instanceof Error ? error.message : String(error) };
   }
-  stats.workerPeakBytes = process.resourceUsage().maxRSS * 1024;
+  stats.workerPeakBytes = peakResidentBytes();
   return { ...result, stats, rssBytes: process.memoryUsage.rss() };
 }
 

@@ -95,15 +95,24 @@ describe('offline RAM report', () => {
     const measured = await ramReport([
       line(3, { meta: { ...base.meta, runSummary: { ...fresh, peakCliProcesses: 5, runId: 1234, runAttempt: 1 }, omitted: ['runner'] } }),
       line(4, { runner: { ...runner, memory: { ...memory, profile: {
-        roleByteSeconds: { mcp: GIB }, largest: { bytes: 5 * GIB }, samplingMs: 35, proportional: { atMs: 15, bytes: 12345, missing: 0 },
+        analysis: { mode: 'worker', durationMs: 50, waitMs: 9, parentBytes: 800, workerPeakBytes: 400 },
+        roleByteSeconds: { mcp: GIB, symbols: 402 }, largest: { bytes: 5 * GIB }, samplingMs: 35, proportional: { atMs: 15, bytes: 12345, missing: 0 },
       } } } }),
-      line(5, { runner: { memory: { ...fresh, cgroup: { ...fresh.cgroup, isolated: false }, profile: { proportional: { atMs: 15, bytes: 100, missing: 1 } } } } }),
+      line(5, { runner: { memory: { ...fresh, cgroup: { ...fresh.cgroup, isolated: false }, profile: {
+        analysis: { mode: 'inline', durationMs: 40, waitMs: 3, parentBytes: 700 }, proportional: { atMs: 15, bytes: 100, missing: 1 },
+      } } } }),
     ]);
     expect(measured.builds[0]).toMatchObject({
       summaries: 1, logReferences: 1, missingMemory: 0, missingRunner: 1, missingClocks: 3,
-      roles: { mcp: { byteSeconds: { max: GIB } } },
+      roles: { mcp: { byteSeconds: { max: GIB } }, symbols: { byteSeconds: { max: 402 } } },
+      analysis: {
+        worker: { analysisMs: { n: 1, max: 50 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { n: 1, max: 800 }, analysisWorkerPeakBytes: { max: 400 } },
+        inline: { analysisMs: { n: 1, max: 40 }, analysisWaitMs: { max: 3 }, afterAnalysisBytes: { n: 1, max: 700 }, analysisWorkerPeakBytes: { n: 0, missing: 1 } },
+        fallback: { analysisMs: { n: 0, missing: 0 } },
+      },
       metrics: {
         treeBytes: { n: 3 }, peakClis: { max: 5 }, isolatedPeakBytes: { n: 1, max: 420 }, maxGapMs: { max: 4100 },
+        analysisMs: { max: 50 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { max: 800 }, analysisWorkerPeakBytes: { max: 400 },
         largestEverBytes: { max: 5 * GIB }, samplingMs: { max: 35 }, proportionalBytes: { n: 1, max: 12345 },
       },
     });

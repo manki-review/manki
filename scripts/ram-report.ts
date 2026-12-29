@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { parseModelSpec } from '../src/providers/model-registry';
 
 const GIB = 1024 ** 3;
-const ROLES = ['main', 'cli', 'mcp', 'search', 'hook', 'git', 'analyzer', 'other'] as const;
+const ROLES = ['main', 'cli', 'mcp', 'search', 'symbols', 'hook', 'git', 'analyzer', 'other'] as const;
+const ANALYSIS_MODES = ['worker', 'inline', 'fallback'] as const;
 const sourceId = z.int().positive();
 
 // Counts the optional parts the current parse replaced with null, which reads as a missing measurement.
@@ -22,6 +23,9 @@ const reading = part(z.number().nonnegative());
 const memory = z.object({
   samples: reading, missedSamples: reading, rssByteSeconds: reading, sampledMs: reading, maxGapMs: reading,
   profile: part(z.object({
+    analysis: part(z.object({
+      mode: part(z.enum(ANALYSIS_MODES)), durationMs: reading, waitMs: reading, parentBytes: reading, workerPeakBytes: reading,
+    })),
     samplingMs: reading, roleByteSeconds: part(z.partialRecord(z.enum(ROLES), reading)),
     largest: part(z.object({ bytes: reading })),
     proportional: part(z.object({ bytes: reading, missing: reading, atMs: reading })),
@@ -174,6 +178,8 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     cgroupAnonBytes: group?.anonBytes, cgroupFileBytes: group?.fileBytes,
     isolatedPeakBytes: group?.isolated && group.scope !== 'none' && group.peakBytes != null && group.peakAtStartBytes != null
       && group.peakBytes > group.peakAtStartBytes ? group.peakBytes : undefined,
+    analysisMs: profile?.analysis?.durationMs, analysisWaitMs: profile?.analysis?.waitMs,
+    afterAnalysisBytes: profile?.analysis?.parentBytes, analysisWorkerPeakBytes: profile?.analysis?.workerPeakBytes,
     maxGapMs: mem?.maxGapMs, samplingMs: profile?.samplingMs, largestEverBytes: profile?.largest?.bytes,
     proportionalBytes: profile?.proportional?.missing === 0 && at != null && profile.proportional.atMs === at
       ? profile.proportional.bytes : undefined,
@@ -195,7 +201,7 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     summary: !!meta.runSummary, logReference: !!meta.runSummary?.runId && !!meta.runSummary.runAttempt,
     historical: group?.peakAtStartBytes != null && group.peakBytes != null && group.peakAtStartBytes >= group.peakBytes,
     roleByteSeconds: profile?.roleByteSeconds, timed: !!timed && timed.length === calls?.length,
-    roles: peak?.roles, largest: peak?.largest?.role, tools: steps?.map(s => s.durationMs) ?? [],
+    analysisMode: profile?.analysis?.mode, roles: peak?.roles, largest: peak?.largest?.role, tools: steps?.map(s => s.durationMs) ?? [],
   };
 }
 
@@ -232,6 +238,11 @@ function summarize(rows: Observation[]) {
       byteSeconds: distribution(completed.map(r => r.roleByteSeconds?.[role])),
       largest: completed.filter(r => r.largest === role).length,
     }])),
+    analysis: Object.fromEntries(ANALYSIS_MODES.map(mode => {
+      const ran = completed.filter(r => r.analysisMode === mode);
+      const keys = ['analysisMs', 'analysisWaitMs', 'afterAnalysisBytes', 'analysisWorkerPeakBytes'] as const;
+      return [mode, Object.fromEntries(keys.map(key => [key, distribution(ran.map(r => r.metrics[key]))]))];
+    })),
   };
 }
 

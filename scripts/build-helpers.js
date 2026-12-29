@@ -18,6 +18,7 @@ const HELPERS = {
   'mcp-server.js': 'src/mcp-server-main.ts',
   'step-hook.js': 'src/step-hook-main.ts',
   'search-worker.js': 'src/search-worker-main.ts',
+  'symbol-worker.js': 'src/symbol-worker-main.ts',
 };
 
 /** Writes `source` to `file`, and refuses to replace a different file another bundle wrote there. */

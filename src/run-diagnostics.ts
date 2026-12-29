@@ -10,7 +10,7 @@ import { performance } from 'perf_hooks';
 
 import { childRole, trackChildProcess } from './child-processes';
 import { integrateRoles, profileProcesses, proportionalMemory } from './memory-profile';
-import { CgroupFile, ProcessRole, RoundRunner, RunCgroup, RunMemory, RunMemoryPeak } from './types';
+import { CgroupFile, MemoryProfile, ProcessRole, RoundRunner, RunCgroup, RunMemory, RunMemoryPeak } from './types';
 import { formatDuration } from './utils';
 
 type Octokit = ReturnType<typeof github.getOctokit>;
@@ -34,12 +34,12 @@ const LOG_GROWTH_BYTES = 256 * MIB;
 const LOG_INTERVAL_MS = 10_000;
 const MAX_SEARCH_PROFILE_BYTES = 64 * 1024;
 const MAX_PROFILED_SEARCHES = 128;
-const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'search', 'hook', 'git', 'analyzer', 'other'];
+const ROLES: readonly ProcessRole[] = ['main', 'cli', 'mcp', 'search', 'symbols', 'hook', 'git', 'analyzer', 'other'];
 /**
  * Manki's own helpers, by the script a CLI or the tool server starts them with, or by their subcommand of `index.js` or
  * of the script this process runs, which is the `manki` bin link in a local run.
  */
-const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'search-worker.js': 'search', 'step-hook.js': 'hook' };
+const HELPER_SCRIPTS: Readonly<Record<string, ProcessRole>> = { 'mcp-server.js': 'mcp', 'search-worker.js': 'search', 'symbol-worker.js': 'symbols', 'step-hook.js': 'hook' };
 const HELPER_SUBCOMMANDS: Readonly<Record<string, ProcessRole>> = { 'mcp-server': 'mcp', 'step-hook': 'hook' };
 const CGROUP_ROOT = '/sys/fs/cgroup';
 const CGROUP_FILES: readonly CgroupFile[] = ['memory.current', 'memory.max', 'memory.peak', 'memory.events'];
@@ -408,6 +408,11 @@ export function profileCall<T>(send: (callId?: number) => T): T {
   if (run.nextCallId === undefined) return send();
   const id = run.nextCallId++;
   return currentCall.run(id, () => send(id));
+}
+
+/** Record how long the review had to wait for analysis after planning and setup. */
+export function recordAnalysis(analysis: MemoryProfile['analysis']): void {
+  if (run.memory.profile) run.memory.profile.analysis = analysis;
 }
 
 /** Collect the numeric search readings before the private call directory goes away. */
