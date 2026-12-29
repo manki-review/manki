@@ -26,6 +26,13 @@ const memory = z.object({
     analysis: part(z.object({
       mode: part(z.enum(ANALYSIS_MODES)), durationMs: reading, waitMs: reading, parentBytes: reading, workerPeakBytes: reading,
     })),
+    toolSessions: part(z.object({ shared: reading, fallback: reading, registrationMs: reading })),
+    searches: part(z.array(z.object({ queueMs: reading, elapsedMs: reading, workerPeakBytes: reading })).max(128)),
+    checkSchedule: part(z.object({
+      mode: z.enum(['shadow', 'guarded']), questions: reading, eligible: reading, started: reading, answered: reading,
+      failed: reading, cancelled: reading, peak: reading,
+      checks: part(z.array(z.object({ eligibleMs: reading, startMs: reading, guardedMs: reading, claimsFirstMs: reading })).max(128)),
+    })),
     samplingMs: reading, roleByteSeconds: part(z.partialRecord(z.enum(ROLES), reading)),
     largest: part(z.object({ bytes: reading })),
     proportional: part(z.object({ bytes: reading, missing: reading, atMs: reading })),
@@ -134,6 +141,9 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
   const mem = runner?.memory ?? meta.runSummary;
   const peakClis = runner?.peakCliProcesses ?? meta.runSummary?.peakCliProcesses;
   const profile = mem?.profile;
+  const schedule = profile?.checkSchedule;
+  const checks = schedule?.checks;
+  const complete = checks && checks.length === schedule?.eligible ? checks : undefined;
   const peak = mem?.peak;
   const group = mem?.cgroup;
   const calls = usage?.llmCalls;
@@ -179,6 +189,19 @@ function observe(record: z.infer<typeof round>, run?: Workflow) {
     isolatedPeakBytes: group?.isolated && group.scope !== 'none' && group.peakBytes != null && group.peakAtStartBytes != null
       && group.peakBytes > group.peakAtStartBytes ? group.peakBytes : undefined,
     analysisMs: profile?.analysis?.durationMs, analysisWaitMs: profile?.analysis?.waitMs,
+    sharedSessions: profile?.toolSessions?.shared, sessionFallbacks: profile?.toolSessions?.fallback,
+    registrationMs: profile?.toolSessions?.registrationMs,
+    longestSearchQueueMs: distribution(profile?.searches?.map(s => s.queueMs) ?? [])?.max,
+    longestSearchMs: distribution(profile?.searches?.map(s => s.elapsedMs) ?? [])?.max,
+    searchWorkerPeakBytes: distribution(profile?.searches?.map(s => s.workerPeakBytes) ?? [])?.max,
+    guardedSchedule: schedule ? Number(schedule.mode === 'guarded') : undefined,
+    questions: schedule?.questions, eligibleSends: schedule?.eligible, startedSends: schedule?.started,
+    answeredSends: schedule?.answered, failedSends: schedule?.failed, cancelledSends: schedule?.cancelled,
+    peakSideChecks: schedule?.peak,
+    maxCheckWaitMs: distribution(complete?.map(c => c.eligibleMs != null && c.startMs != null && c.startMs >= c.eligibleMs
+      ? c.startMs - c.eligibleMs : undefined) ?? [])?.max,
+    maxGuardedWaitMs: distribution(complete?.map(c => c.guardedMs) ?? [])?.max,
+    maxClaimsFirstWaitMs: distribution(complete?.map(c => c.claimsFirstMs) ?? [])?.max,
     afterAnalysisBytes: profile?.analysis?.parentBytes, analysisWorkerPeakBytes: profile?.analysis?.workerPeakBytes,
     maxGapMs: mem?.maxGapMs, samplingMs: profile?.samplingMs, largestEverBytes: profile?.largest?.bytes,
     proportionalBytes: profile?.proportional?.missing === 0 && at != null && profile.proportional.atMs === at

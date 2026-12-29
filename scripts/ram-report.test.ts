@@ -96,6 +96,12 @@ describe('offline RAM report', () => {
       line(3, { meta: { ...base.meta, runSummary: { ...fresh, peakCliProcesses: 5, runId: 1234, runAttempt: 1 }, omitted: ['runner'] } }),
       line(4, { runner: { ...runner, memory: { ...memory, profile: {
         analysis: { mode: 'worker', durationMs: 50, waitMs: 9, parentBytes: 800, workerPeakBytes: 400 },
+        toolSessions: { shared: 2, fallback: 0, registrationMs: 15 },
+        searches: [{ queueMs: 2, elapsedMs: 60, workerPeakBytes: 666 }, { queueMs: 7, elapsedMs: 23 }],
+        checkSchedule: {
+          mode: 'shadow', questions: 1, eligible: 2, started: 2, answered: 2, failed: 0, cancelled: 0, peak: 1,
+          checks: [{ eligibleMs: 0, startMs: 0, guardedMs: 700, claimsFirstMs: 2000 }, { eligibleMs: 200, startMs: 201 }],
+        },
         roleByteSeconds: { mcp: GIB, symbols: 402 }, largest: { bytes: 5 * GIB }, samplingMs: 35, proportional: { atMs: 15, bytes: 12345, missing: 0 },
       } } } }),
       line(5, { runner: { memory: { ...fresh, cgroup: { ...fresh.cgroup, isolated: false }, profile: {
@@ -113,6 +119,10 @@ describe('offline RAM report', () => {
       metrics: {
         treeBytes: { n: 3 }, peakClis: { max: 5 }, isolatedPeakBytes: { n: 1, max: 420 }, maxGapMs: { max: 4100 },
         analysisMs: { max: 50 }, analysisWaitMs: { max: 9 }, afterAnalysisBytes: { max: 800 }, analysisWorkerPeakBytes: { max: 400 },
+        sharedSessions: { n: 1, max: 2 }, sessionFallbacks: { max: 0 }, registrationMs: { max: 15 },
+        longestSearchQueueMs: { max: 7 }, longestSearchMs: { max: 60 }, searchWorkerPeakBytes: { max: 666 },
+        guardedSchedule: { n: 1, max: 0 }, questions: { max: 1 }, eligibleSends: { max: 2 }, answeredSends: { max: 2 },
+        maxCheckWaitMs: { n: 1, max: 1 }, maxGuardedWaitMs: { max: 700 }, maxClaimsFirstWaitMs: { max: 2000 },
         largestEverBytes: { max: 5 * GIB }, samplingMs: { max: 35 }, proportionalBytes: { n: 1, max: 12345 },
       },
     });

@@ -718,7 +718,14 @@ export class OpenAIClient implements LLMClient {
         // on this run's error.
         if (!failure || Date.now() - startTime + failure.pauseMs + MIN_RESUMED_RUN_MS > limitMs) break;
         core.info(`Codex stream failed (${failure.reason}). Resuming the session in ${failure.pauseMs / 1000}s, resume ${resume} of ${MAX_RESUMES}.`);
-        if (failure.pauseMs > 0) await pause(failure.pauseMs, options?.signal).catch(carry);
+        if (failure.pauseMs > 0) {
+          const resumeCall = options?.onRetryPause?.();
+          try {
+            await pause(failure.pauseMs, options?.signal).catch(carry);
+          } finally {
+            resumeCall?.();
+          }
+        }
         exit = await run(['resume', session, '-'], RESUME_PROMPT, Date.now() - startTime).catch((error: unknown) => {
           // A call that runs out of time after a limit fails as that limit, since a new call would meet it again.
           const limitError = error instanceof TimeoutError ? codexLimitError(finalError, !!endpoint) : undefined;

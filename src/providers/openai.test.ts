@@ -763,13 +763,17 @@ describe('sendViaCLI (Codex CLI path)', () => {
       // A failed run repeats its last count.
       const removeSession = writeSessionFile([[1000, 1000], [1000, 1000], [4000, 3000]]);
 
-      const { value, tookMs } = await settle(endpoint.sendMessage('Review the diff.', 'the diff', { effort: 'high', ...tools })).finally(removeSession);
+      const resumeCall = jest.fn();
+      const onRetryPause = jest.fn(() => resumeCall);
+      const { value, tookMs } = await settle(endpoint.sendMessage('Review the diff.', 'the diff', { effort: 'high', ...tools, onRetryPause })).finally(removeSession);
 
       expect(value?.content).toBe('[]');
       expect(value?.usage).toEqual({ inputTokens: 4000, outputTokens: 40, cacheReadTokens: 400, cacheWriteTokens: 0, reasoningTokens: 4, largestRequestInputTokens: 3000 });
       expect(value?.toolSteps?.map(step => step.file)).toEqual(['src/a.rs', 'src/b.rs']);
       expect(value?.filesRead).toEqual(['src/a.rs', 'src/b.rs']);
       const pauses = [5_000, 15_000, 0, 0, 0, 3_000, 60_500, 60_000];
+      expect(onRetryPause).toHaveBeenCalledTimes(pauses.filter(ms => ms > 0).length);
+      expect(resumeCall).toHaveBeenCalledTimes(onRetryPause.mock.calls.length);
       expect(starts.slice(1).map((start, i) => start - starts[i] - RUN_MS)).toEqual(pauses);
       expect(tookMs).toBe(143_500 + 9 * RUN_MS);
       // A resumed run gets every option of the first one, so the sandbox, the model, the effort and the tool server are the same.

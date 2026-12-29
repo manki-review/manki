@@ -6,6 +6,8 @@ import { join } from 'path';
 // value of `review` would read it before `review` sets it.
 import './review';
 import { parsePRDiff } from './diff';
+import { CheckSchedule } from './check-schedule';
+import * as diagnostics from './run-diagnostics';
 import { extractPrClaims, prClaimsRecord, runClaimChecks, withoutCommentMarks } from './pr-claims';
 import { LLMClient } from './providers';
 import { repoToolsPrompt } from './providers/cli-utils';
@@ -312,7 +314,21 @@ describe('runClaimChecks', () => {
       expect(client.calls.filter(call => call.user.includes('Reply with only the JSON object the system prompt describes'))).toHaveLength(2);
     }
     const retried = fakeClient((_user, calls) => (calls.length === 1 ? 'Sure.' : answer('proven', ['src/export.ts:2'])));
-    expect((await runClaimChecks(() => retried, [claims[0]], { rawDiff, workspace: root })).claims[0].status).toBe('proven');
+    const env = jest.replaceProperty(process, 'env', { ...process.env, MANKI_CHECK_SCHEDULE: 'guarded' });
+    const record = jest.spyOn(diagnostics, 'recordCheckSchedule');
+    const schedule = new CheckSchedule();
+    try {
+      const checked = await runClaimChecks(() => schedule.wrap('claim_check', retried), [claims[0]], { rawDiff, workspace: root });
+      expect(checked.claims[0].status).toBe('proven');
+      schedule.finish();
+      expect(record.mock.calls[0][0]).toMatchObject({
+        questions: 1, eligible: 2, answered: 2,
+        checks: [{ stage: 'claim_check', question: 1, attempt: 1 }, { stage: 'claim_check', question: 1, attempt: 2 }],
+      });
+    } finally {
+      record.mockRestore();
+      env.restore();
+    }
 
     // Stopped while it runs, and never started once the round stopped waiting.
     const deadline = new AbortController();

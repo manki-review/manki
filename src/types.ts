@@ -2653,6 +2653,37 @@ export interface RunMemory {
   cgroup?: RunCgroup;
 }
 
+export type ScheduledCheck = 'compare' | 'related_check' | 'claim_check' | 'pattern_check' | 'fix_check';
+
+export interface CheckTiming {
+  stage: ScheduledCheck;
+  question: number;
+  attempt: number;
+  eligibleMs: number;
+  startMs?: number;
+  endMs?: number;
+  status?: 'answered' | 'failed' | 'cancelled';
+  callIds?: number[];
+  backoffMs?: number;
+  /** Predicted waits with claims protected, and with the additional timing guards. */
+  claimsFirstMs?: number;
+  guardedMs?: number;
+}
+
+export interface CheckScheduleProfile {
+  mode: 'shadow' | 'guarded';
+  questions: number;
+  eligible: number;
+  started: number;
+  answered: number;
+  failed: number;
+  cancelled: number;
+  peak: number;
+  releasedMs?: number;
+  /** Only the first 128 sends are kept. Predictions require a complete trace. */
+  checks: CheckTiming[];
+}
+
 /** Ids here are run-local counters. No OS process identifiers or command lines are recorded. */
 export interface MemoryProfile {
   roleByteSeconds: Partial<Record<ProcessRole, number>>;
@@ -2664,6 +2695,7 @@ export interface MemoryProfile {
   calls: { callId: number; atMs: number; bytes: number; processes: number }[];
   /** Time the planner and setup did not cover is waitMs. The worker has exited when parentBytes is read. */
   analysis?: { mode: 'worker' | 'inline' | 'fallback'; durationMs: number; waitMs: number; parentBytes: number; workerPeakBytes?: number };
+  checkSchedule?: CheckScheduleProfile;
   /** CLI calls requesting shared tools, with the sum of time waiting for their registrations. */
   toolSessions?: { shared: number; fallback: number; registrationMs: number };
   /** The first 128 structural searches to report in this run. Counts exclude closed paths and refused calls. */
