@@ -48,6 +48,17 @@ export const READS_FILE_FLAG = '--reads-file';
 /** The argument before the file where the tool server counts the calls it refused because they named a closed path. */
 export const CLOSED_FILE_FLAG = '--closed-file';
 
+/** The argument that makes the tool server run structural searches in its own process instead of the search worker. */
+export const INLINE_SEARCH_FLAG = '--inline-search';
+
+/** The argument that makes the tool server write the readings of each structural search to `searchProfileFile`. It needs `CLOSED_FILE_FLAG`. */
+export const PROFILE_SEARCH_FLAG = '--profile-search';
+
+/** Returns the file beside `closedFile` where the tool server writes the readings of its structural searches. */
+export function searchProfileFile(closedFile: string): string {
+  return closedFile + '.search';
+}
+
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 1024 * 1024;
 const MAX_COMMITS = 50;
@@ -649,8 +660,9 @@ export function createMcpServer(root: string, { fileTools = false, steps, stepsD
  * Serves Manki's tools over stdin and stdout until the client disconnects. `args` are the repository root, then
  * `FILE_TOOLS_FLAG` for the file tools, `STEPS_FLAG` with a number for a step budget, `STEPS_DIR_FLAG` with the folder
  * that counts the steps, `RELATED_REPOS_FLAG` with the JSON of the related repos, `READS_FILE_FLAG` with the file for
- * their read counts and `CLOSED_FILE_FLAG` with the file that counts the calls refused for a closed path. Exits with an error on stderr when the arguments are wrong, the root is not a directory or the
- * server cannot start.
+ * their read counts, `CLOSED_FILE_FLAG` with the file that counts the calls refused for a closed path,
+ * `INLINE_SEARCH_FLAG` for structural searches without the worker and `PROFILE_SEARCH_FLAG` for their readings. Exits
+ * with an error on stderr when the arguments are wrong, the root is not a directory or the server cannot start.
  */
 export async function runMcpServer(args: string[]): Promise<void> {
   try {
@@ -667,9 +679,9 @@ export async function runMcpServer(args: string[]): Promise<void> {
     const stepsDir = stepsDirAt === -1 ? undefined : flags[stepsDirAt + 1];
     const closedAt = flags.indexOf(CLOSED_FILE_FLAG);
     const closedFile = closedAt === -1 ? undefined : flags[closedAt + 1];
-    const searchProfile = closedFile && flags.includes('--profile-search') ? closedFile + '.search' : undefined;
+    const searchProfile = closedFile && flags.includes(PROFILE_SEARCH_FLAG) ? searchProfileFile(closedFile) : undefined;
     const server = createMcpServer(root, {
-      fileTools: flags.includes(FILE_TOOLS_FLAG), inlineSearch: flags.includes('--inline-search'), searchProfile,
+      fileTools: flags.includes(FILE_TOOLS_FLAG), inlineSearch: flags.includes(INLINE_SEARCH_FLAG), searchProfile,
       steps, stepsDir, related, readsFile, closedFile,
     });
     await server.connect(new StdioServerTransport());

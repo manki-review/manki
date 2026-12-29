@@ -18,12 +18,13 @@ import { parseArgs } from 'util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
+import { INLINE_SEARCH_FLAG } from '../src/mcp-server';
 import { STALE_TIMEOUT_MS } from '../src/tool-steps';
 import { build, entries, prepareParser } from './ast-memory-build';
 import { measure } from './ast-memory-samples';
 
 const mib = 1024 ** 2;
-const variants = { baseline: ['--inline-search'], worker: [] };
+const variants = { baseline: [INLINE_SEARCH_FLAG], worker: [] };
 type Variant = keyof typeof variants;
 
 const scan = { pattern: 'missing_call($A)', language: 'rust', path: 'scan' };
