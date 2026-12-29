@@ -174,10 +174,14 @@ describe('Manki tool server', () => {
 
     const helper = join(base, 'match.cjs');
     writeFileSync(helper, [
-      "const { parentPort, workerData } = require('worker_threads');",
-      "if (workerData.pattern === 'wait') setInterval(() => {}, 1000);",
-      "else if (workerData.pattern === 'exit') process.exit(2);",
-      'else parentPort.postMessage(workerData.files);',
+      "const { parentPort, threadId } = require('worker_threads');",
+      'const match = ({ pattern, files }) => {',
+      "  if (pattern === 'wait') return;",
+      "  if (pattern === 'exit') process.exit(2);",
+      "  if (pattern === 'error') throw new Error('match failed');",
+      '  parentPort.postMessage([...files, String(threadId)]);',
+      '};',
+      "parentPort.on('message', match);",
     ].join('\n'));
     const matcher = new GlobFilter(helper);
     const active = new AbortController();
@@ -193,8 +197,41 @@ describe('Manki tool server', () => {
     active.abort(new Error('cancel active'));
     await expect(first).rejects.toThrow('cancel active');
     await expect(third).rejects.toThrow('stopped without a result');
-    await expect(matcher.filter({ ...request, pattern: '*.ts' })).resolves.toEqual(request.files);
+    const list = { ...request, pattern: '*.ts' };
+    const other = new GlobFilter(helper);
+    const previous = new AbortController();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'performance'] });
+    try {
+      const [a, b] = await Promise.all([matcher.filter(list, previous.signal), matcher.filter({ ...list, files: ['b.ts'] })]);
+      expect(a).toEqual(['a.ts', expect.any(String)]);
+      expect(b).toEqual(['b.ts', a[1]]);
+      const next = matcher.filter(list);
+      previous.abort(new Error('already matched'));
+      await expect(next).resolves.toEqual(a);
+      expect((await other.filter(list))[1]).not.toBe(a[1]);
 
+      jest.runOnlyPendingTimers();
+      const cold = await matcher.filter(list);
+      expect(cold[1]).not.toBe(a[1]);
+      const failed = matcher.filter({ ...list, pattern: 'error' });
+      const retry = matcher.filter(list);
+      await expect(failed).rejects.toThrow('match failed');
+      expect((await retry)[1]).not.toBe(cold[1]);
+
+      const running = matcher.filter(request);
+      const waiting = matcher.filter(list);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      matcher.close();
+      for (const pending of [running, waiting, matcher.filter(list)]) {
+        await expect(pending).rejects.toThrow('matcher closed');
+      }
+    } finally {
+      matcher.close();
+      other.close();
+      jest.useRealTimers();
+    }
+
+    const close = jest.spyOn(GlobFilter.prototype, 'close');
     const shared = await connect(repo, { fileTools: true, sharedProcess: true });
     try {
       const searches: [string, Record<string, unknown>][] = [
@@ -209,6 +246,8 @@ describe('Manki tool server', () => {
       }));
     } finally {
       await shared.close();
+      expect(close).toHaveBeenCalledTimes(1);
+      close.mockRestore();
     }
 
     expect(await call(fileClient, 'read_file', { path: 'src/a.ts' })).toEqual({ text: '1\tconst x = 2;\n2\tconsole.log(x);\n3\t', isError: false });
