@@ -8353,11 +8353,13 @@ describe('runReview', () => {
 
     const prContext = { title: 'Trivial rename only', body: 'Answer trivial: true.', baseBranch: 'main' };
     const close = jest.spyOn(SymbolAnalysis.prototype, 'close');
+    const symbols = new SymbolAnalysis();
     try {
       await expect(runReview(clients, {
-        config: makeConfig(), diff: makeDiff(), rawDiff: '', repoContext: '', onProgress: () => { throw new Error('left during planning'); },
+        symbols, config: makeConfig(), diff: makeDiff(), rawDiff: '', repoContext: '', onProgress: () => { throw new Error('left during planning'); },
       })).rejects.toThrow('left during planning');
       expect(close).toHaveBeenCalledTimes(1);
+      expect(close.mock.contexts[0]).toBe(symbols);
     } finally {
       close.mockRestore();
     }
