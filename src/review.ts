@@ -1658,7 +1658,6 @@ async function reviewWithAnalysis(
     running.push(finder);
     agentPromises.push(settled(finder));
   }
-  if (running.length === 0) schedule.release();
   for (const finder of reusedFinders) {
     const { record, findings } = kept!.finders.get(finder.name)!;
     allFindings.push(...findings);
