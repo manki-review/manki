@@ -1,3 +1,8 @@
+import { spawnSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
 import { formatReviewRecord } from '../src/review-record';
 import { makeRoundContext } from '../src/test-utils';
 import { pairedReport } from './ram-pairs';
@@ -233,6 +238,10 @@ describe('offline RAM report', () => {
     expect(compare()).toMatchObject({ differentQuestions: [1], flags: [] });
     changed.candidate.queueTimeouts = 1;
     expect(compare().reasons).toContain('check coverage or deadline');
+    const missing = pairedReport({ ...trial, pairs: [{ ...changed, candidate: { ...changed.candidate, status: 'missing', eligible: undefined } }] });
+    expect(missing.differentQuestions).toEqual([]);
+    expect(missing.reasons).toContain('check coverage or deadline');
+    expect(missing.reasons).not.toContain('different question counts');
 
     const balanced = Array.from({ length: 4 }, (_, i) => {
       const row = makePair(1 + i);
@@ -269,5 +278,17 @@ describe('offline RAM report', () => {
     expect(hold.reasons).toEqual(expect.arrayContaining(['repeated attempt', 'different inputs', 'offline replay', 'benchmark pending',
       'incomplete job or missing isolated measurements', 'missed_blocker']));
     expect(() => pairedReport({ ...trial, pairs: [{ ...a, candidate: { ...a.candidate, treeBytes: -1 } }] })).toThrow();
+
+    const dir = mkdtempSync(join(tmpdir(), 'ram-pairs-'));
+    try {
+      const input = join(dir, 'trial.json');
+      writeFileSync(input, '{"pairs":["private",]}');
+      const invalid = spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'), join(__dirname, 'ram-pairs.ts'), input], { encoding: 'utf8' });
+      expect(invalid.status).toBe(1);
+      expect(invalid.stderr).toMatch(/Invalid trial JSON.*(?:trailing comma|at position)/);
+      expect(invalid.stderr).not.toContain('private');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

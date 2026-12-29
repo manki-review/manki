@@ -181,7 +181,7 @@ export function pairedReport(input: unknown) {
     if (issues.length === 0) matched.push(row);
     if (losses(a) || losses(b)) issues.push('check coverage or deadline');
     // Two model-generated lists can differ. Every question still needs an answer under the original deadline.
-    if (a.eligible !== b.eligible) {
+    if (a.eligible !== undefined && b.eligible !== undefined && a.eligible !== b.eligible) {
       differentQuestions.push(index + 1);
       if (quality !== 'accepted' || meta.source === 'replay') issues.push('different question counts');
     }
@@ -222,8 +222,11 @@ if (require.main === module) {
     if (error instanceof z.ZodError) console.error('Invalid trial field at ' + (error.issues[0].path.join('.') || 'root'));
     else if (error instanceof SyntaxError) {
       // Avoid quoting text from the input file.
-      const where = /position \d+(?: \(line \d+ column \d+\))?/.exec(error.message);
-      console.error('Invalid trial JSON' + (where ? ' at ' + where[0] : ''));
+      const where = / at position \d+(?: \(line \d+ column \d+\))?$/.exec(error.message);
+      const hint = where?.[0] ?? (/^Unexpected token '[}\]]'/.test(error.message)
+        ? ' (unexpected closing bracket or brace, check for a trailing comma)'
+        : error.message.startsWith('Unexpected end') ? ' (unexpected end of file)' : ' (unexpected token)');
+      console.error('Invalid trial JSON' + hint);
     } else {
       const code = (error as NodeJS.ErrnoException).code;
       if (code && !code.startsWith('ERR_PARSE_ARGS')) console.error('Cannot read trial file (' + code + ')');
