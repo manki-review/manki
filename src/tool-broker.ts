@@ -22,9 +22,20 @@ export async function listenForTools(path: string, args: string[]): Promise<() =
   let initialized = false;
   let failed = false;
   let closing = false;
-  const listener = createServer(stream => {
+  const listener = createServer(async stream => {
     stream.on('error', () => stream.destroy());
-    if (closing || active) {
+    if (active) {
+      // A resumed CLI can connect before the broker has read the end of its previous connection.
+      const previous = active;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 1000);
+        previous.once('close', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    if (closing || active || stream.destroyed) {
       stream.destroy();
       return;
     }

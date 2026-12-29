@@ -493,8 +493,11 @@ describe('Manki tool server', () => {
       const [fromRepo, other] = await Promise.all([first, second].map(({ cli }) => call(cli, 'read_file', { path: 'secret.ts' })));
       expect(fromRepo.isError).toBe(true);
       expect(other.text).toContain('console.log(secret)');
+      const resuming = open(a);
+      // The answer to a later ping shows that the broker has accepted the new connection.
+      await first.cli.ping();
       await first.end();
-      const resumed = await open(a);
+      const resumed = await resuming;
       expect((await call(resumed.cli, 'read_file', { path: 'src/a.ts' })).text).toContain('const x = 2');
       expect((await call(resumed.cli, 'read_file', { path: 'src/a.ts' })).text).toContain('all 2 tool steps are used');
       expect((await call(second.cli, 'read_file', { path: 'secret.ts' })).text).toContain('all 1 tool steps are used');
