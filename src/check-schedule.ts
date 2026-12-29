@@ -50,7 +50,9 @@ function forecast(checks: CheckTiming[], finders: Finder[], released: number, gu
       pending.splice(pending.indexOf(next), 1);
       if (guarded) next.guardedMs = now - next.eligibleMs;
       else next.claimsFirstMs = now - next.eligibleMs;
-      active.push({ stage: next.stage, end: now + next.endMs! - next.startMs! });
+      const end = now + next.endMs! - next.startMs!;
+      if (guarded && next.status === 'answered') open = Math.min(open, end);
+      active.push({ stage: next.stage, end });
       continue;
     }
     if (guarded && next) open = Math.min(open, now + GUARDED_MS);
@@ -81,6 +83,7 @@ export class CheckSchedule {
   private planned = 0;
   private active = 0;
   private releaseAt = Infinity;
+  private claimsFirstReleaseMs?: number;
   private alarm?: NodeJS.Timeout;
   private finished = false;
 
@@ -137,8 +140,13 @@ export class CheckSchedule {
   /** Timers, a fast primary, a failed provider or an all-reused round restore the original admission immediately. */
   release(): void {
     if (this.disabled) return;
+    this.claimsFirstReleaseMs ??= runOffsetMs();
+    this.openQueue(this.claimsFirstReleaseMs);
+  }
+
+  private openQueue(at: number): void {
     clearTimeout(this.alarm);
-    this.summary.releasedMs ??= runOffsetMs();
+    this.summary.releasedMs ??= at;
     for (const item of this.waiting) item.admit();
   }
 
@@ -224,6 +232,8 @@ export class CheckSchedule {
     } finally {
       entry.endMs = runOffsetMs();
       if (taken) this.giveBack();
+      // Guard only the initial burst. A later wave needs the time left for its own checks.
+      if (s.mode === 'guarded' && entry.status === 'answered' && s.answered === 1) this.openQueue(entry.endMs);
     }
   }
 
@@ -237,7 +247,7 @@ export class CheckSchedule {
     if (s.eligible === 0) return;
     let waits = '';
     if (s.checks.length === s.eligible && s.checks.every(c => c.endMs !== undefined)) {
-      const firstEnd = this.finders.length ? Math.min(...this.finders.map(f => f.end)) : s.releasedMs ?? Infinity;
+      const firstEnd = this.finders.length ? Math.min(...this.finders.map(f => f.end)) : this.claimsFirstReleaseMs ?? Infinity;
       forecast(s.checks, this.finders, firstEnd, false, this.planned);
       forecast(s.checks, this.finders, Math.min(firstEnd, s.releasedMs ?? Infinity), true, this.planned);
       const longest = (get: (entry: CheckTiming) => number) => Math.max(...s.checks.map(get));

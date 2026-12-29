@@ -74,7 +74,7 @@ describe('side check admission', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
-  it('restores family limits around a provider pause, on failure and near the original deadline', async () => {
+  it('restores family limits on an answer, a provider pause, a failure or a close deadline', async () => {
     const round = new AbortController();
     const early = new CheckSchedule(round.signal);
     early.planFinders(2);
@@ -96,11 +96,15 @@ describe('side check admission', () => {
     early.finish();
     expect(profile?.checks[3]).toMatchObject({ startMs: 20, guardedMs: 20 });
 
-    for (const situation of ['backoff', 'fail', 'deadline', 'reused']) {
+    for (const situation of ['backoff', 'fail', 'deadline', 'reused', 'answer']) {
       const end = new AbortController();
       const deadline = Date.now() + (situation === 'deadline' ? 600_001 : 900_000);
       const schedule = new CheckSchedule(end.signal, deadline);
-      const active = fakeClient((user) => situation === 'fail' && user === '0' ? new Error('provider') : HANG);
+      const active = fakeClient(user => {
+        if (user === '0' && situation === 'answer') return '[]';
+        if (user === '0' && situation === 'fail') return new Error('provider');
+        return HANG;
+      });
       const calls = Array.from({ length: 6 }, (_, i) => schedule.wrap(i < 4 ? 'compare' : 'pattern_check', active).sendMessage('', String(i), opts));
       const pending = Promise.allSettled(calls);
       expect(active.calls).toHaveLength(situation === 'deadline' ? 6 : 4);
@@ -114,29 +118,58 @@ describe('side check admission', () => {
       if (situation === 'reused') schedule.release();
       await jest.advanceTimersByTimeAsync(0);
       expect(active.calls).toHaveLength(6);
+      const later = situation === 'answer' ? schedule.wrap('pattern_check', active).sendMessage('', 'later', opts) : undefined;
+      if (later) {
+        expect(jest.getTimerCount()).toBe(0);
+        expect(active.calls).toHaveLength(7);
+      }
       end.abort();
-      await pending;
+      await Promise.allSettled([pending, later]);
       schedule.finish();
       expect(profile?.failed).toBe(situation === 'fail' ? 1 : 0);
       expect(profile?.checks[0].callIds).toEqual([7]);
       expect(profile?.checks[0].backoffMs).toBe(situation === 'backoff' ? 3400 : undefined);
     }
+
+    const answered = new CheckSchedule();
+    const at = Date.now();
+    await answered.wrap('compare', fakeClient(() => '[]')).sendMessage('', '', opts);
+    const slow = fakeClient(() => HANG);
+    const stop = new AbortController();
+    const batch = ['claim_check', 'claim_check', 'claim_check', 'claim_check', 'pattern_check'].map(stage =>
+      answered.wrap(stage, slow).sendMessage('', '', { ...opts, signal: stop.signal }));
+    expect(slow.calls).toHaveLength(5);
+    await jest.advanceTimersByTimeAsync(80_000);
+    stop.abort();
+    await Promise.allSettled(batch);
+    answered.finish();
+    expect(profile?.releasedMs).toBe(at);
+    expect(profile?.checks.at(-1)).toMatchObject({ startMs: at, guardedMs: 0, claimsFirstMs: 45_000 });
   });
 
   it('forecasts both rules in shadow without moving a call, and bounds the trace', async () => {
     process.env.MANKI_CHECK_SCHEDULE = 'shadow';
-    const schedule = new CheckSchedule();
-    const sendMessage = jest.fn<ReturnType<LLMClient['sendMessage']>, Parameters<LLMClient['sendMessage']>>(
-      () => new Promise(resolve => setTimeout(() => resolve({ content: '[]' }), 80_000)));
-    const requests = ['claim_check', 'claim_check', 'claim_check', 'claim_check', 'pattern_check', 'related_check'].map(stage =>
-      schedule.wrap(stage, { sendMessage }).sendMessage('', '', opts));
-    expect(sendMessage).toHaveBeenCalledTimes(6);
-    await jest.advanceTimersByTimeAsync(80_000);
-    await Promise.all(requests);
-    schedule.finish();
-    expect(profile).toMatchObject({ mode: 'shadow', eligible: 6, answered: 6, peak: 6 });
-    expect(profile?.checks[4]).toMatchObject({ eligibleMs: 0, startMs: 0, endMs: 80_000, claimsFirstMs: 45_000, guardedMs: 5000 });
-    expect(profile?.checks[5].guardedMs).toBe(0);
+    for (const relatedMs of [80_000, 20]) {
+      const schedule = new CheckSchedule();
+      const start = Date.now();
+      const sendMessage = jest.fn<ReturnType<LLMClient['sendMessage']>, Parameters<LLMClient['sendMessage']>>(
+        (_, stage) => new Promise(resolve => {
+          const ms = stage === 'related_check' ? relatedMs : stage === 'pattern_check' ? 1 : 80_000;
+          setTimeout(() => resolve({ content: '[]' }), ms);
+        }));
+      const requests = ['claim_check', 'claim_check', 'claim_check', 'claim_check', 'pattern_check', 'related_check'].map(stage =>
+        schedule.wrap(stage, { sendMessage }).sendMessage('', stage, opts));
+      expect(sendMessage).toHaveBeenCalledTimes(6);
+      await jest.advanceTimersByTimeAsync(80_000);
+      await Promise.all(requests);
+      schedule.finish();
+      expect(profile).toMatchObject({ mode: 'shadow', eligible: 6, answered: 6, peak: 6 });
+      // A pattern that answered first in shadow cannot free its own simulated wait.
+      expect(profile?.checks[4]).toMatchObject({
+        eligibleMs: start, startMs: start, endMs: start + 1, claimsFirstMs: 45_000, guardedMs: Math.min(relatedMs, 5000),
+      });
+      expect(profile?.checks[5].guardedMs).toBe(0);
+    }
 
     const many = new CheckSchedule();
     const client = many.wrap('compare', fakeClient(() => '[]'));
@@ -151,6 +184,6 @@ describe('side check admission', () => {
     const disabled = new CheckSchedule();
     const normal = fakeClient(() => '[]');
     expect(disabled.wrap('compare', normal)).toBe(normal);
-    expect(schedule.wrap('judge', normal)).toBe(normal);
+    expect(many.wrap('judge', normal)).toBe(normal);
   });
 });
