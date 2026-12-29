@@ -1358,6 +1358,16 @@ ${body}	return true
     const padded = (owner: string, value: number) =>
       `package p\n// ${'a'.repeat(512 * 1024)}\n\n\n\n\nfunc (s ${owner}) Area() int { return ${value} }\n`;
     const wide = gitWorkspace({ 'p/a.go': padded('A', 1), 'p/b.go': padded('B', 2) }, { 'p/a.go': padded('A', 3) });
+    // Three unchanged files loaded only after grep, for a collection lookup, a read and a redefined field's use.
+    const pad = '// ' + 'a'.repeat(512 * 1024) + '\n';
+    const outside = gitWorkspace({
+      'src/account.rs': 'pub struct Account {\n    pub balance: u64,\n}\n',
+      'types/jobs.rs': pad + 'pub struct Jobs {\n    pub jobs: Vec<Job>,\n    pub pending: Vec<Job>,\n}\n',
+      'types/status.rs': pad + 'pub struct Status {\n    pub complete: bool,\n}\n',
+      'other/view.rs': pad + 'pub fn read(a: &Account) -> i64 { a.balance }\n',
+    }, {
+      'src/account.rs': 'pub struct Account {\n    pub balance: i64,\n}\npub fn read(j: &Jobs, s: &Status) { j.jobs.get(0); let _ok = s.complete; }\n',
+    });
     const rss = jest.spyOn(process.memoryUsage, 'rss').mockReturnValue(256 * 1024 * 1024);
     try {
       const collect = jest.fn(async () => {});
@@ -1373,8 +1383,17 @@ ${body}	return true
       expect(rss).toHaveBeenCalledTimes(5);
       expect(collect).toHaveBeenCalledTimes(1);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('(unavailable). Continuing with automatic garbage collection'));
+
+      collect.mockReset().mockResolvedValue(undefined);
+      const uses = await listUsesOutsideDiff(outside.root, outside.diff, { loadApi }, collect);
+      expect(uses.siblings.fields[0]).toMatchObject({ field: 'jobs', sibling: 'pending' });
+      expect(uses.section).toContain('types/status.rs');
+      expect(uses.section).toContain('other/view.rs');
+      expect(collect).toHaveBeenCalledTimes(3);
+      expect(uses).toEqual(await listUsesOutsideDiff(outside.root, outside.diff, { loadApi }));
     } finally {
       rss.mockRestore();
+      rmSync(outside.root, { recursive: true, force: true });
       rmSync(wide.root, { recursive: true, force: true });
     }
 
