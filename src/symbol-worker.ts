@@ -8,7 +8,7 @@ import * as core from '@actions/core';
 import { trackChildProcess } from './child-processes';
 import { processFolder } from './providers/cli-utils';
 import { recordAnalysis } from './run-diagnostics';
-import { listUsesOutsideDiff, UsesOptions, UsesOutsideDiff } from './symbol-uses';
+import { listUsesOutsideDiff, NO_SECTION, NO_SIBLINGS, UsesOptions, UsesOutsideDiff } from './symbol-uses';
 import { makeScratchDir } from './tool-install';
 import { ParsedDiff } from './types';
 import { workerEnv } from './worker-env';
@@ -96,12 +96,13 @@ export class SymbolAnalysis {
   private started = 0;
   private durationMs = 0;
   private mode: 'inline' | 'worker' | 'fallback' = 'inline';
-  private cancelled?: AbortSignal;
+  private signal?: AbortSignal;
 
   constructor(private readonly file = join(__dirname, 'symbol-worker.js')) {}
 
   start(workspace: string | undefined, diff: ParsedDiff, options: UsesOptions, signal?: AbortSignal, deadline?: number): void {
     this.started = performance.now();
+    this.signal = signal;
     const inline = async () => ({ uses: await listUsesOutsideDiff(workspace, diff, options), peakBytes: 0 });
     const run = async () => {
       if (!workspace || !existsSync(join(workspace, '.git')) || options.loadApi || process.env.MANKI_SYMBOL_WORKER === '0' || !existsSync(this.file)) return inline();
@@ -109,7 +110,6 @@ export class SymbolAnalysis {
       if (signal) signals.push(signal);
       if (deadline !== undefined && Number.isFinite(deadline)) signals.push(AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, Math.ceil(deadline - Date.now())))));
       const until = AbortSignal.any(signals);
-      this.cancelled = until;
       const expired = () => until.aborted || (deadline !== undefined && deadline <= Date.now());
       if (expired()) return undefined;
       this.mode = 'worker';
@@ -123,12 +123,13 @@ export class SymbolAnalysis {
     this.running = run().finally(() => { this.durationMs = Math.round(performance.now() - this.started); });
   }
 
+  /** Returns the listed uses. When the round's deadline ended the analysis, the result is empty with the reason in its record. */
   async read(): Promise<UsesOutsideDiff> {
     const start = performance.now();
     const result = await this.running;
     if (!result) {
-      this.cancelled?.throwIfAborted();
-      throw new Error('The review ended before symbol analysis finished');
+      this.signal?.throwIfAborted();
+      return { ...NO_SECTION, siblings: NO_SIBLINGS, record: { failed: 'the round ran out of time' } };
     }
     recordAnalysis({ mode: this.mode, durationMs: this.durationMs, waitMs: Math.round(performance.now() - start),
       parentBytes: process.memoryUsage.rss(), ...(result.peakBytes && { workerPeakBytes: result.peakBytes }) });

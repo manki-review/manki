@@ -650,8 +650,8 @@ export interface UsesOptions {
   fullDiff?: ParsedDiff;
 }
 
-const NO_SIBLINGS: SiblingQuestions = { fields: [], implementations: [] };
-const NO_SECTION = { section: '', finderSection: '', readingSection: '' };
+export const NO_SIBLINGS: SiblingQuestions = { fields: [], implementations: [] };
+export const NO_SECTION = { section: '', finderSection: '', readingSection: '' };
 
 /**
  * Returns a prompt section that lists, for each type, field, variant, function, constant and config key the diff changes,

@@ -1460,7 +1460,7 @@ ${body}	return true
         await cancelled.close();
         const past = new SymbolAnalysis(helper);
         past.start(root, diff, {}, undefined, Date.now() - 1000);
-        await expect(past.read()).rejects.toThrow('before symbol analysis finished');
+        expect(await past.read()).toEqual({ ...NOTHING, record: { failed: 'the round ran out of time' } });
         await past.close();
         expect(parser).toHaveBeenCalledTimes(2);
       } finally {
