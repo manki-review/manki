@@ -197,6 +197,15 @@ describe('Manki tool server', () => {
   });
 
   it('finds code by syntax, with file and line, and skips symlinks', async () => {
+    const profile = join(base, 'profile');
+    const measured = await connect(repo, { steps: 1, searchProfile: profile });
+    try {
+      expect((await call(measured, 'ast_grep', { pattern: '$V.unwrap()', path: 'src/b.rs' })).text).toContain('src/b.rs:2');
+      expect((await call(measured, 'ast_grep', { pattern: 'secret-search' })).isError).toBe(true);
+      expect(readFileSync(profile, 'utf8')).toMatch(/^\d+,\d+,0,1,\d+,0\n$/);
+    } finally {
+      await measured.close();
+    }
     expect(await call(client, 'ast_grep', { pattern: 'console.log($A)', path: 'src' })).toEqual({ text: 'src/a.ts:2: console.log(x)', isError: false });
     expect(await call(client, 'ast_grep', { pattern: '$V.unwrap()', language: 'rust' })).toEqual({ text: 'src/b.rs:2: v.unwrap()', isError: false });
   });

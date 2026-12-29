@@ -1,14 +1,11 @@
 # Measuring structural search memory
 
-`npm run --silent ast-memory` compares the current MCP server with two experiments for [#2161](https://github.com/manki-review/manki/issues/2161). It generates its own Rust repository. It uses no model, credentials, external repository or review data.
+`npm run --silent ast-memory` compares both structural search modes of the same release build on a generated Rust repository. It uses no model, credentials, external repository or review data.
 
-* `baseline` runs the unchanged search.
-* `search` starts a parser process for each search.
-* `batch` also replaces that process before the next file would bring the batch over 2 MiB of source. This limits source bytes per process. Parser memory can be much larger.
+* `baseline` selects the inline parser with `--inline-search`.
+* `worker` exercises the shipped search process. It serializes searches and yields between batches of 512 KiB so the runtime can release native trees. A server starts a worker only for its first structural search. The worker retires after two seconds idle, when a scan finishes at 220 MiB RSS or more, or when an active request is cancelled. The worker has a 1 MiB V8 semi-space. These settings allow native trees to be released between batches. A single dense file can still exceed the recycling threshold during parsing.
 
-The script builds temporary release directories with `npm run build`. Only a temporary copy of the server changes, at the parser call and its error handling. The server still walks the tree, checks paths, reads files, counts steps, orders results and limits output. Each candidate processes one search at a time per server, like the synchronous baseline. It sends one file at a time and receives at most the remaining matches, with just their line and first 200 characters. A worker failure fails the search.
-
-Both releases run outside the checkout without `node_modules`. When the build produces `dist/mcp-server.js`, the script exercises that entry first and `dist/index.js mcp-server` second. Earlier builds run only the latter. Use the same source revision for each comparison and repeat on the combined revision when testing a helper change.
+The script builds a temporary release with `npm run build` and checks that the worker bundle exists. The temporary release runs outside the checkout without `node_modules`. The script exercises `dist/mcp-server.js` and the legacy `dist/index.js mcp-server` entry.
 
 ## Run on Linux
 
@@ -43,10 +40,10 @@ Increase the memory allowance before increasing `--servers` or `--lines`. For a 
 
 ## Read the measurements
 
-The default is one comparison, one server and three bursts on that same server, with 483 files of 90 functions each. Each burst waits for one `missing_call($A)` search, then submits five together. Multiple servers run concurrently. `--pairs` repeats with fresh servers and reverses variant order every other comparison.
+The default is one comparison, one server and three bursts on that same server, with 483 files of 90 functions each. Each burst waits for one `missing_call($A)` search, then submits five together with one ordinary file read. The read latency is reported separately as `readMs`. Multiple servers run concurrently. `--pairs` repeats with fresh servers and reverses variant order every other comparison.
 
 * Each burst reports elapsed milliseconds and each request's latency by server in submission order, including queueing. The first burst includes first parser use. Startup and shutdown times are separate. The client applies the CLI stale interval to every request as a conservative deadline.
-* Every 50 ms the driver sums RSS for the servers and their descendants in the same sample. It excludes itself. `descendantsAtPeakBytes` is the workers' contribution at the combined peak. Shared pages count more than once. Sampling can miss short peaks. Check `missed`, `maxGapMs` and `childSamples`. A worker run with no observed children cannot establish a memory saving. `averageBytes` and `gibSeconds` use trapezoidal integration between samples.
+* Every 50 ms the driver sums RSS for the servers and their descendants in the same sample. It excludes itself. `descendantsAtPeakBytes` is the workers' contribution at the combined peak. `workerPeakBytes` is the largest direct child in any sample. Shared pages count more than once. Sampling can miss short peaks. Check `missed`, `maxGapMs` and `childSamples`. A worker run with no observed children cannot establish a memory saving. `averageBytes` and `gibSeconds` use trapezoidal integration between samples.
 * Each summary gives nearest-rank median, p95 and maximum, plus last minus first burst peak and ending RSS. Compare complete series for continuing growth. Compare the same entry, workload and pair across variants. For savings subtract candidate bytes from baseline bytes and divide that difference by baseline bytes for the fraction saved.
 * The script hashes the full MCP results in request order, including error flags, step notices and truncation. Probes check a match in the last file, ordered matches, oversized files, a pattern valid in only one language, malformed patterns, both output limits, path refusal and exhausted steps. A mismatch, unexpected error or timeout fails the command. All summaries must have the same digest.
 

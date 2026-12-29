@@ -9,7 +9,7 @@ import * as core from '@actions/core';
 import { cutLegacyCommands, isSecretName, registerSecret, safeJsonParse, sanitizeLogOutput, sanitizeTokens, SYSTEM_ENV } from '../utils';
 import { MAX_PACKAGES_PER_ROUND } from '../dependency-sources';
 import { CLOSED_FILE_FLAG, FILE_TOOLS_FLAG, readClosedCalls, READS_FILE_FLAG, RELATED_REPOS_FLAG, STEPS_DIR_FLAG, STEPS_FLAG } from '../mcp-server';
-import { trackCliProcess } from '../run-diagnostics';
+import { collectSearchProfile, trackCliProcess } from '../run-diagnostics';
 import { makeScratchDir } from '../tool-install';
 import { LISTED_FILES_TO_OPEN, STALE_TIMEOUT_MS, WRAP_UP_STEPS } from '../tool-steps';
 import { RelatedRepoTools } from '../types';
@@ -352,6 +352,7 @@ export async function withPromptDir<T>(run: (dir: string) => Promise<T>): Promis
   try {
     return await run(dir);
   } finally {
+    collectSearchProfile(closedCallsFile(dir) + '.search');
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -623,6 +624,8 @@ export function toolServerCommand(
   return mankiCommand(TOOL_SERVER_FILE, [
     root,
     ...(fileTools ? [FILE_TOOLS_FLAG] : []),
+    ...(process.env.MANKI_SEARCH_WORKER === '0' ? ['--inline-search'] : []),
+    ...(process.env.MANKI_MEMORY_PROFILE === '1' ? ['--profile-search'] : []),
     ...(steps ? [STEPS_FLAG, String(steps)] : []),
     ...(steps && stepsDir ? [STEPS_DIR_FLAG, stepsDir] : []),
     ...(related ? [RELATED_REPOS_FLAG, JSON.stringify(related)] : []),

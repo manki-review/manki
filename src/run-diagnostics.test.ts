@@ -10,7 +10,7 @@ import { trackChildProcess } from './child-processes';
 import { MCP_SERVER_COMMAND } from './mcp-server';
 import { profileProcesses, proportionalMemory } from './memory-profile';
 import {
-  addSample, cgroupOf, cgroupSummary, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
+  addSample, cgroupOf, cgroupSummary, collectSearchProfile, commandRole, formatRunner, parseProcStatus, parsePsOutput, processRole, readCgroup, recordQueueWait, roleSummary, runnerDiagnostics,
   profileCall, startMemorySampler, trackCliProcess, treeMemoryBytes,
 } from './run-diagnostics';
 import { STEP_HOOK_COMMAND } from './tool-steps';
@@ -286,6 +286,11 @@ describe('run diagnostics', () => {
     const stop = startMemorySampler();
     try {
       expect([profileCall(id => id), profileCall(id => id)]).toEqual([1, 2]);
+      const file = join(dist, 'profile');
+      writeFileSync(file, secret + '\n' + (Date.now() + ',20,2,3,94,1200\n').repeat(150));
+      profileCall(() => collectSearchProfile(file));
+      expect(runnerDiagnostics().memory?.profile?.searches).toHaveLength(128);
+      expect(runnerDiagnostics().memory?.profile?.searches?.[0]).toMatchObject({ callId: 3, elapsedMs: 20, queueMs: 2, files: 3, bytes: 94, workerPeakBytes: 1200 });
       for (let i = 0; i < 100 && !runnerDiagnostics().memory?.peak; i++) await new Promise(resolve => setTimeout(resolve, 50));
     } finally {
       stop();
