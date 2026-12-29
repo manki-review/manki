@@ -12,7 +12,7 @@ import rust from '@ast-grep/lang-rust';
 import * as astGrep from './ast-grep';
 import { parsePRDiff } from './diff';
 import { SymbolAnalysis } from './symbol-worker';
-import { declarationPattern, listClaimLines, listRelatedUses, listUsesOutsideDiff, relatedQuestions, TEST_PATH, UsesOutsideDiff } from './symbol-uses';
+import { declarationPattern, listClaimLines, listRelatedUses, listUsesOutsideDiff, relatedQuestions, runSymbolWorker, TEST_PATH, UsesOutsideDiff } from './symbol-uses';
 import { expectLinearTime, GIT_TEST_TIMEOUT_MS, gitWorkspace } from './test-utils';
 import { closePaths } from './workspace';
 
@@ -1383,6 +1383,35 @@ ${body}	return true
   }, 30_000);
 
   const NOTHING: UsesOutsideDiff = { section: '', finderSection: '', readingSection: '', siblings: { fields: [], implementations: [] } };
+
+  it('answers the request of the parent process after signalling ready, and exits with code 1 when the reply cannot be sent', async () => {
+    const { send, connected, disconnect, exitCode } = process;
+    const writes = [process.stdout, process.stderr].map(stream => jest.spyOn(stream, 'write').mockReturnValue(true));
+    const once = jest.spyOn(process, 'once').mockReturnValue(process);
+    const sent = jest.fn();
+    let failure: Error | null = null;
+    Object.assign(process, {
+      connected: true, disconnect: jest.fn(), exitCode: undefined,
+      send: (value: unknown, done?: (error: Error | null) => void) => { sent(value); done?.(failure); return true; },
+    });
+    try {
+      runSymbolWorker();
+      expect(sent.mock.calls).toEqual([['ready']]);
+      const answer = once.mock.calls.find(([event]) => event === 'message')![1] as (request: object) => Promise<void>;
+      const request = { workspace: '', diff: { files: [], totalAdditions: 0, totalDeletions: 0 }, options: {} };
+      await answer(request);
+      expect(sent).toHaveBeenLastCalledWith({ uses: NOTHING, peakBytes: expect.any(Number) });
+      expect(process.exitCode).toBeUndefined();
+      failure = new Error('channel closed');
+      await answer(request);
+      expect(process.exitCode).toBe(1);
+      expect(process.disconnect).toHaveBeenCalledTimes(2);
+    } finally {
+      Object.assign(process, { send, connected, disconnect, exitCode });
+      once.mockRestore();
+      writes.forEach(write => write.mockRestore());
+    }
+  });
 
   it('returns nothing and logs why without a git checkout, when ast-grep fails to load, or when nothing changed has a use', async () => {
     const plain = mkdtempSync(join(tmpdir(), 'manki-uses-plain-'));

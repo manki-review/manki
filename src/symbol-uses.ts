@@ -11,9 +11,10 @@ import { addedLines, findExcludePattern, rebuildRawDiff, removedOldLines, replay
 import { fenceText } from './fence';
 import { resolveInRoot } from './structural-search';
 import { GUIDE_FILES } from './related-repos';
+import type { AnalysisRequest } from './symbol-worker';
 import { LISTED_FILES_TO_OPEN } from './tool-steps';
 import { ClaimTerms, DiffFile, DiffHunk, NameTranslation, ParsedDiff, RELATED_REPO_KINDS, RelatedCheckout, RelatedRepoKind, RoundClaimTerms, RoundNameTranslation, RoundReferenceUse, RoundUses, RoundUsesSymbol } from './types';
-import { appendTo, escapeRegExp } from './utils';
+import { appendTo, escapeRegExp, guardJobLog } from './utils';
 import { gitEnv } from './workspace';
 
 const execFileAsync = promisify(execFile);
@@ -678,6 +679,22 @@ export async function listUsesOutsideDiff(workspace: string | undefined, diff: P
     core.warning(`Skipped the list of uses outside the diff: ${failed}`);
     return { ...NO_SECTION, ...built, record: { failed }, siblings: NO_SIBLINGS };
   }
+}
+
+/** Answers the one analysis the parent process sends, then lets the process end. */
+export function runSymbolWorker(): void {
+  guardJobLog(process.stdout, process.stderr);
+  const disconnected = () => process.exit();
+  process.once('disconnect', disconnected);
+  process.once('message', async ({ workspace, diff, options }: AnalysisRequest) => {
+    const uses = await listUsesOutsideDiff(workspace, diff, options);
+    if (process.connected) process.send!({ uses, peakBytes: process.resourceUsage().maxRSS * 1024 }, error => {
+      process.off('disconnect', disconnected);
+      if (error) process.exitCode = 1;
+      if (process.connected) process.disconnect();
+    });
+  });
+  process.send!('ready');
 }
 
 /** How the section of each related repo kind is titled, what its lines are, and what it asks the reader to do with a line. */
