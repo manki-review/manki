@@ -522,6 +522,8 @@ describe('listUsesOutsideDiff', () => {
         process.on('message', ({ workspace, diff, options }) => {
           if (process.env.GITHUB_TOKEN || process.env.RUNNER_ENVIRONMENT !== 'self-hosted' || !options.dependencyNames || options.excludePaths[0] !== 'gen/**'
             || options.fullDiff.files.length !== 2 || diff.files.length !== 1 || !workspace) process.exit(2);
+          console.log('listed uses');
+          console.error('skipped a file');
           process.send({ uses: {
             section: '', finderSection: '', readingSection: '', siblings: { fields: [], implementations: [] },
             record: { failed: 'partial search' }, changes: [], items: [], removedTests: [{ file: 'gen/api.ts', start: 1, end: 4 }]
@@ -531,12 +533,17 @@ describe('listUsesOutsideDiff', () => {
       `);
       const analysis = new SymbolAnalysis(helper);
       const env = jest.replaceProperty(process, 'env', { ...process.env, GITHUB_TOKEN: 'never-forward', RUNNER_ENVIRONMENT: 'self-hosted', MANKI_SYMBOL_WORKER: '1' });
+      const [out, err] = [process.stdout, process.stderr].map(stream => jest.spyOn(stream, 'write').mockReturnValue(true));
       try {
         analysis.start(exported.root, reviewed, { dependencyNames: true, excludePaths: ['gen/**'], fullDiff: exported.diff });
         expect(await analysis.read()).toMatchObject({
           record: { failed: 'partial search' }, changes: [], items: [], removedTests: [{ file: 'gen/api.ts', start: 1, end: 4 }],
         });
+        expect(out).toHaveBeenCalledWith('listed uses\n');
+        expect(err).toHaveBeenCalledWith('skipped a file\n');
       } finally {
+        out.mockRestore();
+        err.mockRestore();
         env.restore();
         await analysis.close();
       }

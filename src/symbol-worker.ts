@@ -1,6 +1,7 @@
 import { fork } from 'child_process';
 import { existsSync } from 'fs';
 import { join } from 'path';
+import { createInterface } from 'readline';
 
 import * as core from '@actions/core';
 
@@ -35,7 +36,7 @@ function isResult(value: unknown): value is Result {
 function inChild(file: string, input: AnalysisRequest, signal: AbortSignal): Promise<Result | string> {
   return new Promise(resolve => {
     const child = fork(file, [], {
-      env: workerEnv(), execArgv: [], serialization: 'advanced', stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+      env: workerEnv(), execArgv: [], serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     const untrack = trackChildProcess(child.pid, 'symbols');
     let result: Result | undefined;
@@ -51,6 +52,10 @@ function inChild(file: string, input: AnalysisRequest, signal: AbortSignal): Pro
     const timer = setTimeout(() => fail('startup exceeded 15 seconds'), STARTUP_MS);
     signal.addEventListener('abort', stop, { once: true });
     child.on('error', () => fail(child.pid === undefined ? 'could not start' : 'worker communication failed'));
+    // An inherited stream would bypass the writers that keep the output of `--json` clean and silence hold-out cases.
+    for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+      if (input) createInterface({ input }).on('line', line => { output.write(`${line}\n`); });
+    }
     child.on('message', value => {
       if (signal.aborted || child.killed) return;
       if (!started && value === 'ready') {
