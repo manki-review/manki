@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.11.0] - 2027-01-02
+
+### Review format
+
+- Large reviews try stronger compression before cutting the round record. When detailed memory readings still do not fit, Manki keeps a short summary and the workflow run and attempt numbers where space allows. The run log keeps the full record ([#2193](https://github.com/manki-review/manki/pull/2193), [#2203](https://github.com/manki-review/manki/pull/2203)).
+- Set `MANKI_MEMORY_PROFILE=1` to see how much memory each part of a review used and when calls waited ([#2193](https://github.com/manki-review/manki/pull/2193), [#2198](https://github.com/manki-review/manki/pull/2198)).
+
+### Reliability
+
+- Broad structural searches release syntax trees as they go. Searches of the same files and language can share a parse while keeping their own answers, limits and cancellation ([#2194](https://github.com/manki-review/manki/pull/2194), [#2196](https://github.com/manki-review/manki/pull/2196)).
+- The action starts looking for uses of changed code as soon as the checkout is ready. It frees the analysis process before the finders start and can fall back to the original analysis if the worker fails ([#2195](https://github.com/manki-review/manki/pull/2195), [#2199](https://github.com/manki-review/manki/pull/2199)).
+- The analysis worker releases temporary syntax trees between batches of files, so large changes can use less memory without reducing the files it reads ([#2202](https://github.com/manki-review/manki/pull/2202)).
+- Linux runners can try `MANKI_SHARED_TOOLS=1` to share one tool server process per review. Each call keeps its own tools, permissions, reads and step budget. The shared server reuses the filename matcher for closely spaced searches within a call ([#2197](https://github.com/manki-review/manki/pull/2197), [#2205](https://github.com/manki-review/manki/pull/2205)).
+- Set `MANKI_CHECK_SCHEDULE=guarded` on a test run to let pattern checks wait up to five seconds when several checks start together. The first side check to answer ends the wait for the rest of the round. The default schedule stays the same ([#2198](https://github.com/manki-review/manki/pull/2198), [#2204](https://github.com/manki-review/manki/pull/2204)).
+
+### Internal
+
+- The RAM report separates job measurements from older runner peaks. The new `ram-pairs` command checks memory, time, coverage and quality across paired reviews ([#2193](https://github.com/manki-review/manki/pull/2193), [#2200](https://github.com/manki-review/manki/pull/2200)).
+- Benchmark replays count a second read as the finder it repeated, so it gets the same treatment as in the original review ([#2191](https://github.com/manki-review/manki/pull/2191)).
+
 ## [7.10.4] - 2026-12-25
 
 Manki blocks fewer pull requests over problems they did not cause or that do little harm. Such a finding is still posted and still holds the approval.
